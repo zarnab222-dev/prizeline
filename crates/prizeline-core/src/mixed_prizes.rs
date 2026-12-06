@@ -110,6 +110,7 @@ impl GroupKnowledge {
                 prize_pile(viewer),
                 hand_pile(viewer),
                 reveal_pile(viewer),
+                shuffle_buf_pile(viewer),
             ] {
                 let mut cur = state.piles[p].head;
                 while cur != NONE_U8 {

@@ -714,6 +714,7 @@ impl MatchState {
                 (true, deck_pile(owner)),
                 (true, hand_pile(owner)),
                 (true, reveal_pile(owner)),
+                (true, crate::state::shuffle_buf_pile(owner)),
                 (false, prize_pile(owner)),
             ]
         } else {

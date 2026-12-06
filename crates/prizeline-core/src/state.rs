@@ -933,7 +933,13 @@ impl MatchState {
     /// A later search, shuffle or private removal can destroy the original intervals.
     fn clear_mixed_groups(&mut self, seat: Seat) {
         self.set_mixed_deck_shuffled(seat, false);
-        for pile in [deck_pile(seat), hand_pile(seat), reveal_pile(seat), prize_pile(seat)] {
+        for pile in [
+            deck_pile(seat),
+            hand_pile(seat),
+            reveal_pile(seat),
+            shuffle_buf_pile(seat),
+            prize_pile(seat),
+        ] {
             let mut cur = self.piles[pile].head;
             while cur != NONE_U8 {
                 let row = &mut self.cards[cur as usize];
@@ -969,31 +975,57 @@ impl MatchState {
                 && (self.cards[old_deck[cut].0 as usize].flags & BOTTOM_GROUP_ID_MASK) == gid
         };
         // Preserve a full public mixed group whose prize member(s) move into the bottom of deck
-        // when no new cut-boundary mixed group replaces it.
+        // when no new cut-boundary mixed group replaces it, or when a previously dealt g_bot mixed
+        // member sits safely below the drawn top-of-deck slice on a subsequent consecutive redeal.
         let mut was_old_full_mixed = [false; MAX_CARDS];
         let mut preserve_old_mixed = false;
+        let mut preserve_gbot_mixed = false;
         if deck_len >= count && !will_split_new_group {
-            let any_prize_full_mixed = old_prizes.iter().any(|c| {
+            let any_gbot_mixed_drawn = old_deck[..count].iter().any(|c| {
                 let r = self.cards[c.0 as usize];
-                (r.reveal_mask & REVEAL_MIXED_GROUP) != 0 && (r.flags & BOTTOM_GROUP_PUBLIC) != 0
+                (r.reveal_mask & REVEAL_MIXED_GROUP) != 0
+                    && (r.flags & FLAG_SHUFFLED_MIXED_POOL) == 0
+                    && (r.flags & (BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC)) == 0
             });
-            let any_deck_full_mixed = old_deck.iter().any(|c| {
+            let any_gbot_mixed_retained = old_deck[count..].iter().any(|c| {
                 let r = self.cards[c.0 as usize];
-                (r.reveal_mask & REVEAL_MIXED_GROUP) != 0 && (r.flags & BOTTOM_GROUP_PUBLIC) != 0
+                (r.reveal_mask & REVEAL_MIXED_GROUP) != 0
+                    && (r.flags & FLAG_SHUFFLED_MIXED_POOL) == 0
+                    && (r.flags & (BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC)) == 0
             });
-            if any_prize_full_mixed && any_deck_full_mixed {
-                preserve_old_mixed = true;
-                for c in old_prizes {
+            let any_shuf_full_mixed = old_prizes.iter().chain(old_deck.iter()).any(|c| {
+                let r = self.cards[c.0 as usize];
+                (r.reveal_mask & REVEAL_MIXED_GROUP) != 0
+                    && (r.flags & BOTTOM_GROUP_PUBLIC) != 0
+                    && (r.flags & FLAG_SHUFFLED_MIXED_POOL) != 0
+            });
+            if any_gbot_mixed_retained && !any_gbot_mixed_drawn && any_shuf_full_mixed {
+                preserve_gbot_mixed = true;
+            } else {
+                let any_prize_full_mixed = old_prizes.iter().any(|c| {
                     let r = self.cards[c.0 as usize];
-                    if (r.reveal_mask & REVEAL_MIXED_GROUP) != 0
+                    (r.reveal_mask & REVEAL_MIXED_GROUP) != 0
                         && (r.flags & BOTTOM_GROUP_PUBLIC) != 0
-                    {
-                        was_old_full_mixed[c.0 as usize] = true;
+                });
+                let any_deck_full_mixed = old_deck.iter().any(|c| {
+                    let r = self.cards[c.0 as usize];
+                    (r.reveal_mask & REVEAL_MIXED_GROUP) != 0
+                        && (r.flags & BOTTOM_GROUP_PUBLIC) != 0
+                });
+                if any_prize_full_mixed && any_deck_full_mixed {
+                    preserve_old_mixed = true;
+                    for c in old_prizes {
+                        let r = self.cards[c.0 as usize];
+                        if (r.reveal_mask & REVEAL_MIXED_GROUP) != 0
+                            && (r.flags & BOTTOM_GROUP_PUBLIC) != 0
+                        {
+                            was_old_full_mixed[c.0 as usize] = true;
+                        }
                     }
                 }
             }
         }
-        if !preserve_old_mixed {
+        if !preserve_old_mixed && !preserve_gbot_mixed {
             self.clear_mixed_groups(seat);
         }
         let known = REVEAL_PUBLIC | reveal_bit_for(seat);
@@ -1072,6 +1104,17 @@ impl MatchState {
         while let Some(card) = self.pop_pile_front(prizes) {
             let knowledge = visibility[card.0 as usize];
             let was_mixed = was_old_full_mixed[card.0 as usize];
+            let old_f = old_mixed_flags[card.0 as usize];
+            if preserve_gbot_mixed && (old_f & FLAG_SHUFFLED_MIXED_POOL) != 0 && knowledge == 0 {
+                let m = if (self.cards[card.0 as usize].reveal_mask & REVEAL_MIXED_GROUP) != 0 {
+                    REVEAL_MIXED_GROUP
+                } else {
+                    0
+                };
+                self.push_pile_back(deck, card, Zone::Deck, m);
+                self.cards[card.0 as usize].flags = old_f;
+                continue;
+            }
             let mut mask = if was_mixed {
                 REVEAL_MIXED_GROUP
             } else if count == 1 {
@@ -1120,6 +1163,7 @@ impl MatchState {
     pub(crate) fn shuffle_pile(&mut self, pile_idx: usize, zone: Zone, domain: RngDomain) {
         let head = self.piles[pile_idx].head;
         let mut preserve_mixed_gid: Option<u8> = None;
+        let mut preserve_gbot_mixed_on_shuffle = false;
         if zone == Zone::Deck && head != NONE_U8 {
             let seat = if pile_idx == deck_pile(Seat::P0) { Seat::P0 } else { Seat::P1 };
             let mut any_mixed_in_gbot = false;
@@ -1135,7 +1179,31 @@ impl MatchState {
                 }
                 dcur = drow.next;
             }
-            if !any_mixed_in_gbot {
+            if any_mixed_in_gbot {
+                for p in [
+                    deck_pile(seat),
+                    hand_pile(seat),
+                    reveal_pile(seat),
+                    shuffle_buf_pile(seat),
+                    prize_pile(seat),
+                ] {
+                    let mut cur = self.piles[p].head;
+                    while cur != NONE_U8 {
+                        let r = self.cards[cur as usize];
+                        if (r.reveal_mask & REVEAL_MIXED_GROUP) != 0
+                            && (r.flags & BOTTOM_GROUP_PUBLIC) != 0
+                            && (r.flags & FLAG_SHUFFLED_MIXED_POOL) != 0
+                        {
+                            preserve_gbot_mixed_on_shuffle = true;
+                            break;
+                        }
+                        cur = r.next;
+                    }
+                    if preserve_gbot_mixed_on_shuffle {
+                        break;
+                    }
+                }
+            } else {
                 let mut pcur = self.piles[prize_pile(seat)].head;
                 while pcur != NONE_U8 {
                     let prow = self.cards[pcur as usize];
@@ -1146,7 +1214,7 @@ impl MatchState {
                     pcur = prow.next;
                 }
             }
-            if preserve_mixed_gid.is_none() {
+            if preserve_mixed_gid.is_none() && !preserve_gbot_mixed_on_shuffle {
                 self.clear_mixed_groups(seat);
             }
         }
@@ -1158,12 +1226,21 @@ impl MatchState {
                     let old_flags = row.flags;
                     let old_mask = row.reveal_mask;
                     let owner = Seat::from_u8(row.owner);
-                    if let Some(mgid) = preserve_mixed_gid
-                        && (old_mask & REVEAL_MIXED_GROUP) != 0
-                        && (old_flags & BOTTOM_GROUP_ID_MASK) == mgid
+                    if (preserve_gbot_mixed_on_shuffle && (old_mask & REVEAL_MIXED_GROUP) != 0)
+                        || (preserve_mixed_gid.is_some_and(|mgid| {
+                            (old_mask & REVEAL_MIXED_GROUP) != 0
+                                && (old_flags & BOTTOM_GROUP_ID_MASK) == mgid
+                        }))
                     {
                         (old_mask, old_flags)
                     } else {
+                        let shuf_bit = if preserve_mixed_gid.is_some()
+                            || preserve_gbot_mixed_on_shuffle
+                        {
+                            old_flags & FLAG_SHUFFLED_MIXED_POOL
+                        } else {
+                            0
+                        };
                         row.flags = 0;
                         // Shuffling a 1-card deck has a unique ordering; preserve exact visibility
                         // and promote surviving bottom-group knowledge to exact visibility.
@@ -1179,7 +1256,7 @@ impl MatchState {
                         if (old_flags & (BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC)) != 0 {
                             m |= if m & reveal_bit_for(owner) != 0 { REVEAL_PUBLIC } else { reveal_bit_for(owner.opponent()) };
                         }
-                        (m, 0)
+                        (m, shuf_bit)
                     }
                 } else {
                     (0, 0)
@@ -1211,7 +1288,27 @@ impl MatchState {
             domain,
             &mut self.header.rng_counter,
         );
-        if let Some(mgid) = preserve_mixed_gid {
+        if preserve_gbot_mixed_on_shuffle {
+            let seat = if pile_idx == deck_pile(Seat::P0) { Seat::P0 } else { Seat::P1 };
+            let opp_bit = reveal_bit_for(seat.opponent());
+            for &cid in &buf[..n] {
+                let (old_mask, old_flags) = saved[cid.0 as usize];
+                if (old_mask & REVEAL_MIXED_GROUP) != 0 {
+                    let keep_m = old_mask & (REVEAL_MIXED_GROUP | REVEAL_OWNER_GROUP_UNKNOWN);
+                    self.push_pile_back(pile_idx, cid, zone, keep_m);
+                    self.cards[cid.0 as usize].flags = old_flags;
+                } else {
+                    let was_pub = (old_mask & (REVEAL_PUBLIC | opp_bit)) != 0
+                        || (old_flags & (BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC)) != 0;
+                    let mut np = old_mask & (REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_KNOWN_NOT_PRIZE);
+                    if was_pub && self.header.turn > 0 {
+                        np |= REVEAL_KNOWN_NOT_PRIZE;
+                    }
+                    self.push_pile_back(pile_idx, cid, zone, np);
+                    self.cards[cid.0 as usize].flags = old_flags & FLAG_SHUFFLED_MIXED_POOL;
+                }
+            }
+        } else if let Some(mgid) = preserve_mixed_gid {
             let seat = if pile_idx == deck_pile(Seat::P0) { Seat::P0 } else { Seat::P1 };
             self.set_mixed_deck_shuffled(seat, true);
             let opp_bit = reveal_bit_for(seat.opponent());
@@ -3277,6 +3374,10 @@ impl MatchState {
         }
         let mut hidden = [CardId(0); MAX_CARDS];
         let mut is_prize_pos = [false; MAX_CARDS];
+        let mut is_filtered_pick_pos = [false; MAX_CARDS];
+        let top_pick_filter = self
+            .active_top_deck_pick_filter(spec, viewer.opponent())
+            .filter(|&(f, _, _)| f != crate::CardFilter::Any);
         let mut bottom_hidden = [CardId(0); MAX_CARDS];
         let mut bottom_tags = [0u8; MAX_CARDS];
         let mut bottom_pos = [0usize; MAX_CARDS];
@@ -3296,8 +3397,18 @@ impl MatchState {
         let mut ends = [0; MAX_PILES];
         let mut n = 0;
         let mut n_hidden = 0;
+        let opp_hand = hand_pile(viewer.opponent());
         for (i, &(pile, zone)) in piles.iter().enumerate() {
+            let pile_len = self.piles[pile].len as usize;
+            let filt_start = if pile == opp_hand {
+                top_pick_filter.map(|(_, _, picked)| pile_len.saturating_sub(picked))
+            } else {
+                None
+            };
+            let mut pos_in_pile = 0usize;
             while let Some(site) = self.pop_pile_front(pile) {
+                let is_filt_slot = filt_start.is_some_and(|s| pos_in_pile >= s);
+                pos_in_pile += 1;
                 let site_shuffled_flag = self.cards[site.0 as usize].flags & FLAG_SHUFFLED_MIXED_POOL;
                 let card = mapping.as_ref().map_or(site, |m| m[site.0 as usize]);
                 let mask = self.cards[card.0 as usize].reveal_mask;
@@ -3364,6 +3475,7 @@ impl MatchState {
                     } else {
                         hidden[n_hidden] = card;
                         is_prize_pos[n_hidden] = zone == Zone::Prizes;
+                        is_filtered_pick_pos[n_hidden] = is_filt_slot;
                         n_hidden += 1;
                     }
                 }
@@ -3374,9 +3486,7 @@ impl MatchState {
             split_hidden[..n_split].sort_unstable_by_key(|&c| (spec.def_id_of(c), c.0));
             let n_hand_slots = split_is_hand[..n_split].iter().filter(|&&h| h).count();
             if n_hand_slots > 0
-                && let Some((filter, source_species)) =
-                    self.active_top_deck_pick_filter(spec, viewer.opponent())
-                && filter != crate::CardFilter::Any
+                && let Some((filter, source_species, _)) = top_pick_filter
             {
                 let mut elig = [CardId(0); MAX_CARDS];
                 let mut inelig = [CardId(0); MAX_CARDS];
@@ -3551,7 +3661,108 @@ impl MatchState {
         };
         let n_p = is_prize_pos[..n_hidden].iter().filter(|&&p| p).count();
         let n_s_init = pool.iter().filter(|&&c| is_starred(c)).count();
-        if n_p > 0 && n_s_init > 0 {
+        let n_filt = is_filtered_pick_pos[..n_hidden].iter().filter(|&&f| f).count();
+        if n_p > 0 && n_s_init > 0 && n_filt > 0
+            && let Some((filter, source_species, _)) = top_pick_filter
+        {
+            fn binom_u128(n: usize, k: usize) -> u128 {
+                if k > n {
+                    return 0;
+                }
+                let k = k.min(n - k);
+                let mut acc = 1u128;
+                for i in 1..=k {
+                    acc = acc * (n - k + i) as u128 / i as u128;
+                }
+                acc
+            }
+            let matches_f = |c: CardId| spec.def_of(c).matches_filter_from(filter, source_species);
+            let mut u_elig = [CardId(0); MAX_CARDS];
+            let mut u_inelig = [CardId(0); MAX_CARDS];
+            let mut s_elig = [CardId(0); MAX_CARDS];
+            let mut s_inelig = [CardId(0); MAX_CARDS];
+            let (mut n_ue, mut n_ui, mut n_se, mut n_si) = (0, 0, 0, 0);
+            for &c in pool.iter() {
+                match (is_starred(c), matches_f(c)) {
+                    (false, true) => { u_elig[n_ue] = c; n_ue += 1; }
+                    (false, false) => { u_inelig[n_ui] = c; n_ui += 1; }
+                    (true, true) => { s_elig[n_se] = c; n_se += 1; }
+                    (true, false) => { s_inelig[n_si] = c; n_si += 1; }
+                }
+            }
+            let x_lo = n_p.saturating_sub(n_ui);
+            let x_hi = n_p.min(n_ue).min((n_ue + n_se).saturating_sub(n_filt));
+            let mut weights = [0u128; MAX_CARDS];
+            let mut total_w = 0u128;
+            for (x, slot) in weights.iter_mut().enumerate().take(x_hi + 1).skip(x_lo) {
+                let w = binom_u128(n_ue, x)
+                    * binom_u128(n_ui, n_p - x)
+                    * binom_u128(n_ue - x + n_se, n_filt);
+                *slot = w;
+                total_w += w;
+            }
+            let chosen_x = if x_lo == x_hi {
+                x_lo
+            } else {
+                let target = if total_w <= u64::MAX as u128 {
+                    keyed_bounded(perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr, total_w as u64)
+                        as u128
+                } else {
+                    let shift = 128 - total_w.leading_zeros();
+                    let hi_bits = shift - 64;
+                    let hi_bound = 1u64 << hi_bits;
+                    loop {
+                        let hi = keyed_bounded(perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr, hi_bound);
+                        let lo = keyed_bounded(perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr, u64::MAX);
+                        let v = ((hi as u128) << 64) | (lo as u128);
+                        if v < total_w {
+                            break v;
+                        }
+                    }
+                };
+                let mut acc = 0u128;
+                let mut res = x_lo;
+                for (x, &w) in weights.iter().enumerate().take(x_hi + 1).skip(x_lo) {
+                    acc += w;
+                    if target < acc {
+                        res = x;
+                        break;
+                    }
+                }
+                res
+            };
+            deterministic_shuffle(&mut u_elig[..n_ue], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+            deterministic_shuffle(&mut u_inelig[..n_ui], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+            let mut prize_cards = [CardId(0); MAX_CARDS];
+            let mut np_c = 0usize;
+            for &c in &u_elig[..chosen_x] { prize_cards[np_c] = c; np_c += 1; }
+            for &c in &u_inelig[..n_p - chosen_x] { prize_cards[np_c] = c; np_c += 1; }
+            deterministic_shuffle(&mut prize_cards[..np_c], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+            let mut np_elig = [CardId(0); MAX_CARDS];
+            let mut n_npe = 0usize;
+            for &c in &u_elig[chosen_x..n_ue] { np_elig[n_npe] = c; n_npe += 1; }
+            for &c in &s_elig[..n_se] { np_elig[n_npe] = c; n_npe += 1; }
+            deterministic_shuffle(&mut np_elig[..n_npe], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+            let mut rest_np = [CardId(0); MAX_CARDS];
+            let mut n_rnp = 0usize;
+            for &c in &np_elig[n_filt..n_npe] { rest_np[n_rnp] = c; n_rnp += 1; }
+            for &c in &u_inelig[n_p - chosen_x..n_ui] { rest_np[n_rnp] = c; n_rnp += 1; }
+            for &c in &s_inelig[..n_si] { rest_np[n_rnp] = c; n_rnp += 1; }
+            deterministic_shuffle(&mut rest_np[..n_rnp], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+            let (mut pi, mut fi, mut ri) = (0usize, 0usize, 0usize);
+            for h in 0..n_hidden {
+                if is_prize_pos[h] {
+                    pool[h] = prize_cards[pi];
+                    pi += 1;
+                } else if is_filtered_pick_pos[h] {
+                    pool[h] = np_elig[fi];
+                    fi += 1;
+                } else {
+                    pool[h] = rest_np[ri];
+                    ri += 1;
+                }
+            }
+        } else if n_p > 0 && n_s_init > 0 {
             // Exact uniform resampling over valid bijections where starred non-prize
             // cards never enter `Zone::Prizes` (and `held_attachment`, if active, is satisfied).
             let mut starred = [CardId(0); MAX_CARDS];
@@ -3685,6 +3896,38 @@ impl MatchState {
                 ctr,
             );
             pool.swap(index, n_hidden - 1);
+        } else if n_filt > 0
+            && let Some((filter, source_species, _)) = top_pick_filter
+        {
+            let mut elig = [CardId(0); MAX_CARDS];
+            let mut inelig = [CardId(0); MAX_CARDS];
+            let (mut ne, mut ni) = (0usize, 0usize);
+            for &c in pool.iter() {
+                if spec.def_of(c).matches_filter_from(filter, source_species) {
+                    elig[ne] = c;
+                    ne += 1;
+                } else {
+                    inelig[ni] = c;
+                    ni += 1;
+                }
+            }
+            debug_assert!(ne >= n_filt);
+            deterministic_shuffle(&mut elig[..ne], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+            let mut rest = [CardId(0); MAX_CARDS];
+            let mut nr = 0usize;
+            for &c in &elig[n_filt..ne] { rest[nr] = c; nr += 1; }
+            for &c in &inelig[..ni] { rest[nr] = c; nr += 1; }
+            deterministic_shuffle(&mut rest[..nr], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+            let (mut fi, mut ri) = (0usize, 0usize);
+            for h in 0..n_hidden {
+                if is_filtered_pick_pos[h] {
+                    pool[h] = elig[fi];
+                    fi += 1;
+                } else {
+                    pool[h] = rest[ri];
+                    ri += 1;
+                }
+            }
         } else {
             deterministic_shuffle(pool, perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
         }
@@ -3724,9 +3967,7 @@ impl MatchState {
                 .filter(|&&h| h)
                 .count();
             if n_hand > 0
-                && let Some((filter, source_species)) =
-                    self.active_top_deck_pick_filter(spec, viewer.opponent())
-                && filter != crate::CardFilter::Any
+                && let Some((filter, source_species, _)) = top_pick_filter
             {
                 let matches_f = |c: CardId| spec.def_of(c).matches_filter_from(filter, source_species);
                 let pub_elig = partial_pub[..n_partial_pub]
@@ -3811,9 +4052,7 @@ impl MatchState {
             }
             members[..nm].sort_unstable_by_key(|&(c, _, _)| (spec.def_id_of(c), c.0));
             if n_hand > 0
-                && let Some((filter, source_species)) =
-                    self.active_top_deck_pick_filter(spec, viewer.opponent())
-                && filter != crate::CardFilter::Any
+                && let Some((filter, source_species, _)) = top_pick_filter
             {
                 let mut elig = [(CardId(0), 0u8, 0u8); MAX_CARDS];
                 let mut inelig = [(CardId(0), 0u8, 0u8); MAX_CARDS];
@@ -4012,7 +4251,12 @@ impl MatchState {
                         let strip_bits = REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_KNOWN_NOT_PRIZE;
                         let keep_not_prize = self.cards[c.0 as usize].reveal_mask
                             & (REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_KNOWN_NOT_PRIZE);
-                        let shuf_bit = bgroup & FLAG_SHUFFLED_MIXED_POOL;
+                        let orig_shuf = self.cards[c.0 as usize].flags & FLAG_SHUFFLED_MIXED_POOL;
+                        let shuf_bit = if keep_not_prize != 0 {
+                            orig_shuf
+                        } else {
+                            bgroup & FLAG_SHUFFLED_MIXED_POOL
+                        };
                         let group = if mask & REVEAL_MIXED_GROUP != 0 {
                             gid | shuf_bit
                         } else {
@@ -4044,7 +4288,7 @@ impl MatchState {
             start = end;
         }
         // Uniformly permute cards that belong to an active shuffled-deck mixed pool across
-        // all `FLAG_SHUFFLED_MIXED_POOL` slots (Deck, Hand, TempReveal, and new Prizes after redeal).
+        // all `FLAG_SHUFFLED_MIXED_POOL` slots (Deck, Hand, TempReveal, ShuffleBuf, and new Prizes).
         let owner = if group_knowledge.owns {
             viewer
         } else {
@@ -4053,16 +4297,18 @@ impl MatchState {
         if self.mixed_deck_shuffled(owner) {
             let mut pool_cards = [(CardId(0), 0u8, 0u8); MAX_CARDS];
             let mut n_pool = 0usize;
-            let mut pile_bufs = [[(CardId(0), 0u8, 0u8); MAX_CARDS]; 4];
-            let mut pile_lens = [0usize; 4];
-            let mut slot_marks = [[false; MAX_CARDS]; 4];
+            let mut pile_bufs = [[(CardId(0), 0u8, 0u8); MAX_CARDS]; 5];
+            let mut pile_lens = [0usize; 5];
+            let mut slot_marks = [[false; MAX_CARDS]; 5];
+            let mut slot_filtered = [[false; MAX_CARDS]; 5];
             let target_piles = [
                 (deck_pile(owner), Zone::Deck),
                 (hand_pile(owner), Zone::Hand),
                 (reveal_pile(owner), Zone::TempReveal),
+                (shuffle_buf_pile(owner), Zone::TempReveal),
                 (prize_pile(owner), Zone::Prizes),
             ];
-            let mut present = [false; 4];
+            let mut present = [false; 5];
             for (pi, &(tp, _)) in target_piles.iter().enumerate() {
                 if !piles.iter().any(|&(p, _)| p == tp) {
                     continue;
@@ -4083,26 +4329,103 @@ impl MatchState {
                     pile_lens[pi] += 1;
                 }
             }
+            let mut n_req = 0usize;
+            let pool_pick_filter = if viewer != owner {
+                top_pick_filter
+            } else {
+                None
+            };
+            if let Some((_, _, picked)) = pool_pick_filter
+                && present[1]
+            {
+                let start = pile_lens[1].saturating_sub(picked);
+                for pos in start..pile_lens[1] {
+                    if slot_marks[1][pos] {
+                        slot_filtered[1][pos] = true;
+                        n_req += 1;
+                    }
+                }
+            }
             if n_pool > 1 {
                 pool_cards[..n_pool].sort_unstable_by_key(|&(c, m, _)| {
                     (spec.def_id_of(c), (m & REVEAL_MIXED_GROUP) != 0, c.0)
                 });
-                deterministic_shuffle(
-                    &mut pool_cards[..n_pool],
-                    perm_seed.wrapping_add(31),
-                    0xDEAD_BEEF,
-                    RngDomain::DeckShuffle,
-                    ctr,
-                );
-                let mut pk = 0usize;
-                for pi in 0..4 {
-                    if !present[pi] {
-                        continue;
+                if n_req > 0
+                    && let Some((filter, source_species, _)) = pool_pick_filter
+                {
+                    let mut elig = [(CardId(0), 0u8, 0u8); MAX_CARDS];
+                    let mut inelig = [(CardId(0), 0u8, 0u8); MAX_CARDS];
+                    let (mut ne, mut ni) = (0usize, 0usize);
+                    for &entry in &pool_cards[..n_pool] {
+                        if spec
+                            .def_of(entry.0)
+                            .matches_filter_from(filter, source_species)
+                        {
+                            elig[ne] = entry;
+                            ne += 1;
+                        } else {
+                            inelig[ni] = entry;
+                            ni += 1;
+                        }
                     }
-                    for pos in 0..pile_lens[pi] {
-                        if slot_marks[pi][pos] {
-                            pile_bufs[pi][pos] = pool_cards[pk];
-                            pk += 1;
+                    debug_assert!(ne >= n_req);
+                    deterministic_shuffle(
+                        &mut elig[..ne],
+                        perm_seed.wrapping_add(31),
+                        0xDEAD_BEEF,
+                        RngDomain::DeckShuffle,
+                        ctr,
+                    );
+                    let mut rest = [(CardId(0), 0u8, 0u8); MAX_CARDS];
+                    let mut nr = 0usize;
+                    for &e in &elig[n_req..ne] {
+                        rest[nr] = e;
+                        nr += 1;
+                    }
+                    for &e in &inelig[..ni] {
+                        rest[nr] = e;
+                        nr += 1;
+                    }
+                    deterministic_shuffle(
+                        &mut rest[..nr],
+                        perm_seed.wrapping_add(33),
+                        0xDEAD_BEEF,
+                        RngDomain::DeckShuffle,
+                        ctr,
+                    );
+                    let (mut fi, mut ri) = (0usize, 0usize);
+                    for pi in 0..5 {
+                        if !present[pi] {
+                            continue;
+                        }
+                        for pos in 0..pile_lens[pi] {
+                            if slot_filtered[pi][pos] {
+                                pile_bufs[pi][pos] = elig[fi];
+                                fi += 1;
+                            } else if slot_marks[pi][pos] {
+                                pile_bufs[pi][pos] = rest[ri];
+                                ri += 1;
+                            }
+                        }
+                    }
+                } else {
+                    deterministic_shuffle(
+                        &mut pool_cards[..n_pool],
+                        perm_seed.wrapping_add(31),
+                        0xDEAD_BEEF,
+                        RngDomain::DeckShuffle,
+                        ctr,
+                    );
+                    let mut pk = 0usize;
+                    for pi in 0..5 {
+                        if !present[pi] {
+                            continue;
+                        }
+                        for pos in 0..pile_lens[pi] {
+                            if slot_marks[pi][pos] {
+                                pile_bufs[pi][pos] = pool_cards[pk];
+                                pk += 1;
+                            }
                         }
                     }
                 }
@@ -4112,20 +4435,90 @@ impl MatchState {
                 if !present[pi] {
                     continue;
                 }
-                for &(c, m, f) in &pile_bufs[pi][..pile_lens[pi]] {
-                    let out_m = match tz {
-                        Zone::Hand | Zone::TempReveal => m | owner_bit,
-                        Zone::Deck => m & !owner_bit,
-                        Zone::Prizes => {
-                            m & !(owner_bit | REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_KNOWN_NOT_PRIZE)
+                for (pos, &(c, m, f)) in pile_bufs[pi][..pile_lens[pi]].iter().enumerate() {
+                    let out_m = if slot_marks[pi][pos] {
+                        match tz {
+                            Zone::Hand | Zone::TempReveal => m | owner_bit,
+                            Zone::Deck => m & !owner_bit,
+                            Zone::Prizes => {
+                                m & !(owner_bit
+                                    | REVEAL_KNOWN_NOT_PRIZE
+                                    | REVEAL_OWNER_KNOWN_NOT_PRIZE)
+                            }
+                            _ => m,
                         }
-                        _ => m,
+                    } else {
+                        m
                     };
                     self.cards[c.0 as usize].flags = 0;
                     self.cards[c.0 as usize].reveal_mask &=
                         !(REVEAL_MIXED_GROUP | REVEAL_OWNER_GROUP_UNKNOWN);
                     self.push_pile_back(tp, c, tz, out_m);
                     self.cards[c.0 as usize].flags = f;
+                }
+            }
+            // After a post-redeal deck shuffle dissolves g_bot, uniformly permute unknown deck
+            // cards within `deck_pile(owner)` so non-pool g_bot members have no fixed position.
+            if present[0] {
+                let mut has_gbot_mixed = false;
+                let mut has_non_mixed_group = false;
+                let mut cur = self.piles[deck_pile(owner)].head;
+                while cur != NONE_U8 {
+                    let r = self.cards[cur as usize];
+                    if (r.reveal_mask & REVEAL_MIXED_GROUP) != 0
+                        && (r.flags & FLAG_SHUFFLED_MIXED_POOL) == 0
+                        && (r.flags & (BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC)) == 0
+                    {
+                        has_gbot_mixed = true;
+                    } else if (r.reveal_mask & REVEAL_MIXED_GROUP) == 0
+                        && (r.flags & BOTTOM_GROUP_ID_MASK) != 0
+                    {
+                        has_non_mixed_group = true;
+                    }
+                    cur = r.next;
+                }
+                if has_gbot_mixed && !has_non_mixed_group {
+                    let mut all_d = [(CardId(0), 0u8, 0u8); MAX_CARDS];
+                    let mut unk_d = [(CardId(0), 0u8, 0u8); MAX_CARDS];
+                    let mut is_unk = [false; MAX_CARDS];
+                    let (mut nd, mut nu) = (0usize, 0usize);
+                    while let Some(c) = self.pop_pile_front(deck_pile(owner)) {
+                        let r = self.cards[c.0 as usize];
+                        let entry = (c, r.reveal_mask, r.flags);
+                        all_d[nd] = entry;
+                        if (r.reveal_mask & known_mask) == 0 {
+                            is_unk[nd] = true;
+                            unk_d[nu] = entry;
+                            nu += 1;
+                        }
+                        nd += 1;
+                    }
+                    if nu > 1 {
+                        unk_d[..nu].sort_unstable_by_key(|&(c, m, _)| {
+                            (spec.def_id_of(c), (m & REVEAL_MIXED_GROUP) != 0, c.0)
+                        });
+                        deterministic_shuffle(
+                            &mut unk_d[..nu],
+                            perm_seed.wrapping_add(35),
+                            0xDEAD_BEEF,
+                            RngDomain::DeckShuffle,
+                            ctr,
+                        );
+                        let mut uk = 0usize;
+                        for pos in 0..nd {
+                            if is_unk[pos] {
+                                all_d[pos] = unk_d[uk];
+                                uk += 1;
+                            }
+                        }
+                    }
+                    for &(c, m, f) in &all_d[..nd] {
+                        self.cards[c.0 as usize].flags = 0;
+                        self.cards[c.0 as usize].reveal_mask &=
+                            !(REVEAL_MIXED_GROUP | REVEAL_OWNER_GROUP_UNKNOWN);
+                        self.push_pile_back(deck_pile(owner), c, Zone::Deck, m);
+                        self.cards[c.0 as usize].flags = f;
+                    }
                 }
             }
         }
