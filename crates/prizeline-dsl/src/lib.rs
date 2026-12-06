@@ -180,6 +180,206 @@ mod tests {
     };
 
     #[test]
+    fn modes_verify_every_edge_and_keep_high_mask_bits() {
+        let mut builder = ProgramBuilder::new();
+        let a = builder.declare_label();
+        let b = builder.declare_label();
+        builder
+            .any_preconditions([Condition::StadiumInPlay, Condition::OppActiveHasRuleBox])
+            .choose_mode_to(&[a, b])
+            .bind_label(a)
+            .discard_stadium()
+            .bind_label(b)
+            .draw_per_last_count(1);
+        let program = builder.build().unwrap();
+        let text = render_program_text(&program);
+        assert!(text.contains(" or "));
+        assert!(text.contains("Choose a mode"));
+        assert!(text.contains("Discard the Stadium"));
+        assert!(program.op_mask & (1u64 << 40) != 0);
+        let mut registry = ProgramRegistry::new();
+        registry.register(program.clone()).unwrap();
+        assert_eq!(registry.op_saturation_report().op_mask, program.op_mask);
+        for instr in [
+            Instr::ChooseMode {
+                count: 1,
+                jump_targets: [1, 1, 0],
+            },
+            Instr::ChooseMode {
+                count: 4,
+                jump_targets: [1, 1, 1],
+            },
+            Instr::ChooseMode {
+                count: 2,
+                jump_targets: [1, 0, 0],
+            },
+            Instr::ChooseMode {
+                count: 3,
+                jump_targets: [1, 1, 99],
+            },
+        ] {
+            assert!(
+                verify_program(&CompiledProgram::from_instrs(
+                    vec![],
+                    vec![instr, Instr::Halt]
+                ))
+                .is_err()
+            );
+        }
+        let leaked = CompiledProgram::from_instrs(
+            vec![],
+            vec![
+                Instr::RevealOppHand { active: true },
+                Instr::ChooseMode {
+                    count: 2,
+                    jump_targets: [2, 3, 0],
+                },
+                Instr::RevealOppHand { active: false },
+                Instr::Halt,
+            ],
+        );
+        assert!(matches!(
+            verify_program(&leaked),
+            Err(VerifyError::UnbalancedRevealOppHand { .. })
+        ));
+    }
+
+    #[test]
+    fn hidden_scaling_and_disjunctive_conditions_reject_opponent_identities() {
+        use prizeline_core::bytecode::DamageScale;
+        for zone in [PickZone::Hand, PickZone::Deck] {
+            let mut prog = CompiledProgram::from_instrs(vec![], vec![Instr::Halt]);
+            prog.any_preconditions = vec![
+                Condition::StadiumInPlay,
+                Condition::HasZoneMatching {
+                    seat: RelSeat::Opponent,
+                    zone,
+                    filter: CardFilter::HasTrait(0x10000),
+                    min: 1,
+                },
+            ];
+            assert!(matches!(
+                verify_program(&prog),
+                Err(VerifyError::HiddenZoneReadViolation { .. })
+            ));
+            let scale =
+                DamageScale::ZoneCount(RelSeat::Opponent, zone, CardFilter::RuleBoxCreature);
+            let bad = CompiledProgram::from_instrs(
+                vec![],
+                vec![
+                    Instr::DealScaledDamage {
+                        base: 0,
+                        per_unit: 10,
+                        scale,
+                        ignore_defender_effects: false,
+                    },
+                    Instr::Halt,
+                ],
+            );
+            assert!(matches!(
+                verify_program(&bad),
+                Err(VerifyError::HiddenZoneReadViolation { .. })
+            ));
+        }
+        for cond in [
+            Condition::StadiumInPlay,
+            Condition::OppActiveHasRuleBox,
+            Condition::HostHasSpecialCondition,
+            Condition::LastCountAtLeast(2),
+            Condition::BoardCountAtLeast {
+                seat: RelSeat::Opponent,
+                filter: BoardFilter::RuleBox,
+                min: 2,
+            },
+        ] {
+            let mut builder = ProgramBuilder::new();
+            let prog = builder.any_preconditions([cond]).build().unwrap();
+            assert!(render_program_text(&prog).contains(&render_condition(cond)));
+        }
+    }
+
+    #[test]
+    fn expansion_leaves_build_render_and_have_unique_opcode_bits() {
+        use prizeline_core::bytecode::{DamageScale, HostLockKind, TopDeckRest};
+        let mut b = ProgramBuilder::new();
+        b.deal_scaled_damage(
+            10,
+            30,
+            DamageScale::BoardCount(RelSeat::Opponent, BoardFilter::RuleBox),
+            true,
+        )
+        .flip_coins_until_tails()
+        .draw_per_last_count(2)
+        .heal_active_per_last_count(10)
+        .self_ko_host()
+        .place_counters_on_chosen_opp_slot(3)
+        .place_counters_on_seat_active(RelSeat::Actor, 1)
+        .top_deck_pick(5, 0, 2, CardFilter::Tool, TopDeckRest::Discard)
+        .move_opp_active_energy_to_bench()
+        .move_attached_energy(true)
+        .discard_stadium()
+        .devolve_own_slot(Some(Element::Water))
+        .apply_host_lock(HostLockKind::CantAttack, 2)
+        .add_turn_damage_boost(
+            BoardFilter::HasTrait(0x100),
+            BoardFilter::BenchAndNonRuleBox,
+            20,
+        )
+        .choose_mode(2, [15, 15, 0]);
+        let prog = b.build().unwrap();
+        assert_eq!(prog.op_mask.count_ones(), 16);
+        let summary = render_program_text(&prog);
+        for part in [
+            "Deal 10",
+            "ignoring effects",
+            "Flip until tails",
+            "Draw 2",
+            "Heal",
+            "Knock out",
+            "Place 3",
+            "Place 1",
+            "top 5",
+            "discard the rest",
+            "opposing Active",
+            "attached Basic",
+            "Discard the Stadium",
+            "Water",
+            "cannot attack",
+            "20 extra",
+            "Choose a mode",
+        ] {
+            assert!(summary.contains(part), "{part} missing from {summary}");
+        }
+        for instr in [
+            Instr::TopDeckPick {
+                look: 2,
+                min: 1,
+                max: 3,
+                filter: CardFilter::Any,
+                rest_dest: TopDeckRest::Bottom,
+            },
+            Instr::PickFromZone {
+                zone_owner: RelSeat::Actor,
+                src: PickZone::Deck,
+                filter: CardFilter::Tool,
+                min: 0,
+                max: 1,
+                distinct_elements: false,
+                dest: PickDest::AttachToChosenActorSlots,
+                reveal_public: false,
+            },
+        ] {
+            assert!(
+                verify_program(&CompiledProgram::from_instrs(
+                    vec![],
+                    vec![instr, Instr::Halt]
+                ))
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn draw_defaults_to_hidden_visibility() {
         assert_eq!(OpKind::Draw.default_visibility(), Visibility::Hidden);
         assert_eq!(OpKind::SearchDeck.default_visibility(), Visibility::Hidden);
@@ -1086,7 +1286,7 @@ mod tests {
         // Restore fuel, corrupt op_mask.
         prog.max_fuel = 2;
         let expected = prog.op_mask;
-        prog.op_mask = expected ^ (1u32 << 20);
+        prog.op_mask = expected ^ (1u64 << 20);
         assert_eq!(
             verify_program(&prog),
             Err(VerifyError::OpMaskMismatch {

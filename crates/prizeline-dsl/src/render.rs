@@ -3,6 +3,7 @@
 //! Strictly IP-free: generates deterministic English prose directly from generic
 //! `CompiledProgram` instructions and preconditions with zero hardcoded or copied card text.
 
+use prizeline_core::bytecode::{DamageScale, HostLockKind, TopDeckRest};
 use prizeline_core::{
     BoardFilter, COND_ASLEEP, COND_BURNED, COND_CONFUSED, COND_PARALYZED, COND_POISONED,
     CardFilter, CompiledProgram, Condition, EffectKind, Element, Instr, PickDest, PickZone,
@@ -22,6 +23,19 @@ pub fn render_program_text(prog: &CompiledProgram) -> String {
         parts.push(format!("Requires: {}.", conds.join("; ")));
     }
 
+    if !prog.any_preconditions.is_empty() {
+        let alternatives: Vec<_> = prog
+            .any_preconditions
+            .iter()
+            .copied()
+            .map(render_condition)
+            .collect();
+        parts.push(format!(
+            "Requires at least one of the following: {}.",
+            alternatives.join(" or ")
+        ));
+    }
+
     let body = render_slice(&prog.instrs, 0, prog.instrs.len());
     if !body.is_empty() {
         parts.push(body);
@@ -37,6 +51,11 @@ pub fn render_program_text(prog: &CompiledProgram) -> String {
 /// Render a `Condition` predicate into plain English.
 pub fn render_condition(cond: Condition) -> String {
     match cond {
+        Condition::OppActiveHasRuleBox => "opponent's Active creature has a rule box".into(),
+        Condition::StadiumInPlay => "a Stadium is in play".into(),
+        Condition::HostHasSpecialCondition => "this creature has a special condition".into(),
+        Condition::LastCountAtLeast(n) => format!("the previous count is at least {n}"),
+        Condition::BoardCountAtLeast { seat, filter, min } => format!("{} board has at least {min} matching {}", seat_possessive(seat), render_board_filter(filter)),
         Condition::OppKoLastTurn => {
             "opponent knocked out 1 of your creatures on their last turn".to_string()
         }
@@ -89,6 +108,17 @@ pub fn render_condition(cond: Condition) -> String {
 /// Render a `CardFilter` into plain English.
 pub fn render_card_filter(filter: CardFilter) -> String {
     match filter {
+        CardFilter::BasicEnergyOfElement(e) => format!("Basic {} Energy", render_element(e)),
+        CardFilter::BasicCreatureOrBasicEnergyOfElement(e) => format!(
+            "Basic {} creature or Basic {} Energy",
+            render_element(e),
+            render_element(e)
+        ),
+        CardFilter::RuleBoxCreature => "creature with a rule box".into(),
+        CardFilter::Tool => "Tool card".into(),
+        CardFilter::Stadium => "Stadium card".into(),
+        CardFilter::HasTrait(mask) => format!("card with a trait in mask {mask:#x}"),
+        CardFilter::SameSpeciesAsSource => "card of the same species as the source".into(),
         CardFilter::Any => "card".to_string(),
         CardFilter::AnyCreature => "creature".to_string(),
         CardFilter::BasicCreature { max_hp: None } => "Basic creature".to_string(),
@@ -116,6 +146,12 @@ pub fn render_card_filter(filter: CardFilter) -> String {
 /// Render a `BoardFilter` into plain English.
 pub fn render_board_filter(filter: BoardFilter) -> String {
     match filter {
+        BoardFilter::RuleBox => "creature with a rule box".into(),
+        BoardFilter::HasTrait(mask) => format!("creature with a trait in mask {mask:#x}"),
+        BoardFilter::HasSpecies(id) => format!("creature of species {id}"),
+        BoardFilter::BenchOfElement(e) => format!("Benched {} creature", render_element(e)),
+        BoardFilter::BenchAndNonRuleBox => "Benched creature without a rule box".into(),
+        BoardFilter::Tera => "creature with the bench damage shield trait".into(),
         BoardFilter::Any => "creature".to_string(),
         BoardFilter::ActiveOnly => "Active creature".to_string(),
         BoardFilter::BenchOnly => "Benched creature".to_string(),
@@ -286,6 +322,10 @@ fn is_self_contained(instrs: &[Instr], start: usize, end: usize) -> bool {
     }
     for (pc, &instr) in instrs.iter().enumerate().take(end).skip(start) {
         let target = match instr {
+            Instr::ChooseMode { count, jump_targets } => {
+                if jump_targets[..usize::from(count.min(3))].iter().any(|&target| usize::from(target) <= pc || usize::from(target) > end) { return false; }
+                continue;
+            }
             Instr::Jump { target_pc }
             | Instr::JumpIf { target_pc, .. }
             | Instr::FlipCoinJump {
@@ -365,6 +405,36 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
             dest,
             reveal_public,
         ),
+        Instr::DealScaledDamage { base, per_unit, scale, ignore_defender_effects } => {
+            let units = match scale {
+                DamageScale::None => String::new(),
+                DamageScale::LastCount => format!(" plus {per_unit} times the previous count"),
+                DamageScale::BoardCount(seat, filter) => format!(" plus {per_unit} per {} on {} board", render_board_filter(filter), seat_possessive(seat)),
+                DamageScale::ZoneCount(seat, zone, filter) => format!(" plus {per_unit} per {} in {}", render_card_filter(filter), seat_zone(seat, zone)),
+            };
+            let bypass = if ignore_defender_effects { ", ignoring effects on the defender" } else { "" };
+            format!("Deal {base} damage{units}{bypass}.")
+        }
+        Instr::FlipCoinsUntilTails => "Flip until tails and count the heads.".into(),
+        Instr::DrawPerLastCount { per_card } => format!("Draw {per_card} cards per unit of the previous count."),
+        Instr::HealActivePerLastCount { per_card } => format!("Heal your Active creature by {per_card} per unit of the previous count."),
+        Instr::SelfKoHost => "Knock out this creature.".into(),
+        Instr::PlaceCountersOnChosenOppSlot { counters } => format!("Place {counters} counters on one opposing creature."),
+        Instr::PlaceCountersOnSeatActive { seat, counters } => format!("Place {counters} counters on {} Active creature.", seat_possessive(seat)),
+        Instr::MoveOppActiveEnergyToBench => "Move an Energy from the opposing Active to an opposing Benched creature.".into(),
+        Instr::MoveAttachedEnergy { basic_only } => format!("Move an attached {}Energy between two of your creatures.", if basic_only { "Basic " } else { "" }),
+        Instr::TopDeckPick { look, min, max, filter, rest_dest } => {
+            let rest = match rest_dest { TopDeckRest::Bottom => "put the rest on the bottom", TopDeckRest::Discard => "discard the rest", TopDeckRest::ShuffleIntoDeck => "shuffle the rest into the deck" };
+            format!("Look at the top {look} cards. Take {min} to {max} matching {} into hand and {rest}.",render_card_filter(filter))
+        }
+        Instr::DiscardStadium => "Discard the Stadium in play.".into(),
+        Instr::DevolveOwnSlot { element } => format!("Return the top evolution of one of your {}creatures to hand.", element.map_or_else(String::new, |e|format!("{} ",render_element(e)))),
+        Instr::ApplyHostLock { kind, turns_ahead } => {
+            let effect = match kind { HostLockKind::PreventDamageAndEffects => "Prevent opposing attack damage and effects on this creature", HostLockKind::CantAttack => "This creature cannot attack", HostLockKind::CantUseAttackSlot => "This creature cannot use this attack", HostLockKind::CantRetreatOppActive => "The opposing Active cannot retreat" };
+            format!("{effect} (duration +{turns_ahead} turns).")
+        }
+        Instr::AddTurnDamageBoost { attacker_filter, defender_filter, amount } => format!("This turn your {} deals {amount} extra damage to an opposing {}.",render_board_filter(attacker_filter),render_board_filter(defender_filter)),
+        Instr::ChooseMode { count, jump_targets } => format!("Choose a mode and continue at the corresponding step {:?}.", &jump_targets[..usize::from(count.min(3))]),
         Instr::DealActiveDamage { base } => {
             format!("Deal {base} damage to opponent's Active creature.")
         }
@@ -432,6 +502,7 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
                 "Opponent cannot play ACE SPEC cards (duration +{turns_ahead} {}).",
                 plural(turns_ahead as usize, "turn", "turns")
             ),
+            EffectKind::CantRetreat | EffectKind::CantAttack | EffectKind::TurnDamageBoost | EffectKind::CantUseAttackSlot | EffectKind::PreventDamageAndEffectsHost => "Invalid seat lock.".into(),
             EffectKind::None => "Apply no seat lock.".to_string(),
         },
         Instr::HealActive { amount } => {
@@ -476,6 +547,11 @@ fn render_pick_from_zone(
         String::new()
     };
     let dest_clause = match dest {
+        PickDest::AttachToMatchingActorSlots(filter) => format!(
+            "and attach each to one of your matching creatures ({})",
+            render_board_filter(filter)
+        ),
+        PickDest::AttachToChosenActorSlots => "and attach each to one of your creatures".into(),
         PickDest::ActorHand => format!("and put {pronoun} into your hand"),
         PickDest::ActorBench => format!("and put {pronoun} onto your Bench"),
         PickDest::ActorDeck => format!("and put {pronoun} into your deck"),

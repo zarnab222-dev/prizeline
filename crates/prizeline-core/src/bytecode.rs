@@ -41,6 +41,9 @@ pub enum PickDest {
     ZoneOwnerDiscard = 4,
     AttachToSelectedSlot = 5,
     SplitHandAndAttach = 6,
+    AttachToChosenActorSlots = 7,
+    /// Per-card attachment choice restricted to matching friendly hosts.
+    AttachToMatchingActorSlots(BoardFilter) = 8,
 }
 
 /// Predicate over in-play board slots.
@@ -53,6 +56,12 @@ pub enum BoardFilter {
     Stage1,
     Stage2,
     Damaged,
+    RuleBox,
+    HasSpecies(u16),
+    HasTrait(u32),
+    BenchOfElement(Element),
+    BenchAndNonRuleBox,
+    Tera,
     HasElement(Element),
     HasAttachedEnergy { special_only: bool },
 }
@@ -87,6 +96,15 @@ pub enum Condition {
     DeckNonEmpty(RelSeat),
     /// True iff the previous `Draw` / `ShuffleHand*` moved >= 1 card.
     LastCountPositive,
+    OppActiveHasRuleBox,
+    StadiumInPlay,
+    HostHasSpecialCondition,
+    LastCountAtLeast(u8),
+    BoardCountAtLeast {
+        seat: RelSeat,
+        filter: BoardFilter,
+        min: u8,
+    },
 }
 
 /// Reactive trigger timing windows (pinned to Standard2026_02 deferral semantics).
@@ -114,9 +132,81 @@ pub struct TriggerDef {
     pub program: ProgramId,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DamageScale {
+    None,
+    BoardCount(RelSeat, BoardFilter),
+    ZoneCount(RelSeat, PickZone, CardFilter),
+    LastCount,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TopDeckRest {
+    Bottom,
+    ShuffleIntoDeck,
+    Discard,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HostLockKind {
+    PreventDamageAndEffects,
+    CantAttack,
+    CantUseAttackSlot,
+    CantRetreatOppActive,
+}
+
 /// Capability-checked flat bytecode instructions (zero heap allocation in execution).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Instr {
+    DealScaledDamage {
+        base: u16,
+        per_unit: u16,
+        scale: DamageScale,
+        ignore_defender_effects: bool,
+    },
+    FlipCoinsUntilTails,
+    DrawPerLastCount {
+        per_card: u8,
+    },
+    HealActivePerLastCount {
+        per_card: u16,
+    },
+    SelfKoHost,
+    PlaceCountersOnChosenOppSlot {
+        counters: u8,
+    },
+    PlaceCountersOnSeatActive {
+        seat: RelSeat,
+        counters: u8,
+    },
+    TopDeckPick {
+        look: u8,
+        min: u8,
+        max: u8,
+        filter: CardFilter,
+        rest_dest: TopDeckRest,
+    },
+    MoveOppActiveEnergyToBench,
+    MoveAttachedEnergy {
+        basic_only: bool,
+    },
+    DiscardStadium,
+    DevolveOwnSlot {
+        element: Option<Element>,
+    },
+    ApplyHostLock {
+        kind: HostLockKind,
+        turns_ahead: u8,
+    },
+    AddTurnDamageBoost {
+        attacker_filter: BoardFilter,
+        defender_filter: BoardFilter,
+        amount: u16,
+    },
+    ChooseMode {
+        count: u8,
+        jump_targets: [u16; 3],
+    },
     Noop,
     Halt,
     /// Unconditional forward jump (`target_pc > current_pc`).
@@ -228,9 +318,24 @@ pub enum Instr {
 }
 
 impl Instr {
-    /// Dense opcode index (`0..26`) for op-saturation tracking.
+    /// Dense opcode index (`0..41`) for op-saturation tracking.
     pub const fn opcode_id(&self) -> u8 {
         match self {
+            Self::DealScaledDamage { .. } => 26,
+            Self::FlipCoinsUntilTails => 27,
+            Self::DrawPerLastCount { .. } => 28,
+            Self::HealActivePerLastCount { .. } => 29,
+            Self::SelfKoHost => 30,
+            Self::PlaceCountersOnChosenOppSlot { .. } => 31,
+            Self::PlaceCountersOnSeatActive { .. } => 32,
+            Self::TopDeckPick { .. } => 33,
+            Self::MoveOppActiveEnergyToBench => 34,
+            Self::MoveAttachedEnergy { .. } => 35,
+            Self::DiscardStadium => 36,
+            Self::DevolveOwnSlot { .. } => 37,
+            Self::ApplyHostLock { .. } => 38,
+            Self::AddTurnDamageBoost { .. } => 39,
+            Self::ChooseMode { .. } => 40,
             Self::Noop => 0,
             Self::Halt => 1,
             Self::Jump { .. } => 2,
@@ -263,7 +368,8 @@ impl Instr {
     /// Statically declared visibility class of this operation.
     pub const fn visibility(&self) -> Visibility {
         match self {
-            Self::Draw { .. } | Self::TopDeckSplit { .. } => Visibility::Hidden,
+            Self::TopDeckPick { .. } | Self::DrawPerLastCount { .. } | Self::Draw { .. } | Self::TopDeckSplit { .. } => Visibility::Hidden,
+            Self::DealScaledDamage { scale: DamageScale::ZoneCount(_, PickZone::Deck | PickZone::Hand, _), .. } => Visibility::Hidden,
             Self::PickFromZone {
                 src: PickZone::Deck,
                 reveal_public: false,
@@ -277,22 +383,24 @@ impl Instr {
 /// Verified, flat compiled bytecode program stored in `MatchSpec::programs`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledProgram {
+    pub any_preconditions: Vec<Condition>,
     pub preconditions: Vec<Condition>,
     pub instrs: Vec<Instr>,
     pub max_fuel: u16,
     /// Bitmask of distinct `Instr::opcode_id()` values used by this program.
-    pub op_mask: u32,
+    pub op_mask: u64,
 }
 
 impl CompiledProgram {
     pub fn from_instrs(preconditions: Vec<Condition>, instrs: Vec<Instr>) -> Self {
-        let mut op_mask = 0u32;
+        let mut op_mask = 0u64;
         for ins in &instrs {
-            op_mask |= 1u32 << ins.opcode_id();
+            op_mask |= 1u64 << ins.opcode_id();
         }
         let max_fuel = (instrs.len() as u16).saturating_add(4);
         Self {
             preconditions,
+            any_preconditions: Vec::new(),
             instrs,
             max_fuel,
             op_mask,
