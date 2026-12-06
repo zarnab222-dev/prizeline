@@ -668,151 +668,50 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 mod tests {
     use super::*;
     use crate::CardVerificationStatus;
-    use crate::{
-        PrintingId, compile_standard_card_pool, resolve_printing, worlds_2026::card_def_id,
-    };
-    use prizeline_core::{
-        Action, COND_CONFUSED, CardDefId, FormatConfig, MAX_BOARD_SLOTS, MatchSpec, MatchState,
-        Phase, PlayerView, Seat, SettledBoardSlot, SettledMainSnapshot, active_slot,
-    };
+    use crate::test_harness::*;
+    use crate::{PrintingId, compile_standard_card_pool, resolve_printing};
+    use prizeline_core::{Action, COND_CONFUSED, Phase, Seat, SettledBoardSlot};
     use prizeline_dsl::{verify_program, verify_ruling_ref};
 
-    const OPP: usize = active_slot(Seat::P1);
-    const ATTACK: Action = Action::Attack { attack_idx: 0 };
-    type Card = (CardDefId, i32);
-    type Board<'a> = [SettledBoardSlot<'a>; MAX_BOARD_SLOTS];
-
-    fn card(name: &str) -> Card {
-        (card_def_id(name).unwrap(), 0)
-    }
-    fn slot<'a>(name: &str, energy: &'a [Card]) -> SettledBoardSlot<'a> {
-        SettledBoardSlot {
-            root: Some(card(name)),
-            attached_energy: energy,
-            turn_entered: 1,
-            ..Default::default()
-        }
-    }
     fn board<'a>(name: &str, energy: &'a [Card]) -> Board<'a> {
-        let mut slots = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        let mut slots = empty_board();
         slots[0] = slot(name, energy);
         slots[OPP] = slot("Mega Kangaskhan ex", &[]);
         slots
     }
 
-    struct Game {
-        spec: MatchSpec,
-        state: MatchState,
+    fn new_game(slots: &Board<'_>, hand: &[Card], discard: &[Card], opp_prizes: usize) -> Game {
+        game_with_extras(slots, hand, discard, opp_prizes, &[], None)
     }
 
-    impl Game {
-        fn new(slots: &Board<'_>, hand: &[Card], discard: &[Card], opp_prizes: usize) -> Self {
-            Self::with_extras(slots, hand, discard, opp_prizes, &[], None)
-        }
+    /// Like `new_game`, with `deck_top` on top of the first player's deck and an optional
+    /// Stadium in play. Prizes the opponent already took sit in its hand; decks are padded
+    /// with Lightning Energy.
+    fn game_with_extras(
+        slots: &Board<'_>,
+        hand: &[Card],
+        discard: &[Card],
+        opp_prizes: usize,
+        deck_top: &[Card],
+        stadium: Option<(Card, Seat)>,
+    ) -> Game {
+        let mut pos = Position::on(*slots);
+        pos.filler = card("Lightning Energy");
+        pos.prizes = [vec![pos.filler; 6], vec![pos.filler; opp_prizes]];
+        pos.hand = [hand.to_vec(), vec![pos.filler; 6 - opp_prizes]];
+        pos.discard[0] = discard.to_vec();
+        pos.deck[0] = deck_top.to_vec();
+        pos.stadium = stadium;
+        pos.game()
+    }
 
-        /// Like `new`, with `deck_top` on top of the first player's deck and an optional
-        /// Stadium in play.
-        fn with_extras(
-            slots: &Board<'_>,
-            hand: &[Card],
-            discard: &[Card],
-            opp_prizes: usize,
-            deck_top: &[Card],
-            stadium: Option<(Card, Seat)>,
-        ) -> Self {
-            let filler = card("Lightning Energy");
-            let prizes = [filler; 6];
-            // Keep taken prizes in the opponent's hand and pad each deck to 60 total cards.
-            let hands = [hand, &prizes[opp_prizes..]];
-            let remaining = [&prizes[..], &prizes[..opp_prizes]];
-            let discards = [discard, &[]];
-            let mut decks = [Vec::new(), Vec::new()];
-            let mut piles = [Vec::new(), Vec::new()];
-            for (seat, side) in slots.chunks(OPP).enumerate() {
-                let in_play = side.iter().flat_map(|s| {
-                    s.root
-                        .iter()
-                        .chain(s.under_evolutions)
-                        .chain(s.attached_energy)
-                        .chain(s.attached_tools)
-                });
-                let stadium_card = stadium
-                    .filter(|&(_, owner)| owner as usize == seat)
-                    .map(|(c, _)| c);
-                decks[seat].extend(
-                    in_play
-                        .chain(hands[seat])
-                        .chain(remaining[seat])
-                        .chain(discards[seat])
-                        .chain(stadium_card.iter())
-                        .map(|c| c.0),
-                );
-                if seat == 0 {
-                    decks[0].extend(deck_top.iter().map(|c| c.0));
-                    piles[0].extend_from_slice(deck_top);
-                }
-                piles[seat].resize(piles[seat].len() + 60 - decks[seat].len(), filler);
-                decks[seat].resize(60, filler.0);
-            }
-            let pool = compile_standard_card_pool().unwrap();
-            let spec = MatchSpec::with_programs(
-                FormatConfig::STANDARD_2026_02,
-                pool.card_defs,
-                pool.programs,
-                &decks[0],
-                &decks[1],
-            )
-            .unwrap();
-            let snapshot = SettledMainSnapshot {
-                turn: 3,
-                run_seed: 0,
-                episode_id: 0,
-                first_seat: Seat::P0,
-                active_seat: Seat::P0,
-                flags: [0; 2],
-                ability_group_used: [0; 2],
-                bench_limit: [5; 2],
-                effects: &[],
-                stadium: stadium.map(|((def, ext), owner)| (def, ext, owner)),
-                stadium_partner: None,
-                second_attack_only: false,
-                board_slots: slots,
-                hand: hands,
-                discard: discards,
-                prizes: remaining,
-                lost: [&[]; 2],
-                deck: [&piles[0], &piles[1]],
-            };
-            let (state, _) = MatchState::from_settled_main_snapshot(&spec, &snapshot).unwrap();
-            Self { spec, state }
-        }
-
-        fn act(&mut self, action: Action) {
-            self.state.apply_action(&self.spec, action).unwrap();
-            self.state.verify_invariants().unwrap();
-        }
-        fn flip(&mut self, heads: bool) {
-            assert_eq!(self.state.phase(), Phase::AwaitChance);
-            self.state
-                .apply_chance(&self.spec, u16::from(heads))
-                .unwrap();
-            self.state.verify_invariants().unwrap();
-        }
-        fn view(&self) -> PlayerView {
-            self.state.player_view(&self.spec, Seat::P0)
-        }
-        fn damage(&self, at: usize) -> u16 {
-            self.view().board[at].as_ref().unwrap().damage
-        }
-        /// Legal actions of whichever seat currently decides.
-        fn legal(&self) -> Vec<Action> {
-            self.state.legal_actions(&self.spec).as_slice().to_vec()
-        }
-        fn shuffles(&mut self) {
-            while self.state.phase() == Phase::AwaitChance {
-                self.state.apply_chance(&self.spec, 0).unwrap();
-                self.state.verify_invariants().unwrap();
-            }
+    /// Resolve prize picks, promotions, and shuffles with the first legal choice.
+    fn settle_to_main(game: &mut Game) {
+        game.settle();
+        while game.state.phase() != Phase::Main && game.state.outcome().is_none() {
+            let first = game.legal_actions()[0];
+            game.act(first);
+            game.settle();
         }
     }
 
@@ -999,8 +898,8 @@ mod tests {
     fn cramorant_attack_is_always_declarable_and_hits_only_at_three_or_four_opposing_prizes() {
         let energy = [card("Lightning Energy")];
         for prizes in 1..=6 {
-            let mut game = Game::new(&board("Hop's Cramorant", &energy), &[], &[], prizes);
-            game.act(ATTACK);
+            let mut game = new_game(&board("Hop's Cramorant", &energy), &[], &[], prizes);
+            game.act(ATTACK_0);
             assert_eq!(
                 game.damage(OPP),
                 if matches!(prizes, 3 | 4) { 120 } else { 0 }
@@ -1018,19 +917,19 @@ mod tests {
             def_id: hand[0].0,
             slot: 0,
         };
-        let mut solo = Game::new(&slots, &hand, &[], 6);
+        let mut solo = new_game(&slots, &hand, &[], 6);
         solo.act(evolve);
         assert_eq!(solo.state.phase(), Phase::Main);
-        solo.act(ATTACK);
+        solo.act(ATTACK_0);
         assert_eq!(solo.damage(OPP), 80);
 
         slots[OPP + 1] = slot("Tynamo", &[]);
         slots[OPP + 2] = slot("Electrike", &[]);
-        let mut game = Game::new(&slots, &hand, &[], 6);
-        game.act(ATTACK);
+        let mut game = new_game(&slots, &hand, &[], 6);
+        game.act(ATTACK_0);
         assert_eq!(game.damage(OPP), 50);
         for accept in [false, true] {
-            let mut game = Game::new(&slots, &hand, &[], 6);
+            let mut game = new_game(&slots, &hand, &[], 6);
             game.act(evolve);
             game.act(Action::ChooseCount {
                 count: u8::from(accept),
@@ -1065,11 +964,11 @@ mod tests {
         let mut slots = board("Hop's Phantump", &energy[..1]);
         slots[OPP] = slot("Munkidori", &energy);
         for heads in [false, true] {
-            let mut game = Game::new(&slots, &[], &[], 6);
-            game.act(ATTACK);
+            let mut game = new_game(&slots, &[], &[], 6);
+            game.act(ATTACK_0);
             game.flip(heads);
             assert_eq!(game.damage(OPP), 10);
-            game.act(ATTACK);
+            game.act(ATTACK_0);
             assert_eq!(game.damage(0), if heads { 0 } else { 60 });
             assert_eq!(
                 game.view().board[0].as_ref().unwrap().special_conditions,
@@ -1077,7 +976,7 @@ mod tests {
             );
             if heads {
                 game.act(Action::EndTurn);
-                game.act(ATTACK);
+                game.act(ATTACK_0);
                 assert_eq!(game.damage(0), 60);
                 assert_eq!(
                     game.view().board[0].as_ref().unwrap().special_conditions,
@@ -1093,8 +992,8 @@ mod tests {
         let mut slots = board("Iono's Wattrel", &energy);
         slots[OPP] = slot("Hop's Cramorant", &[]);
         for (heads, damage) in [(false, 20), (true, 60)] {
-            let mut game = Game::new(&slots, &[], &[], 6);
-            game.act(ATTACK);
+            let mut game = new_game(&slots, &[], &[], 6);
+            game.act(ATTACK_0);
             game.flip(heads);
             assert_eq!(game.damage(OPP), damage);
         }
@@ -1114,7 +1013,7 @@ mod tests {
         let use_first = Action::UseAbility { slot: 0 };
         let use_second = Action::UseAbility { slot: 1 };
         let hand = [card("Fire Energy"); 6];
-        let mut game = Game::new(&slots, &hand[..2], &[], 6);
+        let mut game = new_game(&slots, &hand[..2], &[], 6);
         assert!(!game.view().legal_actions.contains(&use_second));
         game.act(use_first);
         let pay = Action::ChooseCardDef {
@@ -1141,13 +1040,13 @@ mod tests {
             2
         );
 
-        let full = Game::new(&slots, &hand, &[], 6);
+        let full = new_game(&slots, &hand, &[], 6);
         assert!(!full.view().legal_actions.contains(&use_first));
         // Nine in play plus six prizes leaves 45 cards to put in discard.
-        let empty = Game::new(&slots, &[], &[card("Fire Energy"); 45], 6);
+        let empty = new_game(&slots, &[], &[card("Fire Energy"); 45], 6);
         assert!(!empty.view().legal_actions.contains(&use_first));
-        let mut attack = Game::new(&slots, &[], &[], 6);
-        attack.act(ATTACK);
+        let mut attack = new_game(&slots, &[], &[], 6);
+        attack.act(ATTACK_0);
         assert_eq!(attack.damage(OPP), 70);
     }
 
@@ -1165,16 +1064,16 @@ mod tests {
             energy[0],
         ];
         let activate = Action::UseAbility { slot: 0 };
-        let no_bench = Game::new(&slots, &[], &discard, 6);
+        let no_bench = new_game(&slots, &[], &discard, 6);
         assert!(!no_bench.view().legal_actions.contains(&activate));
         slots[1] = SettledBoardSlot {
             under_evolutions: &base,
             ..slot("Eelektrik", &[])
         };
         slots[2] = slot("Electrike", &[]);
-        let no_lightning = Game::new(&slots, &[], &discard[..2], 6);
+        let no_lightning = new_game(&slots, &[], &discard[..2], 6);
         assert!(!no_lightning.view().legal_actions.contains(&activate));
-        let mut game = Game::new(&slots, &[], &discard, 6);
+        let mut game = new_game(&slots, &[], &discard, 6);
         for (user, recipient) in [(0, 2), (1, 1)] {
             game.act(Action::UseAbility { slot: user });
             let pick = Action::ChooseCardDef {
@@ -1198,7 +1097,7 @@ mod tests {
             assert!(!game.view().legal_actions.contains(&activate));
         }
         assert_eq!(game.view().own_discard.len(), 2);
-        game.act(ATTACK);
+        game.act(ATTACK_0);
         assert_eq!(game.damage(OPP), 50);
     }
 
@@ -1210,8 +1109,8 @@ mod tests {
         slots[1].damage = 20;
         for (before, after) in [(0, 0), (10, 0), (30, 20)] {
             slots[0].damage = before;
-            let mut game = Game::new(&slots, &[], &[], 6);
-            game.act(ATTACK);
+            let mut game = new_game(&slots, &[], &[], 6);
+            game.act(ATTACK_0);
             assert_eq!(
                 (game.damage(0), game.damage(1), game.damage(OPP)),
                 (after, 20, 0)
@@ -1220,46 +1119,22 @@ mod tests {
 
         slots[0] = slot("Electrike", &energy);
         slots[OPP] = slot("Hop's Cramorant", &[]);
-        let mut game = Game::new(&slots, &[], &[], 6);
-        game.act(ATTACK);
+        let mut game = new_game(&slots, &[], &[], 6);
+        game.act(ATTACK_0);
         assert_eq!((game.damage(OPP), game.damage(0)), (60, 10));
     }
 
     // ---- M7b printings -------------------------------------------------------------
 
     const M7B_PRINTINGS: usize = 9;
-    const SECOND: Action = Action::Attack { attack_idx: 1 };
 
     fn metal() -> Card {
-        let idx = resolve_printing(&PrintingId::new("MEE", "16")).unwrap();
-        (CardDefId(idx as u16), 0)
+        by_printing("MEE", "16")
     }
     fn evolved<'a>(name: &str, base: &'a [Card], energy: &'a [Card]) -> SettledBoardSlot<'a> {
         SettledBoardSlot {
             under_evolutions: base,
             ..slot(name, energy)
-        }
-    }
-    fn choose_slot(slot: usize) -> Action {
-        Action::ChooseSlot { slot: slot as u8 }
-    }
-    fn choose_card(name: &str) -> Action {
-        Action::ChooseCardDef {
-            def_id: card(name).0,
-        }
-    }
-    impl Game {
-        fn root(&self, at: usize) -> Option<CardDefId> {
-            self.view().board[at].as_ref().and_then(|s| s.root_def)
-        }
-        /// Resolve prize picks, promotions, and shuffles with the first legal choice.
-        fn settle(&mut self) {
-            self.shuffles();
-            while self.state.phase() != Phase::Main && self.state.outcome().is_none() {
-                let first = self.legal()[0];
-                self.act(first);
-                self.shuffles();
-            }
         }
     }
 
@@ -1494,17 +1369,17 @@ mod tests {
     fn zacian_insta_strike_snipes_one_reserve_and_brave_slash_locks_only_itself() {
         let energy = [metal(), metal(), metal(), card("Lightning Energy")];
         let mut slots = board("Hop's Zacian ex", &energy);
-        let mut lone = Game::new(&slots, &[], &[], 6);
-        lone.act(ATTACK);
+        let mut lone = new_game(&slots, &[], &[], 6);
+        lone.act(ATTACK_0);
         assert_eq!(lone.damage(OPP), 30);
         assert_eq!(lone.state.active_seat(), Seat::P1);
 
         slots[OPP + 1] = slot("Tynamo", &[]);
         slots[OPP + 2] = slot("Electrike", &[]);
-        let mut game = Game::new(&slots, &[], &[], 6);
-        game.act(ATTACK);
-        let targets = [choose_slot(OPP + 1), choose_slot(OPP + 2)];
-        assert_eq!(game.legal(), targets);
+        let mut game = new_game(&slots, &[], &[], 6);
+        game.act(ATTACK_0);
+        let targets = [target(OPP + 1), target(OPP + 2)];
+        assert_eq!(game.legal_actions(), targets);
         game.act(targets[1]);
         assert_eq!(
             (game.damage(OPP), game.damage(OPP + 1), game.damage(OPP + 2)),
@@ -1512,15 +1387,15 @@ mod tests {
         );
         assert_eq!(game.state.active_seat(), Seat::P1);
 
-        let mut slash = Game::new(&slots, &[], &[], 6);
-        slash.act(SECOND);
+        let mut slash = new_game(&slots, &[], &[], 6);
+        slash.act(ATTACK_1);
         assert_eq!(slash.damage(OPP), 240);
         slash.act(Action::EndTurn);
-        let legal = slash.legal();
-        assert!(legal.contains(&ATTACK) && !legal.contains(&SECOND));
+        let legal = slash.legal_actions();
+        assert!(legal.contains(&ATTACK_0) && !legal.contains(&ATTACK_1));
         slash.act(Action::EndTurn);
         slash.act(Action::EndTurn);
-        assert!(slash.legal().contains(&SECOND));
+        assert!(slash.legal_actions().contains(&ATTACK_1));
 
         // The band waives Insta-Strike's lone Colorless and boosts only the Active hit.
         let band = [card("Hop's Choice Band")];
@@ -1528,16 +1403,24 @@ mod tests {
             attached_tools: &band,
             ..slot("Hop's Zacian ex", &[])
         };
-        let mut banded = Game::new(&slots, &[], &[], 6);
-        assert!(banded.legal().contains(&ATTACK));
-        banded.act(ATTACK);
+        let mut banded = new_game(&slots, &[], &[], 6);
+        assert!(banded.legal_actions().contains(&ATTACK_0));
+        banded.act(ATTACK_0);
         banded.act(targets[0]);
         assert_eq!((banded.damage(OPP), banded.damage(OPP + 1)), (60, 30));
         let metals = [metal(); 3];
         slots[0].attached_energy = &metals;
-        assert!(Game::new(&slots, &[], &[], 6).legal().contains(&SECOND));
+        assert!(
+            new_game(&slots, &[], &[], 6)
+                .legal_actions()
+                .contains(&ATTACK_1)
+        );
         slots[0].attached_tools = &[];
-        assert!(!Game::new(&slots, &[], &[], 6).legal().contains(&SECOND));
+        assert!(
+            !new_game(&slots, &[], &[], 6)
+                .legal_actions()
+                .contains(&ATTACK_1)
+        );
     }
 
     #[test]
@@ -1546,8 +1429,8 @@ mod tests {
         let snorlax = || slot("Hop's Snorlax", &[]);
         let mut slots = board("Hop's Wooloo", &energy);
         let hit = |slots: &Board<'_>| {
-            let mut game = Game::new(slots, &[], &[], 6);
-            game.act(ATTACK);
+            let mut game = new_game(slots, &[], &[], 6);
+            game.act(ATTACK_0);
             game.damage(OPP)
         };
         assert_eq!(hit(&slots), 50);
@@ -1561,8 +1444,8 @@ mod tests {
         assert_eq!(hit(&slots), 30, "non-Hop attackers gain nothing");
 
         slots[0] = slot("Hop's Snorlax", &energy);
-        let mut press = Game::new(&slots, &[], &[], 6);
-        press.act(ATTACK);
+        let mut press = new_game(&slots, &[], &[], 6);
+        press.act(ATTACK_0);
         assert_eq!((press.damage(OPP), press.damage(0)), (170, 80));
     }
 
@@ -1572,8 +1455,8 @@ mod tests {
         let postwick = card("Postwick");
         let mut slots = board("Hop's Wooloo", &energy);
         let hit = |slots: &Board<'_>, owner| {
-            let mut game = Game::with_extras(slots, &[], &[], 6, &[], Some((postwick, owner)));
-            game.act(ATTACK);
+            let mut game = game_with_extras(slots, &[], &[], 6, &[], Some((postwick, owner)));
+            game.act(ATTACK_0);
             game.damage(OPP)
         };
         assert_eq!(hit(&slots, Seat::P1), 80);
@@ -1582,18 +1465,18 @@ mod tests {
         slots[0] = slot("Electrike", &energy[..1]);
         assert_eq!(hit(&slots, Seat::P0), 30);
 
-        let mut played = Game::new(&board("Hop's Wooloo", &energy), &[postwick], &[], 6);
+        let mut played = new_game(&board("Hop's Wooloo", &energy), &[postwick], &[], 6);
         played.act(Action::PlayTrainer { def_id: postwick.0 });
         assert_eq!(played.view().stadium, Some((postwick.0, Seat::P0)));
-        played.act(ATTACK);
+        played.act(ATTACK_0);
         assert_eq!(played.damage(OPP), 80);
 
         let mut slots = board("Mega Kangaskhan ex", &[]);
         slots[OPP] = slot("Hop's Wooloo", &energy);
         for (stadium, expected) in [(None, 50), (Some((postwick, Seat::P0)), 80)] {
-            let mut game = Game::with_extras(&slots, &[], &[], 6, &[], stadium);
+            let mut game = game_with_extras(&slots, &[], &[], 6, &[], stadium);
             game.act(Action::EndTurn);
-            game.act(ATTACK);
+            game.act(ATTACK_0);
             assert_eq!(game.damage(0), expected);
         }
     }
@@ -1602,23 +1485,27 @@ mod tests {
     fn choice_band_discounts_and_boosts_only_hop_hosts() {
         let energy = [card("Lightning Energy"); 2];
         let band = card("Hop's Choice Band");
-        let mut game = Game::new(&board("Hop's Wooloo", &energy), &[band], &[], 6);
-        assert!(!game.legal().contains(&ATTACK));
+        let mut game = new_game(&board("Hop's Wooloo", &energy), &[band], &[], 6);
+        assert!(!game.legal_actions().contains(&ATTACK_0));
         game.act(Action::AttachTool {
             def_id: band.0,
             slot: 0,
         });
-        assert!(game.legal().contains(&ATTACK));
-        game.act(ATTACK);
+        assert!(game.legal_actions().contains(&ATTACK_0));
+        game.act(ATTACK_0);
         assert_eq!(game.damage(OPP), 80);
 
         let tools = [band];
         let mut slots = board("Electrike", &[]);
         slots[0].attached_tools = &tools;
-        assert!(!Game::new(&slots, &[], &[], 6).legal().contains(&ATTACK));
+        assert!(
+            !new_game(&slots, &[], &[], 6)
+                .legal_actions()
+                .contains(&ATTACK_0)
+        );
         slots[0].attached_energy = &energy[..1];
-        let mut plain = Game::new(&slots, &[], &[], 6);
-        plain.act(ATTACK);
+        let mut plain = new_game(&slots, &[], &[], 6);
+        plain.act(ATTACK_0);
         assert_eq!(plain.damage(OPP), 30);
 
         slots[0] = SettledBoardSlot {
@@ -1627,8 +1514,8 @@ mod tests {
         };
         slots[1] = slot("Hop's Snorlax", &[]);
         let mut stacked =
-            Game::with_extras(&slots, &[], &[], 6, &[], Some((card("Postwick"), Seat::P1)));
-        stacked.act(ATTACK);
+            game_with_extras(&slots, &[], &[], 6, &[], Some((card("Postwick"), Seat::P1)));
+        stacked.act(ATTACK_0);
         assert_eq!(stacked.damage(OPP), 140);
     }
 
@@ -1644,19 +1531,19 @@ mod tests {
             card("Hop's Snorlax"),
         ];
         let mut slots = board("Hop's Wooloo", &[]);
-        let mut game = Game::with_extras(&slots, &[bag], &[], 6, &deck, None);
+        let mut game = game_with_extras(&slots, &[bag], &[], 6, &deck, None);
         game.act(play);
-        let legal = game.legal();
+        let legal = game.legal_actions();
         for name in ["Hop's Wooloo", "Hop's Cramorant", "Hop's Snorlax"] {
-            assert!(legal.contains(&choose_card(name)), "{name}");
+            assert!(legal.contains(&choose(name)), "{name}");
         }
         for name in ["Hop's Dubwool", "Tynamo"] {
-            assert!(!legal.contains(&choose_card(name)), "{name}");
+            assert!(!legal.contains(&choose(name)), "{name}");
         }
-        game.act(choose_card("Hop's Cramorant"));
-        game.act(choose_card("Hop's Snorlax"));
-        game.settle();
-        let mut benched = [game.root(1), game.root(2)];
+        game.act(choose("Hop's Cramorant"));
+        game.act(choose("Hop's Snorlax"));
+        settle_to_main(&mut game);
+        let mut benched = [game.slot_def(1), game.slot_def(2)];
         benched.sort();
         let mut expected = [
             Some(card("Hop's Cramorant").0),
@@ -1666,21 +1553,21 @@ mod tests {
         assert_eq!(benched, expected);
         assert_eq!(game.view().own_discard, [bag.0]);
 
-        let mut none = Game::with_extras(&slots, &[bag], &[], 6, &deck, None);
+        let mut none = game_with_extras(&slots, &[bag], &[], 6, &deck, None);
         none.act(play);
         none.act(Action::Done);
-        none.settle();
-        assert_eq!(none.root(1), None);
+        settle_to_main(&mut none);
+        assert_eq!(none.slot_def(1), None);
 
         slots[1..=4].fill(slot("Tynamo", &[]));
-        let mut last = Game::with_extras(&slots, &[bag], &[], 6, &deck, None);
+        let mut last = game_with_extras(&slots, &[bag], &[], 6, &deck, None);
         last.act(play);
-        last.act(choose_card("Hop's Wooloo"));
-        last.settle();
-        assert_eq!(last.root(5), Some(card("Hop's Wooloo").0));
+        last.act(choose("Hop's Wooloo"));
+        settle_to_main(&mut last);
+        assert_eq!(last.slot_def(5), Some(card("Hop's Wooloo").0));
         slots[5] = slot("Tynamo", &[]);
-        let full = Game::with_extras(&slots, &[bag], &[], 6, &deck, None);
-        assert!(!full.legal().contains(&play));
+        let full = game_with_extras(&slots, &[bag], &[], 6, &deck, None);
+        assert!(!full.legal_actions().contains(&play));
     }
 
     #[test]
@@ -1693,17 +1580,17 @@ mod tests {
             let mut slots = board(fallen, &[]);
             slots[1] = evolved("Hop's Trevenant", &phantump, &one);
             slots[OPP] = evolved("Mega Manectric ex", &electrike, &two);
-            let mut game = Game::new(&slots, &[], &[], 6);
+            let mut game = new_game(&slots, &[], &[], 6);
             game.act(Action::EndTurn);
-            game.act(ATTACK);
-            game.settle();
+            game.act(ATTACK_0);
+            settle_to_main(&mut game);
             assert_eq!(game.state.active_seat(), Seat::P0);
-            assert_eq!(game.root(0), Some(card("Hop's Trevenant").0));
-            game.act(ATTACK);
+            assert_eq!(game.slot_def(0), Some(card("Hop's Trevenant").0));
+            game.act(ATTACK_0);
             assert_eq!(game.damage(OPP), revenge, "{fallen}");
             // The bonus only looks back at the immediately preceding opposing turn.
             game.act(Action::EndTurn);
-            game.act(ATTACK);
+            game.act(ATTACK_0);
             assert_eq!(game.damage(OPP), revenge + 30, "{fallen}");
         }
 
@@ -1716,16 +1603,16 @@ mod tests {
         let retreat = Action::Retreat {
             bench_slot: (OPP + 1) as u8,
         };
-        let mut game = Game::new(&slots, &[], &[], 6);
-        game.act(ATTACK);
+        let mut game = new_game(&slots, &[], &[], 6);
+        game.act(ATTACK_0);
         assert_eq!(game.damage(OPP), 30);
-        let mut game = Game::new(&slots, &[], &[], 6);
-        game.act(SECOND);
+        let mut game = new_game(&slots, &[], &[], 6);
+        game.act(ATTACK_1);
         assert_eq!(game.damage(OPP), 90);
-        assert!(!game.legal().contains(&retreat));
+        assert!(!game.legal_actions().contains(&retreat));
         game.act(Action::EndTurn);
         game.act(Action::EndTurn);
-        assert!(game.legal().contains(&retreat));
+        assert!(game.legal_actions().contains(&retreat));
     }
 
     #[test]
@@ -1736,32 +1623,32 @@ mod tests {
         let mut slots = board("Mega Manectric ex", &three);
         slots[0].under_evolutions = &electrike;
         slots[OPP] = slot("Mega Kangaskhan ex", &three);
-        let mut game = Game::new(&slots, &[], &[], 6);
-        game.act(ATTACK);
+        let mut game = new_game(&slots, &[], &[], 6);
+        game.act(ATTACK_0);
         assert_eq!(game.damage(OPP), 120);
-        game.act(ATTACK);
+        game.act(ATTACK_0);
         game.flip(false);
         assert_eq!(game.damage(0), 0, "basic attacker blocked");
         game.act(Action::EndTurn);
-        game.act(ATTACK);
+        game.act(ATTACK_0);
         game.flip(false);
         assert_eq!(game.damage(0), 200, "shield lapses after one opposing turn");
 
         slots[OPP] = evolved("Hop's Trevenant", &phantump, &three[..1]);
-        let mut game = Game::new(&slots, &[], &[], 6);
-        game.act(ATTACK);
-        game.act(ATTACK);
+        let mut game = new_game(&slots, &[], &[], 6);
+        game.act(ATTACK_0);
+        game.act(ATTACK_0);
         assert_eq!(game.damage(0), 30, "evolution attacker unaffected");
 
         slots[OPP] = slot("Mega Kangaskhan ex", &[]);
         for discard in [false, true] {
-            let mut game = Game::new(&slots, &[], &[], 6);
-            game.act(SECOND);
+            let mut game = new_game(&slots, &[], &[], 6);
+            game.act(ATTACK_1);
             let modes = [
                 Action::ChooseCount { count: 0 },
                 Action::ChooseCount { count: 1 },
             ];
-            assert_eq!(game.legal(), modes);
+            assert_eq!(game.legal_actions(), modes);
             game.act(modes[usize::from(discard)]);
             let view = game.view();
             if discard {
@@ -1791,18 +1678,18 @@ mod tests {
             (slot("Electrike", &three[..1]), 30),
         ] {
             slots[OPP] = attacker;
-            let mut game = Game::new(&slots, &[], &[], 6);
-            game.act(ATTACK);
+            let mut game = new_game(&slots, &[], &[], 6);
+            game.act(ATTACK_0);
             assert_eq!(game.damage(OPP), 50);
-            game.act(ATTACK);
+            game.act(ATTACK_0);
             assert_eq!(game.damage(0), expected);
         }
 
         slots[OPP] = evolved("Manectric", &electrike, &three);
-        for (attack, expected) in [(ATTACK, 0), (SECOND, 110)] {
-            let mut game = Game::new(&slots, &[], &[], 6);
+        for (attack, expected) in [(ATTACK_0, 0), (ATTACK_1, 110)] {
+            let mut game = new_game(&slots, &[], &[], 6);
             game.act(Action::EndTurn);
-            game.act(ATTACK);
+            game.act(ATTACK_0);
             assert_eq!(game.damage(0), 50);
             game.act(attack);
             assert_eq!(game.damage(OPP), expected);
@@ -1822,20 +1709,20 @@ mod tests {
         let pick = Action::ChooseCardDef {
             def_id: lightning.0,
         };
-        let mut game = Game::new(&slots, &[lightning, lightning, lightning, fire], &[], 6);
+        let mut game = new_game(&slots, &[lightning, lightning, lightning, fire], &[], 6);
         for host in [1, 0, 1] {
-            assert!(game.legal().contains(&stream));
+            assert!(game.legal_actions().contains(&stream));
             game.act(stream);
-            assert_eq!(game.legal(), [pick]);
+            assert_eq!(game.legal_actions(), [pick]);
             game.act(pick);
-            assert_eq!(game.legal(), [choose_slot(0), choose_slot(1)]);
-            game.act(choose_slot(host));
+            assert_eq!(game.legal_actions(), [target(0), target(1)]);
+            game.act(target(host));
         }
         let view = game.view();
         assert_eq!(view.own_hand, [fire.0]);
         let attached = |at: usize| view.board[at].as_ref().unwrap().attached_energy.len();
         assert_eq!((attached(0), attached(1), attached(2)), (1, 2, 0));
-        let legal = game.legal();
+        let legal = game.legal_actions();
         assert!(!legal.contains(&stream));
         assert!(legal.contains(&Action::AttachEnergy {
             def_id: fire.0,
@@ -1844,13 +1731,13 @@ mod tests {
 
         let four = [lightning; 4];
         slots[0].attached_energy = &four;
-        let mut bolt = Game::new(&slots, &[], &[], 6);
-        bolt.act(ATTACK);
+        let mut bolt = new_game(&slots, &[], &[], 6);
+        bolt.act(ATTACK_0);
         assert_eq!(bolt.damage(OPP), 230);
         bolt.act(Action::EndTurn);
-        assert!(!bolt.legal().contains(&ATTACK));
+        assert!(!bolt.legal_actions().contains(&ATTACK_0));
         bolt.act(Action::EndTurn);
         bolt.act(Action::EndTurn);
-        assert!(bolt.legal().contains(&ATTACK));
+        assert!(bolt.legal_actions().contains(&ATTACK_0));
     }
 }

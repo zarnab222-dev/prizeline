@@ -436,149 +436,28 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 mod tests {
     use super::*;
     use crate::CardVerificationStatus;
+    use crate::test_harness::*;
     use crate::{
         PrintingId, compile_standard_card_pool, parse_and_validate_standard_deck, resolve_printing,
-        worlds_2026::{card_def_id, render_card_text, resolved_deck_def_ids},
+        worlds_2026::{render_card_text, resolved_deck_def_ids},
     };
     use prizeline_core::{
-        Action, CardDefId, FormatConfig, MAX_BOARD_SLOTS, MatchSpec, MatchState, PassiveEffect,
-        Phase, PlayerView, PublicEvent, Seat, SettledBoardSlot, SettledMainSnapshot, Stage,
-        Supertype, TrainerKind as CoreTrainerKind, active_slot,
+        Action, CardDefId, FormatConfig, MAX_BOARD_SLOTS, MatchSpec, PassiveEffect, Phase,
+        PublicEvent, Seat, SettledBoardSlot, Stage, Supertype, TrainerKind as CoreTrainerKind,
     };
     use prizeline_dsl::{render_program_text, verify_program, verify_ruling_ref};
 
-    fn id(name: &str) -> CardDefId {
-        card_def_id(name).unwrap()
+    fn new_game(board: &Board<'_>, deck_top: &[Card], hand: &[Card]) -> Game {
+        game_with_zones(board, [deck_top, &[]], [hand, &[]])
     }
 
-    fn card(name: &str) -> (CardDefId, i32) {
-        (id(name), 0)
-    }
-
-    fn basic(name: &str) -> SettledBoardSlot<'static> {
-        SettledBoardSlot {
-            root: Some(card(name)),
-            turn_entered: 1,
-            ..SettledBoardSlot::default()
-        }
-    }
-
-    const OPP_ACTIVE: usize = active_slot(Seat::P1);
-    const HEADS: u16 = 1;
-    const TAILS: u16 = 0;
-
-    struct Game {
-        spec: MatchSpec,
-        state: MatchState,
-    }
-
-    impl Game {
-        fn new(
-            board: &[SettledBoardSlot<'_>; MAX_BOARD_SLOTS],
-            deck_top: &[(CardDefId, i32)],
-            hand: &[(CardDefId, i32)],
-        ) -> Self {
-            Self::with_zones(board, [deck_top, &[]], [hand, &[]])
-        }
-
-        fn with_zones(
-            board: &[SettledBoardSlot<'_>; MAX_BOARD_SLOTS],
-            deck_tops: [&[(CardDefId, i32)]; 2],
-            hands: [&[(CardDefId, i32)]; 2],
-        ) -> Self {
-            let filler = card("Psychic Energy");
-            let prize_cards = [filler; 6];
-            let deck = |seat: Seat, slots: &[SettledBoardSlot<'_>], top: &[(CardDefId, i32)]| {
-                let in_play = slots
-                    .iter()
-                    .flat_map(|slot| {
-                        slot.root
-                            .iter()
-                            .chain(slot.under_evolutions)
-                            .chain(slot.attached_energy)
-                            .chain(slot.attached_tools)
-                    })
-                    .copied()
-                    .collect::<Vec<_>>();
-                let mut pile = top.to_vec();
-                pile.resize(
-                    60 - in_play.len() - prize_cards.len() - hands[seat as usize].len(),
-                    filler,
-                );
-                let defs = in_play
-                    .iter()
-                    .chain(&prize_cards)
-                    .chain(hands[seat as usize])
-                    .chain(&pile)
-                    .map(|&(def, _)| def)
-                    .collect::<Vec<_>>();
-                (defs, pile)
-            };
-            let (p0, pile0) = deck(Seat::P0, &board[..OPP_ACTIVE], deck_tops[0]);
-            let (p1, pile1) = deck(Seat::P1, &board[OPP_ACTIVE..], deck_tops[1]);
-            let pool = compile_standard_card_pool().unwrap();
-            let spec = MatchSpec::with_programs(
-                FormatConfig::STANDARD_2026_02,
-                pool.card_defs,
-                pool.programs,
-                &p0,
-                &p1,
-            )
-            .unwrap();
-            let snapshot = SettledMainSnapshot {
-                run_seed: 23,
-                episode_id: 0,
-                turn: 3,
-                first_seat: Seat::P0,
-                active_seat: Seat::P0,
-                flags: [0; 2],
-                bench_limit: [5; 2],
-                ability_group_used: [0; 2],
-                effects: &[],
-                stadium: None,
-                stadium_partner: None,
-                second_attack_only: false,
-                board_slots: board,
-                hand: hands,
-                discard: [&[]; 2],
-                lost: [&[]; 2],
-                deck: [&pile0, &pile1],
-                prizes: [&prize_cards[..]; 2],
-            };
-            let (state, _) = MatchState::from_settled_main_snapshot(&spec, &snapshot).unwrap();
-            Self { spec, state }
-        }
-
-        fn view(&self) -> PlayerView {
-            self.state.player_view(&self.spec, Seat::P0)
-        }
-
-        fn legal(&self, action: Action) -> bool {
-            self.state.legal_actions(&self.spec).contains(&action)
-        }
-
-        fn act(&mut self, action: Action) {
-            self.state
-                .apply_action(&self.spec, action)
-                .unwrap_or_else(|err| panic!("{action:?}: {err:?}"));
-            self.state.verify_invariants().unwrap();
-        }
-
-        fn chance(&mut self, outcome: u16) {
-            assert_eq!(self.state.phase(), Phase::AwaitChance);
-            self.state.apply_chance(&self.spec, outcome).unwrap();
-            self.state.verify_invariants().unwrap();
-        }
-
-        fn pick(&mut self, name: &str) {
-            self.act(Action::ChooseCardDef { def_id: id(name) });
-        }
-
-        fn energy_on(&self, slot: usize) -> usize {
-            self.view().board[slot]
-                .as_ref()
-                .map_or(0, |s| s.attached_energy.len())
-        }
+    /// Turn-3 P0 Main; each deck is padded with Psychic Energy below its `deck_tops` entry.
+    fn game_with_zones(board: &Board<'_>, deck_tops: [&[Card]; 2], hands: [&[Card]; 2]) -> Game {
+        let mut pos = Position::on(*board);
+        pos.run_seed = 23;
+        pos.deck = deck_tops.map(<[Card]>::to_vec);
+        pos.hand = hands.map(<[Card]>::to_vec);
+        pos.game()
     }
 
     #[test]
@@ -697,17 +576,14 @@ mod tests {
 
     /// Board with an Audino carrying one Energy, one friendly Bench creature, and a sturdy
     /// opposing Active.
-    fn audino_board(
-        audino_energy: &'static [(CardDefId, i32)],
-        opp_energy: &'static [(CardDefId, i32)],
-    ) -> [SettledBoardSlot<'static>; MAX_BOARD_SLOTS] {
+    fn audino_board<'a>(audino_energy: &'a [Card], opp_energy: &'a [Card]) -> Board<'a> {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
         board[0] = SettledBoardSlot {
             attached_energy: audino_energy,
             ..basic("Mega Audino ex")
         };
         board[1] = basic("Azurill");
-        board[OPP_ACTIVE] = SettledBoardSlot {
+        board[OPP] = SettledBoardSlot {
             attached_energy: opp_energy,
             ..basic("Dhelmise")
         };
@@ -716,13 +592,13 @@ mod tests {
 
     #[test]
     fn kaleidowaltz_flips_all_coins_before_one_search_capped_at_two_per_heads() {
-        let one = Box::leak(Box::new([card("Psychic Energy")]));
+        let one: &[Card] = &[card("Psychic Energy")];
         let top = [card("Darkness Energy"); 8];
         for coins in 0u8..8 {
             let flips =
                 [coins & 4, coins & 2, coins & 1].map(|bit| if bit != 0 { HEADS } else { TAILS });
             let heads = flips.iter().filter(|&&f| f == HEADS).count();
-            let mut g = Game::new(&audino_board(one, &[]), &top, &[]);
+            let mut g = new_game(&audino_board(one, &[]), &top, &[]);
             g.act(Action::Attack { attack_idx: 0 });
             for flip in flips {
                 g.chance(flip);
@@ -736,7 +612,7 @@ mod tests {
                     assert!(!g.legal(Action::ChooseCardDef {
                         def_id: id("Mega Audino ex")
                     }));
-                    g.pick("Darkness Energy");
+                    g.act(choose("Darkness Energy"));
                     let slot = if n % 2 == 0 { 0 } else { 1 };
                     assert!(g.legal(Action::ChooseSlot { slot: 1 }));
                     g.act(Action::ChooseSlot { slot });
@@ -744,45 +620,44 @@ mod tests {
                 g.chance(0);
             }
             assert_eq!(g.state.phase(), Phase::Main, "{flips:?}");
-            assert_eq!(g.energy_on(0) + g.energy_on(1), 1 + 2 * heads, "{flips:?}");
-            assert_eq!(g.energy_on(1), heads, "{flips:?}");
+            assert_eq!(
+                g.energy(0).len() + g.energy(1).len(),
+                1 + 2 * heads,
+                "{flips:?}"
+            );
+            assert_eq!(g.energy(1).len(), heads, "{flips:?}");
         }
     }
 
     #[test]
     fn kaleidowaltz_search_may_stop_early_and_still_randomizes_the_deck() {
-        let one = Box::leak(Box::new([card("Psychic Energy")]));
-        let mut g = Game::new(&audino_board(one, &[]), &[card("Darkness Energy"); 6], &[]);
+        let one: &[Card] = &[card("Psychic Energy")];
+        let mut g = new_game(&audino_board(one, &[]), &[card("Darkness Energy"); 6], &[]);
         let deck = g.view().own_deck_len;
         g.act(Action::Attack { attack_idx: 0 });
         for _ in 0..3 {
             g.chance(HEADS);
         }
-        g.pick("Darkness Energy");
+        g.act(choose("Darkness Energy"));
         g.act(Action::ChooseSlot { slot: 1 });
         g.act(Action::Done);
         g.chance(0);
         assert_eq!(g.state.phase(), Phase::Main);
         assert_eq!(g.view().own_deck_len, deck - 1);
-        assert_eq!(g.energy_on(1), 1);
+        assert_eq!(g.energy(1).len(), 1);
     }
 
     #[test]
     fn ear_force_adds_eighty_per_energy_unit_on_the_opposing_active() {
-        let three = Box::leak(Box::new([card("Psychic Energy"); 3]));
-        let opp: [&'static [(CardDefId, i32)]; 3] = [
-            &[],
-            Box::leak(Box::new([card("Darkness Energy")])),
-            Box::leak(Box::new([card("Darkness Energy"), card("Fire Energy")])),
-        ];
+        let three: &[Card] = &[card("Psychic Energy"); 3];
+        let dark = [card("Darkness Energy")];
+        let dark_fire = [card("Darkness Energy"), card("Fire Energy")];
+        let opp: [&[Card]; 3] = [&[], &dark, &dark_fire];
         for (energy, expected) in opp.into_iter().zip([20, 100, 180]) {
-            let mut g = Game::new(&audino_board(three, energy), &[], &[]);
+            let mut g = new_game(&audino_board(three, energy), &[], &[]);
             g.spec.card_defs[id("Dhelmise").0 as usize].hp = 400;
             g.act(Action::Attack { attack_idx: 1 });
-            assert_eq!(
-                g.view().board[OPP_ACTIVE].as_ref().unwrap().damage,
-                expected
-            );
+            assert_eq!(g.view().board[OPP].as_ref().unwrap().damage, expected);
         }
     }
 
@@ -790,7 +665,7 @@ mod tests {
     fn azurill_attaches_one_energy_card_only_to_a_benched_creature() {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
         board[0] = basic("Azurill");
-        board[OPP_ACTIVE] = basic("Dhelmise");
+        board[OPP] = basic("Dhelmise");
         let top = [
             card("Enriching Energy"),
             card("Ultra Ball"),
@@ -798,16 +673,16 @@ mod tests {
         ];
 
         // Without a Bench there is no destination: neither search nor shuffle occurs.
-        let mut lone = Game::new(&board, &top, &[]);
+        let mut lone = new_game(&board, &top, &[]);
         let deck = lone.view().own_deck_len;
         lone.act(Action::Attack { attack_idx: 0 });
         assert_eq!(lone.state.phase(), Phase::Main);
         assert_eq!(lone.view().own_deck_len, deck);
-        assert_eq!(lone.energy_on(0), 0);
+        assert_eq!(lone.energy(0).len(), 0);
 
         board[1] = basic("Mega Audino ex");
         board[2] = basic("Azurill");
-        let mut g = Game::new(&board, &top, &[]);
+        let mut g = new_game(&board, &top, &[]);
         g.act(Action::Attack { attack_idx: 0 });
         assert!(g.legal(Action::Done));
         for not_energy in ["Ultra Ball", "Dhelmise"] {
@@ -815,7 +690,7 @@ mod tests {
                 def_id: id(not_energy)
             }));
         }
-        g.pick("Enriching Energy");
+        g.act(choose("Enriching Energy"));
         let slots = g.view().legal_actions;
         assert_eq!(
             slots,
@@ -838,7 +713,7 @@ mod tests {
     fn trainer_board() -> [SettledBoardSlot<'static>; MAX_BOARD_SLOTS] {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
         board[0] = basic("Azurill");
-        board[OPP_ACTIVE] = basic("Dhelmise");
+        board[OPP] = basic("Dhelmise");
         board
     }
 
@@ -851,7 +726,7 @@ mod tests {
             attached_energy: energy,
             ..basic(attacker)
         };
-        board[OPP_ACTIVE] = basic("Mega Audino ex");
+        board[OPP] = basic("Mega Audino ex");
         board
     }
 
@@ -940,9 +815,9 @@ mod tests {
         let energy = [card("Darkness Energy"), card("Fire Energy")];
         for damage in [50, 60, 70] {
             let mut board = attack_board("Mega Absol ex", &energy);
-            board[OPP_ACTIVE].damage = damage;
-            board[OPP_ACTIVE + 1] = basic("Azurill");
-            let mut g = Game::new(&board, &[], &[]);
+            board[OPP].damage = damage;
+            board[OPP + 1] = basic("Azurill");
+            let mut g = new_game(&board, &[], &[]);
             g.act(Action::Attack { attack_idx: 0 });
             assert_eq!(
                 g.view().opp_discard.contains(&id("Mega Audino ex")),
@@ -950,7 +825,7 @@ mod tests {
             );
             assert!(!g.state.settled_main_history().ko_by_attack[1]);
             if damage != 60 {
-                assert_eq!(g.view().board[OPP_ACTIVE].as_ref().unwrap().damage, damage);
+                assert_eq!(g.view().board[OPP].as_ref().unwrap().damage, damage);
             }
         }
     }
@@ -961,10 +836,10 @@ mod tests {
         let board = attack_board("Mega Absol ex", &energy);
         let hand = [card("Ultra Ball"), card("Fire Energy")];
         for len in 0..=2 {
-            let mut g = Game::with_zones(&board, [&[], &[]], [&[], &hand[..len]]);
+            let mut g = game_with_zones(&board, [&[], &[]], [&[], &hand[..len]]);
             assert!(g.view().opp_revealed_hand.is_empty());
             g.act(Action::Attack { attack_idx: 1 });
-            assert_eq!(g.view().board[OPP_ACTIVE].as_ref().unwrap().damage, 200);
+            assert_eq!(g.view().board[OPP].as_ref().unwrap().damage, 200);
             if len != 0 {
                 let revealed = g.view().opp_revealed_hand;
                 assert_eq!(revealed.len(), len);
@@ -997,17 +872,14 @@ mod tests {
                         ..basic("Azurill")
                     };
                 }
-                board[OPP_ACTIVE + 1] = SettledBoardSlot {
+                board[OPP + 1] = SettledBoardSlot {
                     damage: 10,
                     ..basic("Azurill")
                 };
-                let mut g = Game::new(&board, &[], &[]);
+                let mut g = new_game(&board, &[], &[]);
                 g.act(Action::Attack { attack_idx: 0 });
                 let expected = if damaged_bench > 0 { 220 } else { 110 };
-                assert_eq!(
-                    g.view().board[OPP_ACTIVE].as_ref().unwrap().damage,
-                    expected
-                );
+                assert_eq!(g.view().board[OPP].as_ref().unwrap().damage, expected);
             }
         }
     }
@@ -1027,9 +899,9 @@ mod tests {
             COND_POISONED,
         ] {
             let mut board = attack_board("Mega Darkrai ex", &energy);
-            board[OPP_ACTIVE].special_conditions = condition;
-            board[OPP_ACTIVE + 1] = basic("Azurill");
-            let mut g = Game::new(&board, &[], &[]);
+            board[OPP].special_conditions = condition;
+            board[OPP + 1] = basic("Azurill");
+            let mut g = new_game(&board, &[], &[]);
             g.act(Action::Attack { attack_idx: 1 });
             assert_eq!(
                 g.view().opp_discard.contains(&id("Mega Audino ex")),
@@ -1044,11 +916,11 @@ mod tests {
         let chain = [card("Dragonair"), card("Dratini")];
         let mut board = attack_board("Mega Dragonite ex", &[]);
         board[0].under_evolutions = &chain;
-        let alone = Game::new(&board, &[], &[]);
+        let alone = new_game(&board, &[], &[]);
         assert!(!alone.legal(Action::UseAbility { slot: 0 }));
         board[1] = board[0];
         board[2] = basic("Azurill");
-        let mut g = Game::new(&board, &[], &[]);
+        let mut g = new_game(&board, &[], &[]);
         g.act(Action::UseAbility { slot: 1 });
         // The benched ability source may bring up a different creature.
         g.act(Action::ChooseSlot { slot: 2 });
@@ -1061,7 +933,7 @@ mod tests {
         g.act(Action::ChooseSlot { slot: 2 });
         assert!(!g.legal(Action::UseAbility { slot: 0 }));
 
-        let mut g = Game::new(&board, &[], &[]);
+        let mut g = new_game(&board, &[], &[]);
         g.act(Action::UseAbility { slot: 0 });
         g.act(Action::ChooseSlot { slot: 1 });
         assert!(g.legal(Action::UseAbility { slot: 0 }));
@@ -1083,10 +955,10 @@ mod tests {
         ] {
             let mut board = attack_board("Mega Dragonite ex", &energy);
             board[0].under_evolutions = &chain;
-            board[OPP_ACTIVE] = board[0];
-            let mut g = Game::new(&board, &[], &[]);
+            board[OPP] = board[0];
+            let mut g = new_game(&board, &[], &[]);
             g.act(Action::Attack { attack_idx: 0 });
-            assert_eq!(g.view().board[OPP_ACTIVE].as_ref().unwrap().damage, 330);
+            assert_eq!(g.view().board[OPP].as_ref().unwrap().damage, 330);
             for &(def_id, _) in &discard {
                 assert!(!g.legal(Action::Done));
                 g.act(Action::ChooseCardDef { def_id });
@@ -1110,10 +982,10 @@ mod tests {
         let mut board = attack_board("Hydreigon ex", &energy);
         board[0].under_evolutions = &chain;
         let top = ["Ultra Ball", "Darkness Energy", "Azurill", "Fire Energy"].map(card);
-        let mut g = Game::with_zones(&board, [&[], &top], [&[], &[]]);
+        let mut g = game_with_zones(&board, [&[], &top], [&[], &[]]);
         g.act(Action::Attack { attack_idx: 0 });
         let v = g.view();
-        assert_eq!(v.board[OPP_ACTIVE].as_ref().unwrap().damage, 200);
+        assert_eq!(v.board[OPP].as_ref().unwrap().damage, 200);
         assert_eq!(v.opp_discard.len(), 3);
         for &(id, _) in &top[..3] {
             assert!(v.opp_discard.contains(&id));
@@ -1136,35 +1008,35 @@ mod tests {
             wrong[idx] = card("Water Energy");
             let mut board = attack_board("Hydreigon ex", &wrong);
             board[0].under_evolutions = &chain;
-            assert!(!Game::new(&board, &[], &[]).legal(Action::Attack { attack_idx: 1 }));
+            assert!(!new_game(&board, &[], &[]).legal(Action::Attack { attack_idx: 1 }));
         }
         for benches in 0..=3 {
             let mut board = attack_board("Hydreigon ex", &energy);
             board[0].under_evolutions = &chain;
-            for slot in &mut board[OPP_ACTIVE + 1..OPP_ACTIVE + 1 + benches] {
+            for slot in &mut board[OPP + 1..OPP + 1 + benches] {
                 *slot = basic("Mega Audino ex");
             }
             if benches == 2 {
-                board[OPP_ACTIVE + 2] = board[0];
+                board[OPP + 2] = board[0];
             }
-            let mut g = Game::new(&board, &[], &[]);
+            let mut g = new_game(&board, &[], &[]);
             g.act(Action::Attack { attack_idx: 1 });
             for i in 1..=benches.min(2) {
                 assert!(!g.legal(Action::Done));
                 assert!(!g.legal(Action::ChooseSlot {
-                    slot: (OPP_ACTIVE + i - 1) as u8
+                    slot: (OPP + i - 1) as u8
                 }));
                 g.act(Action::ChooseSlot {
-                    slot: (OPP_ACTIVE + i) as u8,
+                    slot: (OPP + i) as u8,
                 });
             }
             let v = g.view();
             assert_eq!(g.state.phase(), Phase::Main);
-            assert_eq!(v.board[OPP_ACTIVE].as_ref().unwrap().damage, 130);
+            assert_eq!(v.board[OPP].as_ref().unwrap().damage, 130);
             for i in 1..=benches {
                 let protected_or_unchosen = (benches == 2 && i == 2) || i == 3;
                 assert_eq!(
-                    v.board[OPP_ACTIVE + i].as_ref().unwrap().damage,
+                    v.board[OPP + i].as_ref().unwrap().damage,
                     if protected_or_unchosen { 0 } else { 130 }
                 );
             }
@@ -1182,13 +1054,13 @@ mod tests {
         let play = Action::PlayTrainer {
             def_id: id("Canari"),
         };
-        let lone = Game::new(&trainer_board(), &top, &[card("Canari")]);
+        let lone = new_game(&trainer_board(), &top, &[card("Canari")]);
         assert!(
             !lone.legal(play),
             "the discard cost needs another hand card"
         );
 
-        let mut g = Game::new(
+        let mut g = new_game(
             &trainer_board(),
             &top,
             &[card("Canari"), card("Ultra Ball")],
@@ -1201,13 +1073,13 @@ mod tests {
                 def_id: id("Ultra Ball")
             }]
         );
-        g.pick("Ultra Ball");
+        g.act(choose("Ultra Ball"));
         assert!(g.legal(Action::Done));
         for wrong in ["Dhelmise", "Lightning Energy"] {
             assert!(!g.legal(Action::ChooseCardDef { def_id: id(wrong) }));
         }
-        g.pick("Iron Thorns ex");
-        g.pick("Tapu Koko ex");
+        g.act(choose("Iron Thorns ex"));
+        g.act(choose("Tapu Koko ex"));
         g.act(Action::Done);
         g.chance(0);
         let v = g.view();
@@ -1228,7 +1100,7 @@ mod tests {
             .into_iter()
             .chain([card("Tapu Koko ex"); 3])
             .collect::<Vec<_>>();
-        let mut g = Game::new(
+        let mut g = new_game(
             &trainer_board(),
             &top,
             &[card("Canari"), card("Ultra Ball")],
@@ -1236,14 +1108,14 @@ mod tests {
         g.act(Action::PlayTrainer {
             def_id: id("Canari"),
         });
-        g.pick("Ultra Ball");
+        g.act(choose("Ultra Ball"));
         for name in [
             "Iron Thorns ex",
             "Iron Thorns ex",
             "Tapu Koko ex",
             "Tapu Koko ex",
         ] {
-            g.pick(name);
+            g.act(choose(name));
         }
         assert_eq!(g.state.phase(), Phase::AwaitChance);
         g.chance(0);
@@ -1252,7 +1124,6 @@ mod tests {
 
     #[test]
     fn mankey_and_primeape_pre_evos_compile_and_deal_printed_damage() {
-        use crate::test_harness::{Position, by_printing, slot_card};
         let mankey = by_printing("PBL", "42");
         let primeape = by_printing("PBL", "43");
         let pool = compile_standard_card_pool().unwrap();
@@ -1273,7 +1144,7 @@ mod tests {
             pos.board[0].under_evolutions = under;
             let mut game = pos.game();
             game.act(Action::Attack { attack_idx: 0 });
-            assert_eq!(game.damage(crate::test_harness::OPP), dmg);
+            assert_eq!(game.damage(OPP), dmg);
         }
     }
 }

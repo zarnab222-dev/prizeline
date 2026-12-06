@@ -10,8 +10,9 @@ use crate::{
     compile_standard_card_pool, resolve_printing, worlds_2026::card_def_id,
 };
 use prizeline_core::{
-    Action, BoardSlotView, CardDefId, FormatConfig, MAX_BOARD_SLOTS, MatchSpec, MatchState, Phase,
-    PlayerView, Seat, SettledBoardSlot, SettledMainSnapshot, StepOutcome, active_slot,
+    Action, BoardSlotView, CardDef, CardDefId, FormatConfig, MAX_BOARD_SLOTS, MatchSpec,
+    MatchState, Phase, PlayerView, Seat, SettledBoardSlot, SettledEffect, SettledMainHistory,
+    SettledMainSnapshot, StepOutcome, active_slot,
 };
 
 pub const OPP: usize = active_slot(Seat::P1);
@@ -20,6 +21,8 @@ pub const OPP_BENCH: usize = OPP + 1;
 pub const ATTACK_0: Action = Action::Attack { attack_idx: 0 };
 pub const ATTACK_1: Action = Action::Attack { attack_idx: 1 };
 pub const STADIUM_ACTION: Action = Action::UseAbility { slot: u8::MAX };
+pub const HEADS: u16 = 1;
+pub const TAILS: u16 = 0;
 pub type Card = (CardDefId, i32);
 pub type Board<'a> = [SettledBoardSlot<'a>; MAX_BOARD_SLOTS];
 
@@ -48,7 +51,7 @@ pub fn by_printing(set: &str, number: &str) -> Card {
     (CardDefId(idx as u16), 0)
 }
 
-pub fn sorted(mut v: Vec<CardDefId>) -> Vec<CardDefId> {
+pub fn sorted<T: Ord>(mut v: Vec<T>) -> Vec<T> {
     v.sort();
     v
 }
@@ -108,6 +111,14 @@ pub fn choose_card(c: Card) -> Action {
     Action::ChooseCardDef { def_id: c.0 }
 }
 
+pub fn choose_def(def_id: CardDefId) -> Action {
+    Action::ChooseCardDef { def_id }
+}
+
+pub fn target(slot: usize) -> Action {
+    Action::ChooseSlot { slot: slot as u8 }
+}
+
 /// Assert every entry in a shard is `Verified`, resolves by printing, cites its
 /// Limitless printing URL, and every alias resolves to its canonical entry.
 pub fn assert_shard_verified(entries: &[StandardCardEntry], aliases: &[PrintingAlias]) {
@@ -162,7 +173,8 @@ pub enum Pad {
 }
 
 /// Settled Main-phase fixture for P0. Every zone is listed top-first and `pad` receives
-/// `filler` copies until each seat holds exactly the format deck size.
+/// filler copies (`filler`, or `opp_filler` for P1 when set) until each seat holds exactly
+/// the format deck size.
 pub struct Position<'a> {
     pub board: Board<'a>,
     pub hand: [Vec<Card>; 2],
@@ -172,11 +184,18 @@ pub struct Position<'a> {
     pub prizes: [Vec<Card>; 2],
     pub stadium: Option<(Card, Seat)>,
     pub turn: u16,
+    pub first_seat: Seat,
     pub flags: [u8; 2],
     pub bench_limit: [u8; 2],
+    pub effects: Vec<SettledEffect>,
+    /// Non-default history builds through `from_settled_main_snapshot_with_history`.
+    pub history: SettledMainHistory,
     pub run_seed: u64,
     pub filler: Card,
+    pub opp_filler: Option<Card>,
     pub pad: Pad,
+    /// Edits the compiled card defs before the spec is built (rules-probe fixtures).
+    pub patch_defs: Option<fn(&mut [CardDef])>,
 }
 
 impl<'a> Position<'a> {
@@ -192,11 +211,16 @@ impl<'a> Position<'a> {
             prizes: [vec![filler; 6], vec![filler; 6]],
             stadium: None,
             turn: 3,
+            first_seat: Seat::P0,
             flags: [0; 2],
             bench_limit: [5; 2],
+            effects: vec![],
+            history: SettledMainHistory::default(),
             run_seed: 0,
             filler,
+            opp_filler: None,
             pad: Pad::Deck,
+            patch_defs: None,
         }
     }
 
@@ -215,7 +239,10 @@ impl<'a> Position<'a> {
     }
 
     pub fn game(&self) -> Game {
-        let pool = compile_standard_card_pool().unwrap();
+        let mut pool = compile_standard_card_pool().unwrap();
+        if let Some(patch) = self.patch_defs {
+            patch(&mut pool.card_defs);
+        }
         let format = FormatConfig::STANDARD_2026_02;
         let mut deck = self.deck.clone();
         let mut discard = self.discard.clone();
@@ -249,9 +276,13 @@ impl<'a> Position<'a> {
                 Pad::Discard => &mut discard[i],
                 Pad::Lost => &mut lost[i],
             };
+            let filler = match (i, self.opp_filler) {
+                (1, Some(opp)) => opp,
+                _ => self.filler,
+            };
             pad.resize(
                 pad.len() + format.deck_size_per_seat as usize - listed,
-                self.filler,
+                filler,
             );
             in_play
                 .iter()
@@ -271,12 +302,12 @@ impl<'a> Position<'a> {
             run_seed: self.run_seed,
             episode_id: 0,
             turn: self.turn,
-            first_seat: Seat::P0,
+            first_seat: self.first_seat,
             active_seat: Seat::P0,
             flags: self.flags,
             bench_limit: self.bench_limit,
             ability_group_used: [0; 2],
-            effects: &[],
+            effects: &self.effects,
             stadium: self.stadium.map(|(c, owner)| (c.0, c.1, owner)),
             stadium_partner: None,
             second_attack_only: false,
@@ -287,7 +318,12 @@ impl<'a> Position<'a> {
             deck: [&deck[0], &deck[1]],
             prizes: [&self.prizes[0], &self.prizes[1]],
         };
-        let (state, _) = MatchState::from_settled_main_snapshot(&spec, &snapshot).unwrap();
+        let (state, _) = if self.history == SettledMainHistory::default() {
+            MatchState::from_settled_main_snapshot(&spec, &snapshot)
+        } else {
+            MatchState::from_settled_main_snapshot_with_history(&spec, &snapshot, self.history)
+        }
+        .unwrap();
         state.verify_invariants().unwrap();
         Game { state, spec }
     }
@@ -300,12 +336,19 @@ pub struct Game {
 
 impl Game {
     pub fn act(&mut self, action: Action) -> StepOutcome {
+        let legal = self.legal_actions();
         let outcome = self
             .state
             .apply_action(&self.spec, action)
-            .unwrap_or_else(|err| panic!("{action:?}: {err:?}"));
+            .unwrap_or_else(|err| panic!("{action:?}: {err:?}; legal: {legal:?}"));
         self.state.verify_invariants().unwrap();
         outcome
+    }
+
+    /// `act` after asserting P1 is the deciding seat.
+    pub fn act_p1(&mut self, action: Action) -> StepOutcome {
+        assert_eq!(self.state.chooser(), Seat::P1);
+        self.act(action)
     }
 
     pub fn chance(&mut self, outcome: u16) {
@@ -318,12 +361,54 @@ impl Game {
         self.chance(0);
     }
 
+    pub fn flip(&mut self, heads: bool) {
+        self.chance(u16::from(heads));
+    }
+
+    /// Resolve every pending chance node with outcome 0 (deck shuffles); returns how many.
+    pub fn settle(&mut self) -> usize {
+        let mut n = 0;
+        while self.state.phase() == Phase::AwaitChance {
+            self.chance(0);
+            n += 1;
+        }
+        n
+    }
+
+    /// Resolve every pending chance node: single-outcome nodes (shuffles) take outcome 0,
+    /// two-outcome coin flips consume `coins` in order.
+    pub fn resolve(&mut self, coins: &[u16]) {
+        let mut coins = coins.iter().copied();
+        while self.state.phase() == Phase::AwaitChance {
+            let is_coin = self.state.snapshot().apply_chance(&self.spec, 1).is_ok();
+            let outcome = if is_coin {
+                coins.next().expect("unexpected coin flip")
+            } else {
+                0
+            };
+            self.chance(outcome);
+        }
+        assert_eq!(coins.next(), None, "unused coin outcomes");
+    }
+
+    pub fn fork(&self) -> Self {
+        Self {
+            spec: self.spec.clone(),
+            state: self.state.snapshot(),
+        }
+    }
+
     pub fn view(&self) -> PlayerView {
         self.state.player_view(&self.spec, Seat::P0)
     }
 
     pub fn opp_view(&self) -> PlayerView {
         self.state.player_view(&self.spec, Seat::P1)
+    }
+
+    /// Legal actions of whichever seat currently decides.
+    pub fn legal_actions(&self) -> Vec<Action> {
+        self.state.legal_actions(&self.spec).as_slice().to_vec()
     }
 
     pub fn legal(&self, action: Action) -> bool {
@@ -334,7 +419,17 @@ impl Game {
         self.view().board[slot].clone().expect("occupied slot")
     }
 
+    /// Root card of `slot`, or `None` when it is empty.
+    pub fn slot_def(&self, slot: usize) -> Option<CardDefId> {
+        self.view().board[slot].as_ref().and_then(|s| s.root_def)
+    }
+
     pub fn damage(&self, slot: usize) -> u16 {
         self.slot(slot).damage
+    }
+
+    /// Sorted defs of the Energy attached to an occupied `slot`.
+    pub fn energy(&self, slot: usize) -> Vec<CardDefId> {
+        sorted(self.slot(slot).attached_energy)
     }
 }

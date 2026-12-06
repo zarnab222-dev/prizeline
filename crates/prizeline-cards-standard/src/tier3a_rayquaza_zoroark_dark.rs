@@ -470,137 +470,30 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 mod tests {
     use super::*;
     use crate::CardVerificationStatus;
-    use crate::{
-        DecklistError, PrintingId, compile_standard_card_pool, parse_and_validate_standard_deck,
-        resolve_printing, worlds_2026::card_def_id,
-    };
-    use prizeline_core::{
-        Action, CardDefId, FormatConfig, MAX_BOARD_SLOTS, MatchSpec, MatchState, PlayerView, Seat,
-        SettledBoardSlot, SettledMainSnapshot, active_slot,
-    };
+    use crate::test_harness::*;
+    use crate::{DecklistError, compile_standard_card_pool, parse_and_validate_standard_deck};
+    use prizeline_core::{Action, Seat, SettledBoardSlot};
     use prizeline_dsl::{verify_program, verify_ruling_ref};
 
-    type Card = (CardDefId, i32);
-    const THEM: usize = active_slot(Seat::P1);
-    fn id(name: &str) -> CardDefId {
-        card_def_id(name).unwrap()
-    }
-    fn printing(set: &str, number: &str) -> CardDefId {
-        CardDefId(resolve_printing(&PrintingId::new(set, number)).unwrap() as u16)
-    }
-    fn card(name: &str) -> Card {
-        (id(name), 0)
-    }
-    fn slot(name: &str) -> SettledBoardSlot<'static> {
-        SettledBoardSlot {
-            root: Some(card(name)),
-            turn_entered: 1,
-            ..Default::default()
-        }
-    }
-    fn board(active: &str, opposing: &str) -> [SettledBoardSlot<'static>; MAX_BOARD_SLOTS] {
-        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
-        board[0] = slot(active);
-        board[THEM] = slot(opposing);
-        board
+    /// Turn-3 P0 Main with an exact top-first `deck`. Filler pads the discard so one-card
+    /// draws, exhausted decks and the top-four boundary are observable.
+    fn new_game(board: &Board<'_>, hand: &[Card], deck: &[Card]) -> Game {
+        game_with_zones(board, [hand, &[]], deck, &[])
     }
 
-    struct Game {
-        spec: MatchSpec,
-        state: MatchState,
-    }
-    impl Game {
-        // Specify the exact deck top-first. The unused filler belongs in discard so
-        // one-card draws, exhausted decks and the top-four boundary are observable.
-        fn new(
-            board: &[SettledBoardSlot<'_>; MAX_BOARD_SLOTS],
-            hand: &[Card],
-            deck: &[Card],
-        ) -> Self {
-            Self::with_zones(board, [hand, &[]], deck, &[])
-        }
-        fn with_zones(
-            board: &[SettledBoardSlot<'_>; MAX_BOARD_SLOTS],
-            hands: [&[Card]; 2],
-            deck: &[Card],
-            own_discard: &[Card],
-        ) -> Self {
-            let filler = card("Psychic Energy");
-            let prizes = [filler; 6];
-            let opposing_deck = [filler; 6];
-            let decks = [deck, &opposing_deck[..]];
-            let mut lists = [Vec::new(), Vec::new()];
-            let mut discards = [own_discard.to_vec(), Vec::new()];
-            for (seat, slots) in [&board[..THEM], &board[THEM..]].into_iter().enumerate() {
-                let list = &mut lists[seat];
-                for slot in slots {
-                    list.extend(
-                        slot.root
-                            .iter()
-                            .chain(slot.under_evolutions)
-                            .chain(slot.attached_energy)
-                            .chain(slot.attached_tools)
-                            .map(|card| card.0),
-                    );
-                }
-                list.extend(
-                    decks[seat]
-                        .iter()
-                        .chain(hands[seat])
-                        .chain(&prizes)
-                        .map(|card| card.0),
-                );
-                discards[seat].resize(60 - list.len(), filler);
-                list.extend(discards[seat].iter().map(|card| card.0));
-            }
-            let pool = compile_standard_card_pool().unwrap();
-            let spec = MatchSpec::with_programs(
-                FormatConfig::STANDARD_2026_02,
-                pool.card_defs,
-                pool.programs,
-                &lists[0],
-                &lists[1],
-            )
-            .unwrap();
-            let snap = SettledMainSnapshot {
-                run_seed: 24,
-                episode_id: 0,
-                turn: 3,
-                first_seat: Seat::P0,
-                active_seat: Seat::P0,
-                flags: [0; 2],
-                bench_limit: [5; 2],
-                ability_group_used: [0; 2],
-                effects: &[],
-                stadium: None,
-                stadium_partner: None,
-                second_attack_only: false,
-                board_slots: board,
-                hand: hands,
-                discard: [&discards[0], &discards[1]],
-                lost: [&[]; 2],
-                deck: decks,
-                prizes: [&prizes; 2],
-            };
-            let (state, _) = MatchState::from_settled_main_snapshot(&spec, &snap).unwrap();
-            Self { spec, state }
-        }
-        fn view(&self) -> PlayerView {
-            self.state.player_view(&self.spec, Seat::P0)
-        }
-        fn act(&mut self, action: Action) {
-            self.state
-                .apply_action(&self.spec, action)
-                .unwrap_or_else(|e| panic!("{action:?}: {e:?}"));
-            self.state.verify_invariants().unwrap();
-        }
-        fn legal(&self, action: Action) -> bool {
-            self.state.legal_actions(&self.spec).contains(&action)
-        }
-        fn chance(&mut self) {
-            self.state.apply_chance(&self.spec, 0).unwrap();
-            self.state.verify_invariants().unwrap();
-        }
+    fn game_with_zones(
+        board: &Board<'_>,
+        hands: [&[Card]; 2],
+        deck: &[Card],
+        own_discard: &[Card],
+    ) -> Game {
+        let mut pos = Position::on(*board);
+        pos.run_seed = 24;
+        pos.pad = Pad::Discard;
+        pos.hand = hands.map(<[Card]>::to_vec);
+        pos.deck = [deck.to_vec(), vec![pos.filler; 6]];
+        pos.discard[0] = own_discard.to_vec();
+        pos.game()
     }
 
     #[test]
@@ -616,7 +509,7 @@ mod tests {
                     entry.canonical_set, entry.canonical_number
                 )
             );
-            let idx = printing(entry.canonical_set, entry.canonical_number).0 as usize;
+            let idx = pid(entry.canonical_set, entry.canonical_number).0 as usize;
             let def = &pool.card_defs[idx];
             let rendering = &pool.card_text[idx];
             assert!(!rendering.is_empty());
@@ -635,8 +528,8 @@ mod tests {
         }
         for alias in PRINTING_ALIASES {
             assert_eq!(
-                printing(alias.set, alias.number),
-                printing(alias.canonical_set, alias.canonical_number)
+                pid(alias.set, alias.number),
+                pid(alias.canonical_set, alias.canonical_number)
             );
         }
         let def = |name| &pool.card_defs[id(name).0 as usize];
@@ -672,8 +565,8 @@ mod tests {
             EnergyCost::single(Element::Darkness, 2, 0)
         );
         assert!(z.has_rule_box);
-        let left = printing("DLR", "94");
-        let right = printing("DLR", "95");
+        let left = pid("DLR", "94");
+        let right = pid("DLR", "95");
         assert_ne!(left, right);
         assert_eq!(
             pool.card_defs[left.0 as usize].species_id,
@@ -692,18 +585,18 @@ mod tests {
 
     #[test]
     fn sinister_surge_selects_energy_before_host_and_counts_only_successful_attachments() {
-        let mut b = board("Toxtricity", "Mega Rayquaza ex");
+        let mut b = board_with("Toxtricity", "Mega Rayquaza ex");
         let toxin_base = [card("Toxel")];
         b[0].under_evolutions = &toxin_base;
-        b[1] = slot("N's Reshiram");
+        b[1] = basic("N's Reshiram");
         let deck = ["Darkness Energy", "Fire Energy", "Ignition Energy"].map(card);
         let surge = Action::UseAbility { slot: 0 };
-        assert!(!Game::new(&b, &[], &deck).legal(surge));
-        b[2] = slot("Toxel");
-        b[3] = slot("Toxtricity");
+        assert!(!new_game(&b, &[], &deck).legal(surge));
+        b[2] = basic("Toxel");
+        b[3] = basic("Toxtricity");
         b[3].under_evolutions = &toxin_base;
-        assert!(!Game::new(&b, &[], &[]).legal(surge));
-        let mut g = Game::new(&b, &[], &deck);
+        assert!(!new_game(&b, &[], &[]).legal(surge));
+        let mut g = new_game(&b, &[], &deck);
         assert_eq!(
             g.spec.def(id("Toxtricity")).evolves_from_species,
             Some(g.spec.def(id("Toxel")).species_id)
@@ -724,7 +617,7 @@ mod tests {
         );
         g.act(Action::ChooseSlot { slot: 2 });
         assert_eq!(g.view().board[2].as_ref().unwrap().damage, 0);
-        g.chance();
+        g.chance(0);
         let view = g.view();
         let recipient = view.board[2].as_ref().unwrap();
         assert_eq!(recipient.attached_energy, [deck[0].0]);
@@ -733,7 +626,7 @@ mod tests {
         g.act(Action::UseAbility { slot: 3 });
         assert_eq!(g.view().legal_actions, [Action::Done]);
         g.act(Action::Done);
-        g.chance();
+        g.chance(0);
         assert_eq!(g.view().own_deck_len, 2);
         assert_eq!(g.view().board[2].as_ref().unwrap().damage, 20);
         assert_eq!(g.view().board[3].as_ref().unwrap().damage, 0);
@@ -743,18 +636,18 @@ mod tests {
             card("Fire Energy"),
         ];
         b[0].attached_energy = &energy;
-        let mut g = Game::new(&b, &[], &[]);
+        let mut g = new_game(&b, &[], &[]);
         g.act(Action::Attack { attack_idx: 0 });
-        assert_eq!(g.view().board[THEM].as_ref().unwrap().damage, 100);
+        assert_eq!(g.view().board[OPP].as_ref().unwrap().damage, 100);
     }
 
     #[test]
     fn thieving_swipe_requires_one_revealed_card_and_preserves_its_known_bottom_position() {
-        let mut b = board("N's Purrloin", "Mega Rayquaza ex");
+        let mut b = board_with("N's Purrloin", "Mega Rayquaza ex");
         let energy = ["Darkness Energy", "Fire Energy"].map(card);
         b[0].attached_energy = &energy;
         let opp_hand = ["Blowtorch", "Custom Vest"].map(card);
-        let mut g = Game::with_zones(&b, [&[], &opp_hand], &[], &[]);
+        let mut g = game_with_zones(&b, [&[], &opp_hand], &[], &[]);
         g.act(Action::Attack { attack_idx: 0 });
         let mut revealed = opp_hand.map(|c| c.0);
         revealed.sort();
@@ -764,7 +657,7 @@ mod tests {
             def_id: opp_hand[0].0,
         });
         let v = g.view();
-        assert_eq!(v.board[THEM].as_ref().unwrap().damage, 30);
+        assert_eq!(v.board[OPP].as_ref().unwrap().damage, 30);
         // The defender has since drawn one card to begin their turn.
         assert_eq!(v.opp_hand_len, 2);
         assert_eq!(
@@ -772,52 +665,52 @@ mod tests {
             [(5, 1, vec![opp_hand[0].0])]
         );
         assert!(!v.opp_discard.contains(&opp_hand[0].0));
-        let mut g = Game::new(&b, &[], &[]);
+        let mut g = new_game(&b, &[], &[]);
         g.act(Action::Attack { attack_idx: 0 });
         assert_eq!(g.view().opp_deck_len, 5);
-        assert_eq!(g.view().board[THEM].as_ref().unwrap().damage, 30);
+        assert_eq!(g.view().board[OPP].as_ref().unwrap().damage, 30);
     }
 
     #[test]
     fn brute_bonnet_poisons_or_scales_from_the_defenders_existing_counters() {
-        let mut b = board("Brute Bonnet", "Mega Rayquaza ex");
+        let mut b = board_with("Brute Bonnet", "Mega Rayquaza ex");
         let energy = [card("Darkness Energy"); 3];
         b[0].attached_energy = &energy[..1];
         b[0].damage = 30;
-        let mut g = Game::new(&b, &[], &[]);
+        let mut g = new_game(&b, &[], &[]);
         assert!(!g.legal(Action::Attack { attack_idx: 1 }));
         g.act(Action::Attack { attack_idx: 0 });
         let v = g.view();
-        let defender = v.board[THEM].as_ref().unwrap();
+        let defender = v.board[OPP].as_ref().unwrap();
         assert_eq!(
             (defender.damage, defender.special_conditions),
             (10, COND_POISONED)
         );
         b[0].attached_energy = &energy;
         for (prior, total) in [(0, 50), (20, 170)] {
-            b[THEM].damage = prior;
-            let mut g = Game::new(&b, &[], &[]);
+            b[OPP].damage = prior;
+            let mut g = new_game(&b, &[], &[]);
             g.act(Action::Attack { attack_idx: 1 });
-            assert_eq!(g.view().board[THEM].as_ref().unwrap().damage, total);
+            assert_eq!(g.view().board[OPP].as_ref().unwrap().damage, total);
         }
     }
 
     #[test]
     fn pecharunt_increases_only_opposing_poison_while_active_and_locks_one_turn_of_retreat() {
-        let mut b = board("Pecharunt", "Mega Rayquaza ex");
+        let mut b = board_with("Pecharunt", "Mega Rayquaza ex");
         let energy = ["Darkness Energy", "Psychic Energy"].map(card);
         b[0].attached_energy = &energy;
         b[0].special_conditions = COND_POISONED;
-        b[THEM].attached_energy = &energy;
-        b[THEM + 1] = slot("Toxel");
+        b[OPP].attached_energy = &energy;
+        b[OPP + 1] = basic("Toxel");
         let retreat = Action::Retreat {
-            bench_slot: (THEM + 1) as u8,
+            bench_slot: (OPP + 1) as u8,
         };
-        let mut g = Game::new(&b, &[], &energy);
+        let mut g = new_game(&b, &[], &energy);
         g.act(Action::Attack { attack_idx: 0 });
         let v = g.view();
         assert_eq!(v.board[0].as_ref().unwrap().damage, 10);
-        let defender = v.board[THEM].as_ref().unwrap();
+        let defender = v.board[OPP].as_ref().unwrap();
         assert_eq!(
             (defender.damage, defender.special_conditions),
             (70, COND_POISONED)
@@ -826,84 +719,84 @@ mod tests {
         g.act(Action::EndTurn);
         g.act(Action::EndTurn);
         assert!(g.legal(retreat));
-        b[1] = slot("Pecharunt");
-        b[0] = slot("Brute Bonnet");
-        b[THEM].special_conditions = COND_POISONED;
-        let mut g = Game::new(&b, &[], &energy);
+        b[1] = basic("Pecharunt");
+        b[0] = basic("Brute Bonnet");
+        b[OPP].special_conditions = COND_POISONED;
+        let mut g = new_game(&b, &[], &energy);
         g.act(Action::EndTurn);
-        assert_eq!(g.view().board[THEM].as_ref().unwrap().damage, 10);
+        assert_eq!(g.view().board[OPP].as_ref().unwrap().damage, 10);
         assert!(g.legal(retreat));
     }
 
     #[test]
     fn chi_yu_shares_species_and_ignores_weakness_on_both_sides_of_its_threshold() {
-        let mut b = board("Chi-Yu", "Dhelmise");
-        let chi_yu = printing("PBL", "59");
+        let mut b = board_with("Chi-Yu", "Dhelmise");
+        let chi_yu = pid("PBL", "59");
         b[0].root = Some((chi_yu, 0));
         let energy = [card("Darkness Energy")];
         b[0].attached_energy = &energy;
         for (prior, expected) in [(0, 20), (10, 20), (20, 110), (30, 110)] {
             b[0].damage = prior;
-            let mut g = Game::new(&b, &[], &[]);
+            let mut g = new_game(&b, &[], &[]);
             assert_eq!(
                 g.spec.def(chi_yu).species_id,
-                g.spec.def(printing("TWM", "39")).species_id
+                g.spec.def(pid("TWM", "39")).species_id
             );
             assert_eq!(g.spec.def(id("Dhelmise")).weakness, Some(Element::Darkness));
             g.act(Action::Attack { attack_idx: 0 });
-            assert_eq!(g.view().board[THEM].as_ref().unwrap().damage, expected);
+            assert_eq!(g.view().board[OPP].as_ref().unwrap().damage, expected);
         }
-        let mut g = Game::new(&b, &[], &[]);
+        let mut g = new_game(&b, &[], &[]);
         // Synthetic defender isolates Resistance, which the printed attack retains.
         g.spec.card_defs[id("Dhelmise").0 as usize].resistance = Some(Element::Darkness);
         g.act(Action::Attack { attack_idx: 0 });
-        assert_eq!(g.view().board[THEM].as_ref().unwrap().damage, 80);
+        assert_eq!(g.view().board[OPP].as_ref().unwrap().damage, 80);
     }
 
     #[test]
     fn spiritomb_checks_the_discard_threshold_and_requires_distinct_targets() {
-        let mut b = board("Spiritomb", "Mega Rayquaza ex");
+        let mut b = board_with("Spiritomb", "Mega Rayquaza ex");
         let energy = [card("Psychic Energy")];
         b[0].attached_energy = &energy;
-        b[THEM].damage = 30;
-        b[THEM + 1] = slot("Brute Bonnet");
-        b[THEM + 1].damage = 20;
-        b[THEM + 2] = slot("Toxel");
+        b[OPP].damage = 30;
+        b[OPP + 1] = basic("Brute Bonnet");
+        b[OPP + 1].damage = 20;
+        b[OPP + 2] = basic("Toxel");
         let discard: Vec<_> = ["Shuppet", "Poltchageist", "Banette", "Sinistcha"]
             .into_iter()
             .cycle()
             .take(13)
             .map(card)
             .collect();
-        let mut g = Game::with_zones(&b, [&[], &[]], &[], &discard[..12]);
+        let mut g = game_with_zones(&b, [&[], &[]], &[], &discard[..12]);
         g.act(Action::Attack { attack_idx: 0 });
-        assert_eq!(g.view().board[THEM].as_ref().unwrap().damage, 30);
+        assert_eq!(g.view().board[OPP].as_ref().unwrap().damage, 30);
         assert_eq!(g.view().opp_deck_len, 5);
-        let mut g = Game::with_zones(&b, [&[], &[]], &[], &discard);
+        let mut g = game_with_zones(&b, [&[], &[]], &[], &discard);
         g.act(Action::Attack { attack_idx: 0 });
-        let active = Action::ChooseSlot { slot: THEM as u8 };
+        let active = Action::ChooseSlot { slot: OPP as u8 };
         assert!(!g.legal(Action::Done));
         g.act(active);
         assert!(!g.legal(active) && !g.legal(Action::Done));
         g.act(Action::ChooseSlot {
-            slot: (THEM + 1) as u8,
+            slot: (OPP + 1) as u8,
         });
         let v = g.view();
-        assert_eq!(v.board[THEM].as_ref().unwrap().damage, 120);
-        assert_eq!(v.board[THEM + 1].as_ref().unwrap().damage, 80);
-        assert_eq!(v.board[THEM + 2].as_ref().unwrap().damage, 0);
-        b[THEM + 1] = SettledBoardSlot::default();
-        b[THEM + 2] = SettledBoardSlot::default();
-        let mut g = Game::with_zones(&b, [&[], &[]], &[], &discard);
+        assert_eq!(v.board[OPP].as_ref().unwrap().damage, 120);
+        assert_eq!(v.board[OPP + 1].as_ref().unwrap().damage, 80);
+        assert_eq!(v.board[OPP + 2].as_ref().unwrap().damage, 0);
+        b[OPP + 1] = SettledBoardSlot::default();
+        b[OPP + 2] = SettledBoardSlot::default();
+        let mut g = game_with_zones(&b, [&[], &[]], &[], &discard);
         g.act(Action::Attack { attack_idx: 0 });
         g.act(active);
-        assert_eq!(g.view().board[THEM].as_ref().unwrap().damage, 120);
+        assert_eq!(g.view().board[OPP].as_ref().unwrap().damage, 120);
         assert_eq!(g.view().opp_deck_len, 5);
     }
 
     #[test]
     fn roar_only_sees_four_cards_and_attaches_to_the_new_arrival() {
-        let b = board("Toxel", "N's Zorua");
+        let b = board_with("Toxel", "N's Zorua");
         let deck = [
             "Fire Energy",
             "Ignition Energy",
@@ -913,7 +806,7 @@ mod tests {
         ]
         .map(card);
         let hand = [card("Mega Rayquaza ex")];
-        let mut game = Game::new(&b, &hand, &deck);
+        let mut game = new_game(&b, &hand, &deck);
         let bench = Action::PlayBasicToBench { def_id: hand[0].0 };
         game.act(bench);
         game.act(Action::ChooseCount { count: 0 });
@@ -925,7 +818,7 @@ mod tests {
                 .attached_energy
                 .is_empty()
         );
-        let mut game = Game::new(&b, &hand, &deck);
+        let mut game = new_game(&b, &hand, &deck);
         game.act(bench);
         game.act(Action::ChooseCount { count: 1 });
         assert_eq!(game.view().own_revealed.len(), 4);
@@ -935,7 +828,7 @@ mod tests {
         assert!(!game.legal(pick("Ignition Energy")));
         assert!(!game.legal(pick("Lightning Energy")));
         game.act(pick("Fire Energy"));
-        game.chance();
+        game.chance(0);
         assert_eq!(
             game.view().board[1].as_ref().unwrap().attached_energy,
             [id("Fire Energy")]
@@ -957,50 +850,50 @@ mod tests {
             ("Mega Rayquaza ex", true, 150),
         ] {
             let zorua = [card("N's Zorua")];
-            let mut b = board("Mega Rayquaza ex", defender);
+            let mut b = board_with("Mega Rayquaza ex", defender);
             if defender == "N's Zoroark ex" {
-                b[THEM].under_evolutions = &zorua;
+                b[OPP].under_evolutions = &zorua;
             }
             b[0].attached_energy = &energy;
-            b[1] = slot("Toxel");
+            b[1] = basic("Toxel");
             b[1].attached_energy = &bench_energy;
-            b[THEM].attached_energy = &bench_energy;
+            b[OPP].attached_energy = &bench_energy;
             if wears_vest {
-                b[THEM].attached_tools = &vest;
+                b[OPP].attached_tools = &vest;
             }
-            let mut game = Game::new(&b, &[], &[]);
+            let mut game = new_game(&b, &[], &[]);
             game.act(Action::Attack { attack_idx: 0 });
-            assert_eq!(game.view().board[THEM].as_ref().unwrap().damage, expected);
+            assert_eq!(game.view().board[OPP].as_ref().unwrap().damage, expected);
         }
     }
 
     #[test]
     fn vest_reduces_mega_attack_damage_after_weakness() {
-        let mut b = board("Mega Sharpedo ex", "Dhelmise");
+        let mut b = board_with("Mega Sharpedo ex", "Dhelmise");
         let carvanha = [card("Carvanha")];
         let energy = [card("Darkness Energy")];
         let tool = [card("Custom Vest")];
         b[0].under_evolutions = &carvanha;
         b[0].attached_energy = &energy;
-        b[THEM].attached_tools = &tool;
-        let mut game = Game::new(&b, &[], &[]);
+        b[OPP].attached_tools = &tool;
+        let mut game = new_game(&b, &[], &[]);
         game.act(Action::Attack { attack_idx: 0 });
-        assert_eq!(game.view().board[THEM].as_ref().unwrap().damage, 80);
+        assert_eq!(game.view().board[OPP].as_ref().unwrap().damage, 80);
     }
 
     #[test]
     fn trade_needs_a_discard_and_a_draw_and_tracks_each_copy_separately() {
-        let mut b = board("N's Zoroark ex", "Toxel");
-        b[1] = slot("N's Zoroark ex");
+        let mut b = board_with("N's Zoroark ex", "Toxel");
+        b[1] = basic("N's Zoroark ex");
         let zorua = [card("N's Zorua")];
         b[0].under_evolutions = &zorua;
         b[1].under_evolutions = &zorua;
         let top = ["Fire Energy", "Darkness Energy", "Lightning Energy"].map(card);
         let hand = [card("Blowtorch")];
         let use_trade = Action::UseAbility { slot: 0 };
-        assert!(!Game::new(&b, &[], &top).legal(use_trade));
-        assert!(!Game::new(&b, &hand, &[]).legal(use_trade));
-        let mut game = Game::new(&b, &hand, &top);
+        assert!(!new_game(&b, &[], &top).legal(use_trade));
+        assert!(!new_game(&b, &hand, &[]).legal(use_trade));
+        let mut game = new_game(&b, &hand, &top);
         game.act(use_trade);
         assert!(!game.legal(Action::Done));
         game.act(Action::ChooseCardDef { def_id: hand[0].0 });
@@ -1017,41 +910,41 @@ mod tests {
 
     #[test]
     fn night_joker_uses_the_attackers_counters_and_type_and_only_friendly_n_bench() {
-        let mut b = board("N's Zoroark ex", "Dhelmise");
+        let mut b = board_with("N's Zoroark ex", "Dhelmise");
         let zorua = [card("N's Zorua")];
         b[0].under_evolutions = &zorua;
         let dark = [card("Darkness Energy"); 2];
         let vest = [card("Custom Vest")];
         b[0].attached_energy = &dark;
         b[0].damage = 30;
-        b[1] = slot("N's Reshiram");
+        b[1] = basic("N's Reshiram");
         b[1].damage = 10;
-        b[2] = slot("Toxel");
-        b[THEM].attached_tools = &vest;
-        b[THEM + 1] = slot("N's Reshiram");
-        let mut game = Game::new(&b, &[], &[]);
+        b[2] = basic("Toxel");
+        b[OPP].attached_tools = &vest;
+        b[OPP + 1] = basic("N's Reshiram");
+        let mut game = new_game(&b, &[], &[]);
         game.act(Action::Attack { attack_idx: 0 });
         assert_eq!(game.view().legal_actions, [Action::ChooseSlot { slot: 1 }]);
         game.act(Action::ChooseSlot { slot: 1 });
         game.act(Action::ChooseCount { count: 0 });
         // 3 counters on Zoroark x 20, doubled by Dhelmise's Darkness weakness.
-        assert_eq!(game.view().board[THEM].as_ref().unwrap().damage, 120);
+        assert_eq!(game.view().board[OPP].as_ref().unwrap().damage, 120);
     }
 
     #[test]
     fn pyroduct_needs_different_halves_and_blowtorch_discards_both_to_restore_trade() {
-        let mut b = board("N's Zoroark ex", "Mega Kangaskhan ex");
+        let mut b = board_with("N's Zoroark ex", "Mega Kangaskhan ex");
         let zorua = [card("N's Zorua")];
         b[0].under_evolutions = &zorua;
-        b[THEM + 1] = slot("N's Zoroark ex");
-        b[THEM + 1].under_evolutions = &zorua;
-        let left = (printing("DLR", "94"), 0);
-        let right = (printing("DLR", "95"), 0);
+        b[OPP + 1] = basic("N's Zoroark ex");
+        b[OPP + 1].under_evolutions = &zorua;
+        let left = (pid("DLR", "94"), 0);
+        let right = (pid("DLR", "95"), 0);
         let play_left = Action::PlayTrainer { def_id: left.0 };
         let play_right = Action::PlayTrainer { def_id: right.0 };
         let top = [card("Darkness Energy"); 2];
         for hand in [[left, left], [right, right]] {
-            let g = Game::new(&b, &hand, &top);
+            let g = new_game(&b, &hand, &top);
             assert!(!g.legal(play_left) && !g.legal(play_right));
         }
         let hand = [
@@ -1061,7 +954,7 @@ mod tests {
             card("Fire Energy"),
             card("Toxel"),
         ];
-        let mut g = Game::new(&b, &hand, &top);
+        let mut g = new_game(&b, &hand, &top);
         assert!(!g.legal(play_right));
         assert!(g.legal(Action::UseAbility { slot: 0 }));
         g.act(play_left);
@@ -1069,9 +962,9 @@ mod tests {
         assert_eq!(g.view().stadium_partner, Some(right.0));
         assert!(!g.legal(Action::UseAbility { slot: 0 }));
         g.act(Action::EndTurn);
-        assert!(g.legal(Action::UseAbility { slot: THEM as u8 }));
+        assert!(g.legal(Action::UseAbility { slot: OPP as u8 }));
         assert!(!g.legal(Action::UseAbility {
-            slot: (THEM + 1) as u8
+            slot: (OPP + 1) as u8
         }));
         g.act(Action::EndTurn);
         g.act(Action::PlayTrainer {
@@ -1087,24 +980,24 @@ mod tests {
 
     #[test]
     fn blowtorch_requires_fire_and_an_opposing_target_and_removes_exactly_one_attachment() {
-        let mut b = board("Toxel", "Toxel");
+        let mut b = board_with("Toxel", "Toxel");
         let tool = [card("Custom Vest")];
         let energy = [card("Fire Energy"), card("Ignition Energy")];
         b[0].attached_tools = &tool;
-        b[THEM].attached_energy = &energy[..1];
+        b[OPP].attached_energy = &energy[..1];
         let hand = [
             card("Blowtorch"),
             card("Fire Energy"),
             card("Darkness Energy"),
         ];
         let play = Action::PlayTrainer { def_id: hand[0].0 };
-        assert!(!Game::new(&b, &hand, &[]).legal(play));
-        b[THEM + 1] = slot("N's Zorua");
-        b[THEM + 1].attached_tools = &tool;
-        b[THEM].attached_energy = &energy;
-        assert!(!Game::new(&b, &[hand[0], hand[2]], &[]).legal(play));
+        assert!(!new_game(&b, &hand, &[]).legal(play));
+        b[OPP + 1] = basic("N's Zorua");
+        b[OPP + 1].attached_tools = &tool;
+        b[OPP].attached_energy = &energy;
+        assert!(!new_game(&b, &[hand[0], hand[2]], &[]).legal(play));
         for mode in [0, 1] {
-            let mut game = Game::new(&b, &hand, &[]);
+            let mut game = new_game(&b, &hand, &[]);
             game.act(play);
             assert_eq!(
                 game.view().legal_actions,
@@ -1123,7 +1016,7 @@ mod tests {
                 ]
             );
             game.act(Action::ChooseCount { count: mode });
-            let target = if mode == 0 { THEM + 1 } else { THEM };
+            let target = if mode == 0 { OPP + 1 } else { OPP };
             assert_eq!(
                 game.view().legal_actions,
                 [Action::ChooseSlot { slot: target as u8 }]
@@ -1135,11 +1028,11 @@ mod tests {
                     .contains(&if mode == 0 { tool[0].0 } else { energy[1].0 })
             );
             assert_eq!(
-                v.board[THEM].as_ref().unwrap().attached_energy.len(),
+                v.board[OPP].as_ref().unwrap().attached_energy.len(),
                 if mode == 0 { 2 } else { 1 }
             );
             assert_eq!(
-                v.board[THEM + 1].as_ref().unwrap().attached_tools.len(),
+                v.board[OPP + 1].as_ref().unwrap().attached_tools.len(),
                 usize::from(mode != 0)
             );
             assert_eq!(v.board[0].as_ref().unwrap().attached_tools, [tool[0].0]);

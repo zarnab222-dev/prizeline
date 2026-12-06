@@ -300,48 +300,17 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 mod tests {
     use super::*;
     use crate::CardVerificationStatus;
+    use crate::test_harness::*;
     use crate::{
         PrintingId, compile_standard_card_pool, parse_and_validate_standard_deck, resolve_printing,
-        worlds_2026::{card_def_id, render_card_text, resolved_deck_def_ids},
+        worlds_2026::{render_card_text, resolved_deck_def_ids},
     };
     use prizeline_core::state::SEAT_FLAG_KO_DURING_OPP_LAST_TURN;
     use prizeline_core::{
-        Action, CardDefId, FormatConfig, MAX_BOARD_SLOTS, MatchSpec, MatchState, Phase, PlayerView,
-        PublicEvent, Seat, SettledBoardSlot, SettledMainSnapshot, Stage, Supertype,
-        TrainerKind as CoreTrainerKind, active_slot,
+        Action, CardDefId, FormatConfig, MatchSpec, Phase, PublicEvent, Seat, Stage, Supertype,
+        TrainerKind as CoreTrainerKind,
     };
     use prizeline_dsl::{render_program_text, verify_program, verify_ruling_ref};
-
-    const OPP_ACTIVE: usize = active_slot(Seat::P1);
-    const OPP_BENCH: usize = OPP_ACTIVE + 1;
-
-    fn id(name: &str) -> CardDefId {
-        card_def_id(name).unwrap()
-    }
-
-    fn card(name: &str) -> (CardDefId, i32) {
-        (id(name), 0)
-    }
-
-    fn cards(names: &[&str]) -> Vec<(CardDefId, i32)> {
-        names.iter().map(|n| card(n)).collect()
-    }
-
-    fn basic(name: &str) -> SettledBoardSlot<'static> {
-        SettledBoardSlot {
-            root: Some(card(name)),
-            turn_entered: 1,
-            ..SettledBoardSlot::default()
-        }
-    }
-
-    fn play(name: &str) -> Action {
-        Action::PlayTrainer { def_id: id(name) }
-    }
-
-    fn choose(name: &str) -> Action {
-        Action::ChooseCardDef { def_id: id(name) }
-    }
 
     #[derive(Default)]
     struct Zones<'a> {
@@ -352,131 +321,16 @@ mod tests {
         flags: [u8; 2],
     }
 
-    struct Game {
-        spec: MatchSpec,
-        state: MatchState,
-    }
-
-    impl Game {
-        /// Settled turn-3 Main phase for P0 with explicit board and zones; decks are padded
-        /// with Psychic Energy below the listed top cards.
-        fn new(board: &[SettledBoardSlot<'_>; MAX_BOARD_SLOTS], zones: &Zones<'_>) -> Self {
-            let filler = card("Psychic Energy");
-            let prizes = [filler; 6];
-            let hands = [cards(zones.hand), cards(zones.opp_hand)];
-            let discards = [cards(zones.discard), Vec::new()];
-            let tops = [cards(zones.deck_top), Vec::new()];
-            let build = |seat: usize, slots: &[SettledBoardSlot<'_>]| {
-                let in_play = slots
-                    .iter()
-                    .flat_map(|slot| {
-                        slot.root
-                            .iter()
-                            .chain(slot.under_evolutions)
-                            .chain(slot.attached_energy)
-                            .chain(slot.attached_tools)
-                    })
-                    .copied()
-                    .collect::<Vec<_>>();
-                let mut pile = tops[seat].clone();
-                pile.resize(
-                    60 - in_play.len() - prizes.len() - hands[seat].len() - discards[seat].len(),
-                    filler,
-                );
-                let defs = in_play
-                    .iter()
-                    .chain(&prizes)
-                    .chain(&hands[seat])
-                    .chain(&discards[seat])
-                    .chain(&pile)
-                    .map(|&(def, _)| def)
-                    .collect::<Vec<_>>();
-                (defs, pile)
-            };
-            let (p0, pile0) = build(0, &board[..OPP_ACTIVE]);
-            let (p1, pile1) = build(1, &board[OPP_ACTIVE..]);
-            let pool = compile_standard_card_pool().unwrap();
-            let spec = MatchSpec::with_programs(
-                FormatConfig::STANDARD_2026_02,
-                pool.card_defs,
-                pool.programs,
-                &p0,
-                &p1,
-            )
-            .unwrap();
-            let snapshot = SettledMainSnapshot {
-                run_seed: 17,
-                episode_id: 0,
-                turn: 3,
-                first_seat: Seat::P0,
-                active_seat: Seat::P0,
-                flags: zones.flags,
-                bench_limit: [5; 2],
-                ability_group_used: [0; 2],
-                effects: &[],
-                stadium: None,
-                stadium_partner: None,
-                second_attack_only: false,
-                board_slots: board,
-                hand: [&hands[0], &hands[1]],
-                discard: [&discards[0], &discards[1]],
-                lost: [&[]; 2],
-                deck: [&pile0, &pile1],
-                prizes: [&prizes, &prizes],
-            };
-            let (state, _) = MatchState::from_settled_main_snapshot(&spec, &snapshot).unwrap();
-            Self { spec, state }
-        }
-
-        fn view(&self) -> PlayerView {
-            self.state.player_view(&self.spec, Seat::P0)
-        }
-
-        fn opp_view(&self) -> PlayerView {
-            self.state.player_view(&self.spec, Seat::P1)
-        }
-
-        fn legal(&self, action: Action) -> bool {
-            self.state.legal_actions(&self.spec).contains(&action)
-        }
-
-        fn act(&mut self, action: Action) {
-            self.state
-                .apply_action(&self.spec, action)
-                .unwrap_or_else(|err| panic!("{action:?}: {err:?}"));
-            self.state.verify_invariants().unwrap();
-        }
-
-        /// Resolve every pending chance node: single-outcome nodes (shuffles) take outcome 0,
-        /// two-outcome coin flips consume `coins` in order (`1` = heads, `0` = tails).
-        fn resolve(&mut self, coins: &[u16]) {
-            let mut coins = coins.iter().copied();
-            while self.state.phase() == Phase::AwaitChance {
-                let is_coin = self.state.snapshot().apply_chance(&self.spec, 1).is_ok();
-                let outcome = if is_coin {
-                    coins.next().expect("unexpected coin flip")
-                } else {
-                    0
-                };
-                self.state.apply_chance(&self.spec, outcome).unwrap();
-                self.state.verify_invariants().unwrap();
-            }
-            assert_eq!(coins.next(), None, "unused coin outcomes");
-        }
-
-        fn damage(&self, slot: usize) -> u16 {
-            self.view().board[slot].as_ref().unwrap().damage
-        }
-    }
-
-    fn board_with(
-        active: &'static str,
-        opp_active: &'static str,
-    ) -> [SettledBoardSlot<'static>; MAX_BOARD_SLOTS] {
-        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
-        board[0] = basic(active);
-        board[OPP_ACTIVE] = basic(opp_active);
-        board
+    /// Settled turn-3 Main phase for P0 with explicit board and zones; decks are padded
+    /// with Psychic Energy below the listed top cards.
+    fn new_game(board: &Board<'_>, zones: &Zones<'_>) -> Game {
+        let mut pos = Position::on(*board);
+        pos.run_seed = 17;
+        pos.deck[0] = cards(zones.deck_top);
+        pos.hand = [cards(zones.hand), cards(zones.opp_hand)];
+        pos.discard[0] = cards(zones.discard);
+        pos.flags = zones.flags;
+        pos.game()
     }
 
     #[test]
@@ -590,16 +444,16 @@ mod tests {
         let energy = [card("Grass Energy")];
         let mut board = board_with("Rellor", "Dhelmise");
         board[0].attached_energy = &energy;
-        let mut g = Game::new(&board, &Zones::default());
+        let mut g = new_game(&board, &Zones::default());
         g.act(Action::Attack { attack_idx: 0 });
-        assert_eq!(g.damage(OPP_ACTIVE), 30);
+        assert_eq!(g.damage(OPP), 30);
         assert_eq!(g.damage(0), 10);
     }
 
     #[test]
     fn miracle_headset_needs_a_discarded_supporter_and_returns_at_most_two() {
         let board = board_with("Rellor", "Dhelmise");
-        let no_target = Game::new(
+        let no_target = new_game(
             &board,
             &Zones {
                 hand: &["Miracle Headset"],
@@ -609,7 +463,7 @@ mod tests {
         );
         assert!(!no_target.legal(play("Miracle Headset")));
 
-        let mut g = Game::new(
+        let mut g = new_game(
             &board,
             &Zones {
                 hand: &["Miracle Headset"],
@@ -645,7 +499,7 @@ mod tests {
             "Grass Energy",
             "Mega Signal",
         ];
-        let mut g = Game::new(
+        let mut g = new_game(
             &board,
             &Zones {
                 hand: &["Brilliant Blender"],
@@ -655,7 +509,10 @@ mod tests {
         );
         let deck_before = g.view().own_deck_len;
         g.act(play("Brilliant Blender"));
-        assert!(!g.legal(Action::Done), "unrestricted search requires at least 1 discard");
+        assert!(
+            !g.legal(Action::Done),
+            "unrestricted search requires at least 1 discard"
+        );
         for name in &top[..5] {
             g.act(choose(name));
         }
@@ -678,13 +535,13 @@ mod tests {
             hand: &["Pokémon Catcher"],
             ..Zones::default()
         };
-        assert!(!Game::new(&board, &zones).legal(play("Pokémon Catcher")));
+        assert!(!new_game(&board, &zones).legal(play("Pokémon Catcher")));
 
         let mut board = board;
         board[OPP_BENCH] = basic("Yveltal");
         board[OPP_BENCH + 1] = basic("Rellor");
         for (coin, expected_active) in [(1, "Rellor"), (0, "Dhelmise")] {
-            let mut g = Game::new(&board, &zones);
+            let mut g = new_game(&board, &zones);
             g.act(play("Pokémon Catcher"));
             g.resolve(&[coin]);
             if coin == 1 {
@@ -706,7 +563,7 @@ mod tests {
             let v = g.view();
             assert_eq!(v.phase, Phase::Main);
             assert_eq!(
-                v.board[OPP_ACTIVE].as_ref().unwrap().root_def,
+                v.board[OPP].as_ref().unwrap().root_def,
                 Some(id(expected_active))
             );
             assert_eq!(v.own_discard, [id("Pokémon Catcher")]);
@@ -733,17 +590,19 @@ mod tests {
             flags,
             ..Zones::default()
         };
-        assert!(!Game::new(&board, &zones([0, 0])).legal(play("Hassel")));
+        assert!(!new_game(&board, &zones([0, 0])).legal(play("Hassel")));
         assert!(
-            !Game::new(&board, &zones([0, SEAT_FLAG_KO_DURING_OPP_LAST_TURN]))
-                .legal(play("Hassel"))
+            !new_game(&board, &zones([0, SEAT_FLAG_KO_DURING_OPP_LAST_TURN])).legal(play("Hassel"))
         );
 
-        let mut g = Game::new(&board, &zones([SEAT_FLAG_KO_DURING_OPP_LAST_TURN, 0]));
+        let mut g = new_game(&board, &zones([SEAT_FLAG_KO_DURING_OPP_LAST_TURN, 0]));
         let deck_before = g.view().own_deck_len;
         g.act(play("Hassel"));
         assert_eq!(g.view().own_revealed.len(), 8);
-        assert!(!g.legal(Action::Done), "unrestricted top-8 pick requires at least 1");
+        assert!(
+            !g.legal(Action::Done),
+            "unrestricted top-8 pick requires at least 1"
+        );
         assert!(!g.legal(choose("Miracle Headset")));
         for name in ["Brilliant Blender", "Rellor", "Ultra Ball"] {
             g.act(choose(name));
@@ -764,7 +623,7 @@ mod tests {
     fn lucian_bottoms_both_hands_and_draws_by_each_coin() {
         let board = board_with("Rellor", "Dhelmise");
         // Both hands non-empty: P0 heads draws six, P1 tails draws three.
-        let mut g = Game::new(
+        let mut g = new_game(
             &board,
             &Zones {
                 hand: &["Lucian", "Hassel", "Rellor"],
@@ -783,7 +642,7 @@ mod tests {
         assert_eq!(v.own_discard, [id("Lucian")]);
 
         // Only the opponent had cards: both seats still flip (P0 tails, P1 heads).
-        let mut g = Game::new(
+        let mut g = new_game(
             &board,
             &Zones {
                 hand: &["Lucian"],
@@ -797,7 +656,7 @@ mod tests {
         assert_eq!((v.own_hand.len(), v.opp_hand_len), (3, 6));
 
         // Neither hand held another card: Lucian cannot be played for zero effect.
-        let g = Game::new(
+        let g = new_game(
             &board,
             &Zones {
                 hand: &["Lucian"],
@@ -810,7 +669,7 @@ mod tests {
     #[test]
     fn mega_signal_finds_only_a_mega_ex_and_reveals_it() {
         let board = board_with("Rellor", "Dhelmise");
-        let mut g = Game::new(
+        let mut g = new_game(
             &board,
             &Zones {
                 hand: &["Mega Signal"],
@@ -837,7 +696,7 @@ mod tests {
     fn roto_stick_exposes_only_selected_supporters_and_shuffles_once() {
         let board = board_with("Rellor", "Dhelmise");
         for take in 0..=4 {
-            let mut g = Game::new(
+            let mut g = new_game(
                 &board,
                 &Zones {
                     hand: &["Roto-Stick"],
@@ -868,7 +727,10 @@ mod tests {
             let mut picked: Vec<_> = window[..take].iter().map(|name| id(name)).collect();
             let reveals: Vec<_> = picked
                 .iter()
-                .map(|&def_id| PublicEvent::SearchReveal { seat: Seat::P0, def_id })
+                .map(|&def_id| PublicEvent::SearchReveal {
+                    seat: Seat::P0,
+                    def_id,
+                })
                 .collect();
             picked.sort_unstable();
             assert_eq!(v.own_hand, picked);
@@ -880,7 +742,7 @@ mod tests {
     #[test]
     fn roto_stick_handles_short_decks_and_filters_non_supporters() {
         let board = board_with("Rellor", "Dhelmise");
-        let mut g = Game::new(
+        let mut g = new_game(
             &board,
             &Zones {
                 hand: &["Roto-Stick"],
@@ -905,11 +767,14 @@ mod tests {
     fn repel_requires_an_opposing_bench_and_gives_that_player_the_choice() {
         let mut board = board_with("Rellor", "Dhelmise");
         board[1] = basic("Yveltal");
-        let zones = Zones { hand: &["Repel"], ..Zones::default() };
-        assert!(!Game::new(&board, &zones).legal(play("Repel")));
+        let zones = Zones {
+            hand: &["Repel"],
+            ..Zones::default()
+        };
+        assert!(!new_game(&board, &zones).legal(play("Repel")));
         board[OPP_BENCH] = basic("Yveltal");
         board[OPP_BENCH + 1] = basic("Rellor");
-        let mut g = Game::new(&board, &zones);
+        let mut g = new_game(&board, &zones);
         g.act(play("Repel"));
         let slots = [OPP_BENCH, OPP_BENCH + 1].map(|slot| Action::ChooseSlot { slot: slot as u8 });
         assert_eq!(g.state.chooser(), Seat::P1);
@@ -918,7 +783,11 @@ mod tests {
         g.act(slots[1]);
         let v = g.view();
         assert_eq!((v.phase, v.chooser), (Phase::Main, Seat::P0));
-        for (slot, name) in [(OPP_ACTIVE, "Rellor"), (OPP_BENCH, "Yveltal"), (OPP_BENCH + 1, "Dhelmise")] {
+        for (slot, name) in [
+            (OPP, "Rellor"),
+            (OPP_BENCH, "Yveltal"),
+            (OPP_BENCH + 1, "Dhelmise"),
+        ] {
             assert_eq!(v.board[slot].as_ref().unwrap().root_def, Some(id(name)));
         }
         assert_eq!(v.own_discard, [id("Repel")]);
@@ -929,7 +798,7 @@ mod tests {
         let board = board_with("Rellor", "Dhelmise");
         let hand = ["Brilliant Blender", "Mega Signal", "Hassel", "Roto-Stick"];
         let discard = vec!["Psychic Energy"; 60 - 1 - 6 - hand.len()];
-        let g = Game::new(
+        let g = new_game(
             &board,
             &Zones {
                 hand: &hand,

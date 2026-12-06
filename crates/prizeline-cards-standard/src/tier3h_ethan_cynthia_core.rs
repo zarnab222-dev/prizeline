@@ -446,145 +446,45 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 mod tests {
     use super::*;
     use crate::CardVerificationStatus;
+    use crate::test_harness::*;
     use crate::{
         PrintingId, all_standard_cards, compile_standard_card_pool,
-        parse_and_validate_standard_deck, resolve_printing,
-        worlds_2026::{card_def_id, resolved_deck_def_ids},
+        parse_and_validate_standard_deck, resolve_printing, worlds_2026::resolved_deck_def_ids,
     };
     use prizeline_core::{
-        Action, CardDefId, FormatConfig, Instr, MAX_BOARD_SLOTS, MatchSpec, MatchState, Phase,
-        PlayerView, Seat, SettledBoardSlot, SettledMainSnapshot, Stage, Supertype, active_slot,
+        Action, FormatConfig, Instr, MAX_BOARD_SLOTS, MatchSpec, Phase, Seat, SettledBoardSlot,
+        Stage, Supertype,
     };
     use prizeline_dsl::{render_program_text, verify_program, verify_ruling_ref};
 
-    fn id(name: &str) -> CardDefId {
-        card_def_id(name).unwrap()
+    fn new_game(board: &Board<'_>) -> Game {
+        game_with_zones(board, &[], &[], &[])
     }
 
-    fn card(name: &str) -> (CardDefId, i32) {
-        (id(name), 0)
+    /// `hand` is P0's hand; `opp_hand` is P1's hand. Decks are filled with Psychic Energy
+    /// after `deck_top`.
+    fn game_with_zones(
+        board: &Board<'_>,
+        deck_top: &[Card],
+        hand: &[Card],
+        opp_hand: &[Card],
+    ) -> Game {
+        game_with_discards(board, deck_top, hand, opp_hand, [&[], &[]])
     }
 
-    fn basic(name: &str) -> SettledBoardSlot<'static> {
-        SettledBoardSlot {
-            root: Some(card(name)),
-            turn_entered: 1,
-            ..SettledBoardSlot::default()
-        }
-    }
-
-    const OPP_ACTIVE: usize = active_slot(Seat::P1);
-
-    struct Game {
-        spec: MatchSpec,
-        state: MatchState,
-    }
-
-    impl Game {
-        fn new(board: &[SettledBoardSlot<'_>; MAX_BOARD_SLOTS]) -> Self {
-            Self::with_zones(board, &[], &[], &[])
-        }
-
-        /// `hand` is P0's hand; `opp_hand` is P1's hand. Decks are filled with Psychic Energy
-        /// after `deck_top`.
-        fn with_zones(
-            board: &[SettledBoardSlot<'_>; MAX_BOARD_SLOTS],
-            deck_top: &[(CardDefId, i32)],
-            hand: &[(CardDefId, i32)],
-            opp_hand: &[(CardDefId, i32)],
-        ) -> Self {
-            Self::with_discards(board, deck_top, hand, opp_hand, [&[], &[]])
-        }
-
-        fn with_discards(
-            board: &[SettledBoardSlot<'_>; MAX_BOARD_SLOTS],
-            deck_top: &[(CardDefId, i32)],
-            hand: &[(CardDefId, i32)],
-            opp_hand: &[(CardDefId, i32)],
-            discard: [&[(CardDefId, i32)]; 2],
-        ) -> Self {
-            let filler = card("Psychic Energy");
-            let prize_cards = [filler; 6];
-            let hands = [hand, opp_hand];
-            let prizes = [&prize_cards[..], &prize_cards[..]];
-            let deck = |seat: Seat, slots: &[SettledBoardSlot<'_>], top: &[(CardDefId, i32)]| {
-                let seat = seat as usize;
-                let in_play = slots
-                    .iter()
-                    .flat_map(|slot| {
-                        slot.root
-                            .iter()
-                            .chain(slot.under_evolutions)
-                            .chain(slot.attached_energy)
-                            .chain(slot.attached_tools)
-                    })
-                    .copied()
-                    .collect::<Vec<_>>();
-                let mut pile = top.to_vec();
-                pile.resize(
-                    60 - in_play.len()
-                        - prizes[seat].len()
-                        - hands[seat].len()
-                        - discard[seat].len(),
-                    filler,
-                );
-                let defs = in_play
-                    .iter()
-                    .chain(prizes[seat])
-                    .chain(discard[seat])
-                    .chain(hands[seat])
-                    .chain(&pile)
-                    .map(|&(def, _)| def)
-                    .collect::<Vec<_>>();
-                (defs, pile)
-            };
-            let (p0, pile0) = deck(Seat::P0, &board[..OPP_ACTIVE], deck_top);
-            let (p1, pile1) = deck(Seat::P1, &board[OPP_ACTIVE..], &[]);
-            let pool = compile_standard_card_pool().unwrap();
-            let spec = MatchSpec::with_programs(
-                FormatConfig::STANDARD_2026_02,
-                pool.card_defs,
-                pool.programs,
-                &p0,
-                &p1,
-            )
-            .unwrap();
-            let snapshot = SettledMainSnapshot {
-                run_seed: 17,
-                episode_id: 0,
-                turn: 3,
-                first_seat: Seat::P0,
-                active_seat: Seat::P0,
-                flags: [0; 2],
-                bench_limit: [5; 2],
-                ability_group_used: [0; 2],
-                effects: &[],
-                stadium: None,
-                stadium_partner: None,
-                second_attack_only: false,
-                board_slots: board,
-                hand: hands,
-                discard,
-                lost: [&[]; 2],
-                deck: [&pile0, &pile1],
-                prizes,
-            };
-            let (state, _) = MatchState::from_settled_main_snapshot(&spec, &snapshot).unwrap();
-            Self { spec, state }
-        }
-
-        fn view(&self) -> PlayerView {
-            self.state.player_view(&self.spec, Seat::P0)
-        }
-
-        fn act(&mut self, action: Action) {
-            self.state.apply_action(&self.spec, action).unwrap();
-            self.state.verify_invariants().unwrap();
-        }
-
-        fn opp_active_damage(&self) -> u16 {
-            self.view().board[OPP_ACTIVE].as_ref().unwrap().damage
-        }
+    fn game_with_discards(
+        board: &Board<'_>,
+        deck_top: &[Card],
+        hand: &[Card],
+        opp_hand: &[Card],
+        discard: [&[Card]; 2],
+    ) -> Game {
+        let mut pos = Position::on(*board);
+        pos.run_seed = 17;
+        pos.deck[0] = deck_top.to_vec();
+        pos.hand = [hand.to_vec(), opp_hand.to_vec()];
+        pos.discard = discard.map(<[Card]>::to_vec);
+        pos.game()
     }
 
     #[test]
@@ -865,9 +765,9 @@ mod tests {
                 under_evolutions: &under,
                 ..basic(source)
             };
-            board[OPP_ACTIVE] = basic("Frillish");
+            board[OPP] = basic("Frillish");
             let top = [card(target), card(other), card("Lillie's Determination")];
-            let mut game = Game::with_zones(&board, &top, &[card(source)], &[]);
+            let mut game = game_with_zones(&board, &top, &[card(source)], &[]);
             game.act(Action::Evolve {
                 def_id: id(source),
                 slot: 0,
@@ -925,11 +825,11 @@ mod tests {
             attached_energy: &fire,
             ..basic("Ethan's Quilava")
         };
-        board[OPP_ACTIVE] = basic("Mega Kangaskhan ex");
+        board[OPP] = basic("Mega Kangaskhan ex");
         let adventure = card("Ethan's Adventure");
         let discard = [card("Lillie's Determination"), adventure, adventure];
         for copies in 0..=2 {
-            let mut game = Game::with_discards(
+            let mut game = game_with_discards(
                 &board,
                 &[adventure],
                 &[card("Ethan's Typhlosion"), adventure],
@@ -947,7 +847,7 @@ mod tests {
                     .contains(&Action::Attack { attack_idx: 1 })
             );
             game.act(Action::Attack { attack_idx: 0 });
-            assert_eq!(game.opp_active_damage(), 40 + 60 * copies as u16);
+            assert_eq!(game.damage(OPP), 40 + 60 * copies as u16);
         }
         let energy = [
             card("Fire Energy"),
@@ -955,7 +855,7 @@ mod tests {
             card("Psychic Energy"),
         ];
         board[0].attached_energy = &energy;
-        let mut game = Game::with_discards(
+        let mut game = game_with_discards(
             &board,
             &[],
             &[card("Ethan's Typhlosion")],
@@ -967,7 +867,7 @@ mod tests {
             slot: 0,
         });
         game.act(Action::Attack { attack_idx: 1 });
-        assert_eq!(game.opp_active_damage(), 160);
+        assert_eq!(game.damage(OPP), 160);
     }
 
     #[test]
@@ -979,7 +879,7 @@ mod tests {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
         board[1] = basic("Victini");
         board[2] = basic("Victini");
-        board[OPP_ACTIVE + 1] = basic("Victini");
+        board[OPP + 1] = basic("Victini");
         for (source, under, energy, target, expected) in [
             (
                 "Ethan's Quilava",
@@ -1002,10 +902,10 @@ mod tests {
                 under_evolutions: under,
                 ..basic(source)
             };
-            board[OPP_ACTIVE] = basic(target);
-            let mut game = Game::new(&board);
+            board[OPP] = basic(target);
+            let mut game = new_game(&board);
             game.act(Action::Attack { attack_idx: 0 });
-            assert_eq!(game.opp_active_damage(), expected, "{source}");
+            assert_eq!(game.damage(OPP), expected, "{source}");
         }
     }
 
@@ -1018,10 +918,10 @@ mod tests {
             ..basic("Cynthia's Gible")
         };
         for (target, expected) in [("Frillish", 20), ("Mega Kangaskhan ex", 40)] {
-            board[OPP_ACTIVE] = basic(target);
-            let mut game = Game::new(&board);
+            board[OPP] = basic(target);
+            let mut game = new_game(&board);
             game.act(Action::Attack { attack_idx: 0 });
-            assert_eq!(game.opp_active_damage(), expected, "{target}");
+            assert_eq!(game.damage(OPP), expected, "{target}");
         }
     }
 
@@ -1044,7 +944,7 @@ mod tests {
             ..basic("Cynthia's Gible")
         };
         let opponent_line = [card("Cynthia's Gabite"), card("Cynthia's Gible")];
-        board[OPP_ACTIVE] = SettledBoardSlot {
+        board[OPP] = SettledBoardSlot {
             under_evolutions: &opponent_line,
             ..basic("Cynthia's Garchomp ex")
         };
@@ -1054,10 +954,10 @@ mod tests {
         };
         let hand = [card("Cynthia's Garchomp ex"), card("Cynthia's Gible")];
         for (choice, expected_size) in [(0, 1), (1, 6)] {
-            let mut game = Game::with_zones(&board, &[], &hand, &[]);
+            let mut game = game_with_zones(&board, &[], &hand, &[]);
             game.act(evolve);
             game.act(Action::Attack { attack_idx: 0 });
-            assert_eq!(game.opp_active_damage(), 100);
+            assert_eq!(game.damage(OPP), 100);
             assert_eq!(
                 game.view().legal_actions,
                 [
@@ -1070,17 +970,17 @@ mod tests {
         }
         let mut full_hand = vec![card("Fire Energy"); 6];
         full_hand.push(hand[0]);
-        let mut game = Game::with_zones(&board, &[], &full_hand, &[]);
+        let mut game = game_with_zones(&board, &[], &full_hand, &[]);
         game.act(evolve);
         game.act(Action::Attack { attack_idx: 0 });
         assert_eq!(game.view().active_seat, Seat::P1);
         assert_eq!(game.view().own_hand.len(), 6);
 
-        let mut game = Game::with_zones(&board, &[], &hand, &[]);
+        let mut game = game_with_zones(&board, &[], &hand, &[]);
         game.act(evolve);
         game.act(Action::Attack { attack_idx: 1 });
         let view = game.view();
-        assert_eq!(game.opp_active_damage(), 260);
+        assert_eq!(game.damage(OPP), 260);
         assert!(view.board[0].as_ref().unwrap().attached_energy.is_empty());
         assert_eq!(
             view.board[1].as_ref().unwrap().attached_energy,
@@ -1105,23 +1005,23 @@ mod tests {
             damage: 30,
             ..basic("Ethan's Cyndaquil")
         };
-        board[OPP_ACTIVE] = basic("Frillish"); // Weak to Darkness.
-        board[OPP_ACTIVE + 1] = SettledBoardSlot {
+        board[OPP] = basic("Frillish"); // Weak to Darkness.
+        board[OPP + 1] = SettledBoardSlot {
             damage: 40,
             ..basic("Cynthia's Gible")
         };
         for (first, second, expected) in [(0, 0, 0), (20, 30, 50)] {
             board[1].damage = first;
             board[2].damage = second;
-            let mut game = Game::new(&board);
+            let mut game = new_game(&board);
             game.act(Action::Attack { attack_idx: 0 });
-            assert_eq!(game.opp_active_damage(), expected);
+            assert_eq!(game.damage(OPP), expected);
         }
         // Synthetic defender isolates Resistance after the Weakness-only bypass.
-        let mut game = Game::new(&board);
+        let mut game = new_game(&board);
         game.spec.card_defs[id("Frillish").0 as usize].resistance = Some(Element::Darkness);
         game.act(Action::Attack { attack_idx: 0 });
-        assert_eq!(game.opp_active_damage(), 20);
+        assert_eq!(game.damage(OPP), 20);
     }
 
     #[test]
@@ -1132,9 +1032,9 @@ mod tests {
             ..basic("Cynthia's Gible")
         };
         board[1] = basic("Ethan's Cyndaquil");
-        board[OPP_ACTIVE] = basic("Cynthia's Gible");
+        board[OPP] = basic("Cynthia's Gible");
         for (slot, expected) in [(0, [140, 70]), (1, [70, 70])] {
-            let mut game = Game::with_zones(&board, &[], &[card("Cynthia's Power Weight")], &[]);
+            let mut game = game_with_zones(&board, &[], &[card("Cynthia's Power Weight")], &[]);
             game.act(Action::AttachTool {
                 def_id: id("Cynthia's Power Weight"),
                 slot,
@@ -1143,7 +1043,7 @@ mod tests {
                 assert_eq!(game.state.effective_hp(&game.spec, slot), hp);
             }
             assert_eq!(game.view().board[0].as_ref().unwrap().damage, 20);
-            assert_eq!(game.state.effective_hp(&game.spec, OPP_ACTIVE), 70);
+            assert_eq!(game.state.effective_hp(&game.spec, OPP), 70);
         }
     }
 
@@ -1161,10 +1061,10 @@ mod tests {
             attached_energy: &one,
             ..basic("Ethan's Cyndaquil")
         };
-        board[OPP_ACTIVE] = basic("Mega Kangaskhan ex");
-        let mut game = Game::new(&board);
+        board[OPP] = basic("Mega Kangaskhan ex");
+        let mut game = new_game(&board);
         game.act(Action::Attack { attack_idx: 0 });
-        assert_eq!(game.opp_active_damage(), 30);
+        assert_eq!(game.damage(OPP), 30);
         // The discard is mandatory: the only answer is the attached card, never `Done`.
         assert_eq!(game.view().phase, Phase::AwaitPrompt);
         assert_eq!(game.view().legal_actions, [fire]);
@@ -1177,7 +1077,7 @@ mod tests {
         // With two distinct attached Energy the attacker picks which single card goes.
         let mixed = [card("Fire Energy"), card("Psychic Energy")];
         board[0].attached_energy = &mixed;
-        let mut game = Game::new(&board);
+        let mut game = new_game(&board);
         game.act(Action::Attack { attack_idx: 0 });
         let legal = game.view().legal_actions;
         assert_eq!(legal.len(), 2);
@@ -1189,13 +1089,13 @@ mod tests {
             [id("Fire Energy")]
         );
         assert_eq!(view.own_discard, [id("Psychic Energy")]);
-        assert_eq!(view.board[OPP_ACTIVE].as_ref().unwrap().damage, 30);
+        assert_eq!(view.board[OPP].as_ref().unwrap().damage, 30);
         assert_eq!(view.active_seat, Seat::P1);
 
         // Two copies of the same Energy: still only one leaves.
         let double = [card("Fire Energy"); 2];
         board[0].attached_energy = &double;
-        let mut game = Game::new(&board);
+        let mut game = new_game(&board);
         game.act(Action::Attack { attack_idx: 0 });
         assert_eq!(game.view().legal_actions, [fire]);
         game.act(fire);
@@ -1209,7 +1109,7 @@ mod tests {
 
         // No Energy attached: the attack is not legal.
         board[0].attached_energy = &[];
-        let game = Game::new(&board);
+        let game = new_game(&board);
         assert!(
             !game
                 .view()
@@ -1222,9 +1122,9 @@ mod tests {
     fn zapping_draw_is_free_hits_for_30_and_draws_one() {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
         board[0] = basic("Ethan's Pichu");
-        board[OPP_ACTIVE] = basic("Mega Kangaskhan ex");
+        board[OPP] = basic("Mega Kangaskhan ex");
         let top = [card("Fire Energy"), card("Water Energy")];
-        let mut game = Game::with_zones(&board, &top, &[], &[]);
+        let mut game = game_with_zones(&board, &top, &[], &[]);
         let deck = game.view().own_deck_len;
         assert!(
             game.view()
@@ -1232,7 +1132,7 @@ mod tests {
                 .contains(&Action::Attack { attack_idx: 0 })
         );
         game.act(Action::Attack { attack_idx: 0 });
-        assert_eq!(game.opp_active_damage(), 30);
+        assert_eq!(game.damage(OPP), 30);
         let view = game.view();
         assert_eq!(view.own_hand, [id("Fire Energy")]);
         assert_eq!(view.own_deck_len, deck - 1);
@@ -1242,8 +1142,8 @@ mod tests {
     fn roselia_spike_sting_needs_one_energy_and_hits_for_20() {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
         board[0] = basic("Cynthia's Roselia");
-        board[OPP_ACTIVE] = basic("Mega Kangaskhan ex");
-        let game = Game::new(&board);
+        board[OPP] = basic("Mega Kangaskhan ex");
+        let game = new_game(&board);
         assert!(
             !game
                 .view()
@@ -1252,9 +1152,9 @@ mod tests {
         );
         let energy = [card("Psychic Energy")];
         board[0].attached_energy = &energy;
-        let mut game = Game::new(&board);
+        let mut game = new_game(&board);
         game.act(Action::Attack { attack_idx: 0 });
-        assert_eq!(game.opp_active_damage(), 20);
+        assert_eq!(game.damage(OPP), 20);
     }
 
     #[test]
@@ -1265,7 +1165,7 @@ mod tests {
             attached_energy: &energy,
             ..basic("Cynthia's Roselia")
         };
-        board[OPP_ACTIVE] = basic("Mega Kangaskhan ex");
+        board[OPP] = basic("Mega Kangaskhan ex");
         let roselia = [card("Cynthia's Roselia")];
         let roserade = SettledBoardSlot {
             under_evolutions: &roselia,
@@ -1274,19 +1174,19 @@ mod tests {
         for (copies, expected) in [(0, 20), (1, 50), (2, 80)] {
             board[1..=2].fill(SettledBoardSlot::default());
             board[1..=copies].fill(roserade);
-            let mut game = Game::new(&board);
+            let mut game = new_game(&board);
             game.act(Action::Attack { attack_idx: 0 });
-            assert_eq!(game.opp_active_damage(), expected, "{copies} Roserade");
+            assert_eq!(game.damage(OPP), expected, "{copies} Roserade");
         }
 
         // The bonus is applied before Weakness: Grass into a Grass-weak defender doubles 20 + 30.
         board[1] = roserade;
         board[2] = SettledBoardSlot::default();
-        board[OPP_ACTIVE] = basic("Mega Sharpedo ex");
-        board[OPP_ACTIVE + 1] = basic("Carvanha");
-        let mut game = Game::new(&board);
+        board[OPP] = basic("Mega Sharpedo ex");
+        board[OPP + 1] = basic("Carvanha");
+        let mut game = new_game(&board);
         game.act(Action::Attack { attack_idx: 0 });
-        assert_eq!(game.opp_active_damage(), (20 + 30) * 2);
+        assert_eq!(game.damage(OPP), (20 + 30) * 2);
 
         // Non-Cynthia attackers gain nothing.
         let fire = [card("Fire Energy")];
@@ -1294,11 +1194,11 @@ mod tests {
             attached_energy: &fire,
             ..basic("Ethan's Cyndaquil")
         };
-        board[OPP_ACTIVE] = basic("Mega Kangaskhan ex");
-        board[OPP_ACTIVE + 1] = SettledBoardSlot::default();
-        let mut game = Game::new(&board);
+        board[OPP] = basic("Mega Kangaskhan ex");
+        board[OPP + 1] = SettledBoardSlot::default();
+        let mut game = new_game(&board);
         game.act(Action::Attack { attack_idx: 0 });
-        assert_eq!(game.opp_active_damage(), 30);
+        assert_eq!(game.damage(OPP), 30);
     }
 
     #[test]
@@ -1315,8 +1215,8 @@ mod tests {
             ..basic("Cynthia's Roselia")
         };
         board[1] = basic("Ethan's Cyndaquil");
-        board[OPP_ACTIVE] = basic("Mega Kangaskhan ex");
-        let mut game = Game::with_zones(&board, &[], &hand, &[]);
+        board[OPP] = basic("Mega Kangaskhan ex");
+        let mut game = game_with_zones(&board, &[], &hand, &[]);
         let legal = game.view().legal_actions;
         assert!(!legal.contains(&Action::Evolve {
             def_id: id("Cynthia's Roserade"),
@@ -1330,7 +1230,7 @@ mod tests {
         assert_eq!(active.root_def, Some(id("Cynthia's Roserade")));
         assert_eq!(active.under_evolutions, [id("Cynthia's Roselia")]);
         game.act(Action::Attack { attack_idx: 0 });
-        assert_eq!(game.opp_active_damage(), 80 + 30);
+        assert_eq!(game.damage(OPP), 80 + 30);
 
         // Leaf Step needs a Grass Energy among its three.
         let off_color = [card("Psychic Energy"); 3];
@@ -1340,7 +1240,7 @@ mod tests {
             ..basic("Cynthia's Roserade")
         };
         board[0] = evolved;
-        let game = Game::new(&board);
+        let game = new_game(&board);
         assert!(
             !game
                 .view()
@@ -1353,20 +1253,20 @@ mod tests {
             attached_energy: &energy,
             ..evolved
         };
-        board[OPP_ACTIVE] = basic("Flutter Mane");
-        board[OPP_ACTIVE + 1] = basic("Carvanha");
-        let mut game = Game::new(&board);
+        board[OPP] = basic("Flutter Mane");
+        board[OPP + 1] = basic("Carvanha");
+        let mut game = new_game(&board);
         assert_eq!(game.spec.card_defs[id("Flutter Mane").0 as usize].hp, 90);
         game.act(Action::Attack { attack_idx: 0 });
         // 80 + 30 would Knock Out the 90-HP defender; locked, only the printed 80 lands.
-        assert_eq!(game.opp_active_damage(), 80);
+        assert_eq!(game.damage(OPP), 80);
 
         // Control: a Benched Roserade is outside the lock and still adds its 30.
         board[1] = SettledBoardSlot {
             attached_energy: &[],
             ..evolved
         };
-        let mut game = Game::new(&board);
+        let mut game = new_game(&board);
         game.act(Action::Attack { attack_idx: 0 });
         let view = game.view();
         assert_eq!(view.own_prizes_len, 5);
@@ -1381,7 +1281,7 @@ mod tests {
             attached_energy: &energy,
             ..basic("Frillish")
         };
-        board[OPP_ACTIVE] = basic("Mega Kangaskhan ex");
+        board[OPP] = basic("Mega Kangaskhan ex");
         let opp_hand = [
             card("Tool Scrapper"),
             card("Ultra Ball"),
@@ -1392,10 +1292,10 @@ mod tests {
             attached_tools: &mochi,
             ..basic("Cynthia's Roselia")
         };
-        let mut game = Game::with_zones(&board, &[], &[], &opp_hand);
+        let mut game = game_with_zones(&board, &[], &[], &opp_hand);
         game.act(Action::Attack { attack_idx: 0 });
         assert_eq!(
-            game.state.player_view(&game.spec, Seat::P0).board[OPP_ACTIVE]
+            game.state.player_view(&game.spec, Seat::P0).board[OPP]
                 .as_ref()
                 .unwrap()
                 .damage,
@@ -1420,7 +1320,7 @@ mod tests {
         ));
 
         // Control: without the attack the same Item is playable on that turn.
-        let mut control = Game::with_zones(&board, &[], &[], &opp_hand);
+        let mut control = game_with_zones(&board, &[], &[], &opp_hand);
         control.act(Action::EndTurn);
         while control.state.phase() == Phase::AwaitChance {
             control.state.apply_chance(&control.spec, 0).unwrap();

@@ -310,175 +310,43 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 mod tests {
     use super::*;
     use crate::CardVerificationStatus;
+    use crate::test_harness::*;
     use crate::{
         DecklistError, PrintingId, all_standard_cards, compile_standard_card_pool,
         parse_and_validate_standard_deck, resolve_printing,
-        worlds_2026::{card_def_id, render_card_text, resolved_deck_def_ids},
+        worlds_2026::{render_card_text, resolved_deck_def_ids},
     };
     use prizeline_core::{
-        Action, CardDefId, FormatConfig, MAX_BOARD_SLOTS, MatchSpec, MatchState, Phase, PlayerView,
-        PublicEvent, Seat, SettledBoardSlot, SettledMainSnapshot, Stage, Supertype,
-        TrainerKind as CoreTrainerKind, active_slot,
+        Action, Phase, PublicEvent, Seat, SettledBoardSlot, Stage, Supertype,
+        TrainerKind as CoreTrainerKind,
     };
     use prizeline_dsl::{render_program_text, verify_program, verify_ruling_ref};
 
-    fn id(name: &str) -> CardDefId {
-        card_def_id(name).unwrap()
-    }
-
-    fn card(name: &str) -> (CardDefId, i32) {
-        (id(name), 0)
-    }
-
-    fn basic(name: &str) -> SettledBoardSlot<'static> {
-        SettledBoardSlot {
-            root: Some(card(name)),
-            turn_entered: 1,
-            ..SettledBoardSlot::default()
-        }
-    }
-
-    fn choose(name: &str) -> Action {
-        Action::ChooseCardDef { def_id: id(name) }
-    }
-
-    fn play(name: &str) -> Action {
-        Action::PlayTrainer { def_id: id(name) }
-    }
-
-    const OPP_ACTIVE: usize = active_slot(Seat::P1);
-
     #[derive(Default)]
     struct Setup<'a> {
-        deck_top: &'a [(CardDefId, i32)],
-        hand: &'a [(CardDefId, i32)],
-        discard: &'a [(CardDefId, i32)],
+        deck_top: &'a [Card],
+        hand: &'a [Card],
+        discard: &'a [Card],
         stadium: Option<(&'a str, Seat)>,
     }
 
-    struct Game {
-        spec: MatchSpec,
-        state: MatchState,
+    /// Turn-3 P0 Main; prizes and P0's deck below `deck_top` are Darkness Energy.
+    fn new_game(board: &Board<'_>, setup: Setup<'_>) -> Game {
+        let mut pos = Position::on(*board);
+        pos.run_seed = 23;
+        pos.filler = card("Darkness Energy");
+        pos.prizes = [vec![pos.filler; 6], vec![pos.filler; 6]];
+        pos.deck[0] = setup.deck_top.to_vec();
+        pos.hand[0] = setup.hand.to_vec();
+        pos.discard[0] = setup.discard.to_vec();
+        pos.stadium = setup.stadium.map(|(name, owner)| (card(name), owner));
+        pos.game()
     }
 
-    impl Game {
-        fn new(board: &[SettledBoardSlot<'_>; MAX_BOARD_SLOTS], setup: Setup<'_>) -> Self {
-            let filler = card("Darkness Energy");
-            let prize_cards = [filler; 6];
-            let stadium = setup.stadium.map(|(name, seat)| (id(name), 0, seat));
-            let hands = [setup.hand, &[]];
-            let discards = [setup.discard, &[]];
-            let deck = |seat: Seat, slots: &[SettledBoardSlot<'_>], top: &[(CardDefId, i32)]| {
-                let idx = seat as usize;
-                let mut fixed = slots
-                    .iter()
-                    .flat_map(|slot| {
-                        slot.root
-                            .iter()
-                            .chain(slot.under_evolutions)
-                            .chain(slot.attached_energy)
-                            .chain(slot.attached_tools)
-                    })
-                    .chain(&prize_cards)
-                    .chain(hands[idx])
-                    .chain(discards[idx])
-                    .map(|&(def, _)| def)
-                    .collect::<Vec<_>>();
-                if let Some((def, _, owner)) = stadium
-                    && owner == seat
-                {
-                    fixed.push(def);
-                }
-                let mut pile = top.to_vec();
-                pile.resize(60 - fixed.len(), filler);
-                fixed.extend(pile.iter().map(|&(def, _)| def));
-                (fixed, pile)
-            };
-            let (p0, pile0) = deck(Seat::P0, &board[..OPP_ACTIVE], setup.deck_top);
-            let (p1, pile1) = deck(Seat::P1, &board[OPP_ACTIVE..], &[]);
-            let pool = compile_standard_card_pool().unwrap();
-            let spec = MatchSpec::with_programs(
-                FormatConfig::STANDARD_2026_02,
-                pool.card_defs,
-                pool.programs,
-                &p0,
-                &p1,
-            )
-            .unwrap();
-            let snapshot = SettledMainSnapshot {
-                run_seed: 23,
-                episode_id: 0,
-                turn: 3,
-                first_seat: Seat::P0,
-                active_seat: Seat::P0,
-                flags: [0; 2],
-                bench_limit: [5; 2],
-                ability_group_used: [0; 2],
-                effects: &[],
-                stadium,
-                stadium_partner: None,
-                second_attack_only: false,
-                board_slots: board,
-                hand: hands,
-                discard: discards,
-                lost: [&[]; 2],
-                deck: [&pile0, &pile1],
-                prizes: [&prize_cards; 2],
-            };
-            let (state, _) = MatchState::from_settled_main_snapshot(&spec, &snapshot).unwrap();
-            Self { spec, state }
-        }
-
-        fn view(&self) -> PlayerView {
-            self.state.player_view(&self.spec, Seat::P0)
-        }
-
-        fn opp_view(&self) -> PlayerView {
-            self.state.player_view(&self.spec, Seat::P1)
-        }
-
-        fn legal(&self) -> Vec<Action> {
-            self.view().legal_actions
-        }
-
-        fn act(&mut self, action: Action) {
-            self.state.apply_action(&self.spec, action).unwrap();
-            self.state.verify_invariants().unwrap();
-        }
-
-        fn act_p1(&mut self, action: Action) {
-            assert_eq!(
-                self.state.player_view(&self.spec, Seat::P1).chooser,
-                Seat::P1
-            );
-            self.act(action);
-        }
-
-        fn chance(&mut self, outcome: u16) {
-            assert_eq!(self.state.phase(), Phase::AwaitChance);
-            self.state.apply_chance(&self.spec, outcome).unwrap();
-            self.state.verify_invariants().unwrap();
-        }
-
-        fn fork(&self) -> Self {
-            Self {
-                spec: self.spec.clone(),
-                state: self.state.snapshot(),
-            }
-        }
-
-        fn opp_damage(&self) -> u16 {
-            self.view().board[OPP_ACTIVE].as_ref().unwrap().damage
-        }
-    }
-
-    fn board_with<'a>(
-        active: SettledBoardSlot<'a>,
-        opp: &str,
-    ) -> [SettledBoardSlot<'a>; MAX_BOARD_SLOTS] {
-        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+    fn board_with<'a>(active: SettledBoardSlot<'a>, opp: &str) -> Board<'a> {
+        let mut board = empty_board();
         board[0] = active;
-        board[OPP_ACTIVE] = basic(opp);
+        board[OPP] = basic(opp);
         board
     }
 
@@ -713,10 +581,10 @@ mod tests {
             "Bulbasaur",
         );
         for (outcome, expected) in [(1, 30), (0, 0)] {
-            let mut game = Game::new(&board, Setup::default());
+            let mut game = new_game(&board, Setup::default());
             game.act(Action::Attack { attack_idx: 0 });
             game.chance(outcome);
-            assert_eq!(game.opp_damage(), expected);
+            assert_eq!(game.damage(OPP), expected);
             assert_eq!(game.view().active_seat, Seat::P1);
         }
     }
@@ -732,7 +600,7 @@ mod tests {
             "Weedle",
         );
         let top = [card("Max Rod"), card("Weedle")];
-        let mut game = Game::new(
+        let mut game = new_game(
             &board,
             Setup {
                 deck_top: &top,
@@ -744,11 +612,11 @@ mod tests {
         let view = game.view();
         assert_eq!(view.own_hand, [id("Max Rod")]);
         assert_eq!(view.own_deck_len, deck - 1);
-        assert_eq!(game.opp_damage(), 0);
+        assert_eq!(game.damage(OPP), 0);
 
-        let mut game = Game::new(&board, Setup::default());
+        let mut game = new_game(&board, Setup::default());
         game.act(Action::Attack { attack_idx: 1 });
-        assert_eq!(game.opp_damage(), 10);
+        assert_eq!(game.damage(OPP), 10);
 
         let dark2 = [card("Darkness Energy"); 2];
         let hand = [card("Marnie's Morgrem")];
@@ -760,14 +628,14 @@ mod tests {
             "Bulbasaur",
         );
         board[1] = basic("Weedle");
-        let mut game = Game::new(
+        let mut game = new_game(
             &board,
             Setup {
                 hand: &hand,
                 ..Setup::default()
             },
         );
-        let legal = game.legal();
+        let legal = game.view().legal_actions;
         let evolve = Action::Evolve {
             def_id: id("Marnie's Morgrem"),
             slot: 0,
@@ -782,7 +650,7 @@ mod tests {
         assert_eq!(active.root_def, Some(id("Marnie's Morgrem")));
         assert_eq!(active.under_evolutions, [id("Marnie's Impidimp")]);
         game.act(Action::Attack { attack_idx: 0 });
-        assert_eq!(game.opp_damage(), 60);
+        assert_eq!(game.damage(OPP), 60);
     }
 
     #[test]
@@ -797,20 +665,20 @@ mod tests {
             "Marnie's Impidimp",
         );
         board[1] = basic("Weedle");
-        board[OPP_ACTIVE].attached_energy = &dark;
-        board[OPP_ACTIVE + 1] = basic("Weedle");
+        board[OPP].attached_energy = &dark;
+        board[OPP + 1] = basic("Weedle");
         let retreat = Action::Retreat {
-            bench_slot: (OPP_ACTIVE + 1) as u8,
+            bench_slot: (OPP + 1) as u8,
         };
 
-        let mut control = Game::new(&board, Setup::default());
+        let mut control = new_game(&board, Setup::default());
         control.act(Action::EndTurn);
         assert!(control.opp_view().legal_actions.contains(&retreat));
 
-        let mut game = Game::new(&board, Setup::default());
+        let mut game = new_game(&board, Setup::default());
         game.act(Action::Attack { attack_idx: 0 });
         // Grass Weakness doubles Bind Down's 10.
-        assert_eq!(game.opp_damage(), 20);
+        assert_eq!(game.damage(OPP), 20);
         let opp = game.opp_view();
         assert_eq!(opp.active_seat, Seat::P1);
         assert_eq!(opp.phase, Phase::Main);
@@ -833,7 +701,7 @@ mod tests {
             "Bulbasaur",
         );
         board[1] = basic("Weedle");
-        let mut game = Game::new(
+        let mut game = new_game(
             &board,
             Setup {
                 hand: &hand,
@@ -844,7 +712,7 @@ mod tests {
             def_id: id("Ivysaur"),
             slot: 0,
         };
-        assert!(!game.legal().contains(&Action::Evolve {
+        assert!(!game.view().legal_actions.contains(&Action::Evolve {
             def_id: id("Ivysaur"),
             slot: 1
         }));
@@ -854,7 +722,7 @@ mod tests {
         assert_eq!(active.under_evolutions, [id("Bulbasaur")]);
         game.act(Action::Attack { attack_idx: 0 });
         // Fire-weak Grass defender: no Weakness or Resistance applies.
-        assert_eq!(game.opp_damage(), 60);
+        assert_eq!(game.damage(OPP), 60);
     }
 
     #[test]
@@ -862,7 +730,7 @@ mod tests {
         let hand = [card("Max Rod")];
         let board = board_with(basic("Weedle"), "Bulbasaur");
         let blocked = [card("Energy Search"), card("Ignition Energy")];
-        let game = Game::new(
+        let game = new_game(
             &board,
             Setup {
                 hand: &hand,
@@ -870,7 +738,7 @@ mod tests {
                 ..Setup::default()
             },
         );
-        assert!(!game.legal().contains(&play("Max Rod")));
+        assert!(!game.view().legal_actions.contains(&play("Max Rod")));
 
         let discard = [
             card("Energy Search"),
@@ -882,7 +750,7 @@ mod tests {
             card("Bulbasaur"),
             card("Ivysaur"),
         ];
-        let mut game = Game::new(
+        let mut game = new_game(
             &board,
             Setup {
                 hand: &hand,
@@ -891,7 +759,7 @@ mod tests {
             },
         );
         game.act(play("Max Rod"));
-        let legal = game.legal();
+        let legal = game.view().legal_actions;
         assert!(!legal.contains(&Action::Done));
         for name in [
             "Weedle",
@@ -907,7 +775,7 @@ mod tests {
 
         let mut stop_after_one = game.fork();
         stop_after_one.act(choose("Grass Energy"));
-        assert!(stop_after_one.legal().contains(&Action::Done));
+        assert!(stop_after_one.view().legal_actions.contains(&Action::Done));
         stop_after_one.act(Action::Done);
         let view = stop_after_one.view();
         assert_eq!(view.phase, Phase::Main);
@@ -947,7 +815,7 @@ mod tests {
             card("Grass Energy"),
         ];
         let board = board_with(basic("Weedle"), "Bulbasaur");
-        let mut game = Game::new(
+        let mut game = new_game(
             &board,
             Setup {
                 hand: &hand,
@@ -957,7 +825,7 @@ mod tests {
         );
         let deck = game.view().own_deck_len;
         game.act(play("Energy Search"));
-        let legal = game.legal();
+        let legal = game.view().legal_actions;
         assert!(legal.contains(&Action::Done));
         assert!(
             legal.contains(&choose("Grass Energy")) && legal.contains(&choose("Darkness Energy"))
@@ -994,7 +862,7 @@ mod tests {
         ];
         let board = board_with(basic("Weedle"), "Bulbasaur");
         for owner in [Seat::P0, Seat::P1] {
-            let mut game = Game::new(
+            let mut game = new_game(
                 &board,
                 Setup {
                     deck_top: &top,
@@ -1003,10 +871,14 @@ mod tests {
                 },
             );
             let deck = game.view().own_deck_len;
-            assert!(game.legal().contains(&Action::USE_STADIUM_ABILITY));
+            assert!(
+                game.view()
+                    .legal_actions
+                    .contains(&Action::USE_STADIUM_ABILITY)
+            );
             game.act(Action::USE_STADIUM_ABILITY);
             assert_eq!(
-                game.legal(),
+                game.view().legal_actions,
                 [
                     Action::Done,
                     choose("Marnie's Impidimp"),

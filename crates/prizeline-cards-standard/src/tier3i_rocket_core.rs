@@ -505,18 +505,15 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 mod tests {
     use super::*;
     use crate::CardVerificationStatus;
-    use crate::{
-        PrintingId, compile_standard_card_pool, resolve_printing, worlds_2026::card_def_id,
-    };
+    use crate::test_harness::*;
+    use crate::{PrintingId, compile_standard_card_pool, resolve_printing};
     use prizeline_core::{
-        Action, COND_CONFUSED, CardDef, CardDefId, FormatConfig, MAX_BOARD_SLOTS, MatchSpec,
-        MatchState, Phase, PlayerView, Seat, SettledBoardSlot, SettledMainHistory,
-        SettledMainSnapshot, Stage, Supertype, TrainerKind as DefTrainerKind, active_slot,
+        Action, COND_CONFUSED, CardDef, MAX_BOARD_SLOTS, Seat, SettledBoardSlot,
+        SettledMainHistory, Stage, Supertype, TrainerKind as DefTrainerKind,
         state::SEAT_FLAG_KO_DURING_OPP_LAST_TURN,
     };
     use prizeline_dsl::{verify_program, verify_ruling_ref};
 
-    const OPP: usize = active_slot(Seat::P1);
     const ARCHER: &str = "Team Rocket's Archer";
     const ARIANA: &str = "Team Rocket's Ariana";
     const GIOVANNI: &str = "Team Rocket's Giovanni";
@@ -525,31 +522,6 @@ mod tests {
     const MEWTWO: &str = "Team Rocket's Mewtwo ex";
     const MIMIKYU: &str = "Team Rocket's Mimikyu";
     const HONCHKROW: &str = "Team Rocket's Honchkrow";
-    type Card = (CardDefId, i32);
-
-    fn id(name: &str) -> CardDefId {
-        card_def_id(name).unwrap()
-    }
-
-    fn card(name: &str) -> Card {
-        (id(name), 0)
-    }
-
-    fn slot(name: &str) -> SettledBoardSlot<'static> {
-        SettledBoardSlot {
-            root: Some(card(name)),
-            turn_entered: 1,
-            ..Default::default()
-        }
-    }
-
-    fn play(name: &str) -> Action {
-        Action::PlayTrainer { def_id: id(name) }
-    }
-
-    fn choose(name: &str) -> Action {
-        Action::ChooseCardDef { def_id: id(name) }
-    }
 
     /// Zones and match-history knobs layered over a settled Main phase for P0.
     #[derive(Default)]
@@ -565,135 +537,30 @@ mod tests {
         patch: Option<fn(&mut [CardDef])>,
     }
 
-    struct Game {
-        spec: MatchSpec,
-        state: MatchState,
+    fn new_game(board: &Board<'_>, hand: &[Card], discard: &[Card]) -> Game {
+        game_with(
+            board,
+            &Setup {
+                hand,
+                discard,
+                ..Setup::default()
+            },
+        )
     }
 
-    impl Game {
-        fn new(
-            board: &[SettledBoardSlot<'_>; MAX_BOARD_SLOTS],
-            hand: &[Card],
-            discard: &[Card],
-        ) -> Self {
-            Self::with(
-                board,
-                &Setup {
-                    hand,
-                    discard,
-                    ..Setup::default()
-                },
-            )
+    fn game_with(board: &Board<'_>, setup: &Setup<'_>) -> Game {
+        let mut pos = Position::on(*board);
+        pos.run_seed = 17;
+        pos.hand = [setup.hand.to_vec(), setup.opp_hand.to_vec()];
+        pos.discard[0] = setup.discard.to_vec();
+        pos.deck[0] = setup.deck_top.to_vec();
+        if setup.first_turn {
+            pos.turn = 1;
         }
-
-        fn with(board: &[SettledBoardSlot<'_>; MAX_BOARD_SLOTS], setup: &Setup<'_>) -> Self {
-            let filler = card("Psychic Energy");
-            let prizes = [filler; 6];
-            let hands = [setup.hand, setup.opp_hand];
-            let discards: [&[Card]; 2] = [setup.discard, &[]];
-            let tops: [&[Card]; 2] = [setup.deck_top, &[]];
-            let mut decks = [Vec::new(), Vec::new()];
-            let mut piles = [Vec::new(), Vec::new()];
-            for (seat, slots) in board.as_chunks::<OPP>().0.iter().enumerate() {
-                let deck = &mut decks[seat];
-                for slot in slots {
-                    deck.extend(
-                        slot.root
-                            .iter()
-                            .chain(slot.under_evolutions)
-                            .chain(slot.attached_energy)
-                            .map(|c| c.0),
-                    );
-                }
-                deck.extend(
-                    hands[seat]
-                        .iter()
-                        .chain(discards[seat])
-                        .chain(&prizes)
-                        .map(|c| c.0),
-                );
-                piles[seat].extend_from_slice(tops[seat]);
-                piles[seat].resize(60 - deck.len(), filler);
-                deck.extend(piles[seat].iter().map(|c| c.0));
-            }
-            let mut pool = compile_standard_card_pool().unwrap();
-            if let Some(patch) = setup.patch {
-                patch(&mut pool.card_defs);
-            }
-            let spec = MatchSpec::with_programs(
-                FormatConfig::STANDARD_2026_02,
-                pool.card_defs,
-                pool.programs,
-                &decks[0],
-                &decks[1],
-            )
-            .unwrap();
-            let snapshot = SettledMainSnapshot {
-                run_seed: 17,
-                episode_id: 0,
-                turn: if setup.first_turn { 1 } else { 3 },
-                first_seat: Seat::P0,
-                active_seat: Seat::P0,
-                flags: [setup.p0_flags, 0],
-                bench_limit: [5; 2],
-                ability_group_used: [0; 2],
-                effects: &[],
-                stadium: None,
-                stadium_partner: None,
-                second_attack_only: false,
-                board_slots: board,
-                hand: hands,
-                discard: discards,
-                lost: [&[]; 2],
-                deck: [&piles[0], &piles[1]],
-                prizes: [&prizes; 2],
-            };
-            let (state, _) = MatchState::from_settled_main_snapshot_with_history(
-                &spec,
-                &snapshot,
-                setup.history,
-            )
-            .unwrap();
-            Self { spec, state }
-        }
-
-        fn act(&mut self, action: Action) {
-            self.state
-                .apply_action(&self.spec, action)
-                .unwrap_or_else(|err| panic!("{action:?}: {err:?}"));
-            self.state.verify_invariants().unwrap();
-        }
-
-        fn legal(&self, action: Action) -> bool {
-            self.view().legal_actions.contains(&action)
-        }
-
-        /// Resolve every pending single-outcome chance node (deck shuffles); returns how many.
-        fn resolve_shuffles(&mut self) -> usize {
-            let mut n = 0;
-            while self.state.phase() == Phase::AwaitChance {
-                self.state.apply_chance(&self.spec, 0).unwrap();
-                self.state.verify_invariants().unwrap();
-                n += 1;
-            }
-            n
-        }
-
-        fn view(&self) -> PlayerView {
-            self.state.player_view(&self.spec, Seat::P0)
-        }
-
-        fn opp_view(&self) -> PlayerView {
-            self.state.player_view(&self.spec, Seat::P1)
-        }
-
-        fn root(&self, slot: usize) -> Option<CardDefId> {
-            self.view().board[slot].as_ref().and_then(|s| s.root_def)
-        }
-
-        fn damage(&self, slot: usize) -> u16 {
-            self.view().board[slot].as_ref().unwrap().damage
-        }
+        pos.flags[0] = setup.p0_flags;
+        pos.history = setup.history;
+        pos.patch_defs = setup.patch;
+        pos.game()
     }
 
     fn rocket_ko_history() -> SettledMainHistory {
@@ -917,19 +784,19 @@ mod tests {
         let energy = [card("Grass Energy")];
         board[0] = SettledBoardSlot {
             attached_energy: &energy,
-            ..slot(TAROUNTULA)
+            ..basic(TAROUNTULA)
         };
-        board[1] = slot("Toxel");
-        board[OPP] = slot("Mega Kangaskhan ex");
+        board[1] = basic("Toxel");
+        board[OPP] = basic("Mega Kangaskhan ex");
         let attack = Action::Attack { attack_idx: 0 };
-        let mut game = Game::new(&board, &[], &[]);
+        let mut game = new_game(&board, &[], &[]);
         game.act(attack);
         let view = game.view();
         assert_eq!(view.board[OPP].as_ref().unwrap().damage, 30);
         assert_eq!(view.board[0].as_ref().unwrap().damage, 10);
 
         board[0].damage = 40;
-        let mut game = Game::new(&board, &[], &[]);
+        let mut game = new_game(&board, &[], &[]);
         game.act(attack);
         let view = game.view();
         assert_eq!(view.board[OPP].as_ref().unwrap().damage, 30);
@@ -944,19 +811,19 @@ mod tests {
         let energy = [card("Grass Energy")];
         board[0] = SettledBoardSlot {
             attached_energy: &energy,
-            ..slot(TAROUNTULA)
+            ..basic(TAROUNTULA)
         };
-        board[1] = slot(TAROUNTULA);
-        board[2] = slot("Toxel");
-        board[OPP] = slot("Mega Kangaskhan ex");
-        board[OPP + 1] = slot(TAROUNTULA);
+        board[1] = basic(TAROUNTULA);
+        board[2] = basic("Toxel");
+        board[OPP] = basic("Mega Kangaskhan ex");
+        board[OPP + 1] = basic(TAROUNTULA);
         let hand = [card(SPIDOPS); 2];
         let discard = [
             card("Water Energy"),
             card("Fire Energy"),
             card("Ignition Energy"),
         ];
-        let mut game = Game::new(&board, &hand, &discard);
+        let mut game = new_game(&board, &hand, &discard);
         let evolve = |slot| Action::Evolve {
             def_id: id(SPIDOPS),
             slot,
@@ -993,10 +860,10 @@ mod tests {
     #[test]
     fn charging_up_requires_basic_energy_in_own_discard() {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
-        board[0] = slot(TAROUNTULA);
-        board[OPP] = slot("Mega Kangaskhan ex");
+        board[0] = basic(TAROUNTULA);
+        board[OPP] = basic("Mega Kangaskhan ex");
         let hand = [card(SPIDOPS), card("Grass Energy")];
-        let mut game = Game::new(&board, &hand, &[card("Ignition Energy")]);
+        let mut game = new_game(&board, &hand, &[card("Ignition Energy")]);
         game.act(Action::Evolve {
             def_id: id(SPIDOPS),
             slot: 0,
@@ -1012,8 +879,8 @@ mod tests {
     #[test]
     fn archer_requires_a_rocket_knock_out_last_turn_then_refreshes_both_hands() {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
-        board[0] = slot(TAROUNTULA);
-        board[OPP] = slot("Mega Kangaskhan ex");
+        board[0] = basic(TAROUNTULA);
+        board[OPP] = basic("Mega Kangaskhan ex");
         let hand = [card(ARCHER), card("Toxel"), card("Grass Energy")];
         let opp_hand = [card("Toxel"); 4];
         let setup = |p0_flags, history| Setup {
@@ -1036,13 +903,13 @@ mod tests {
                 },
             ),
         ] {
-            assert!(!Game::with(&board, &setup(flags, history)).legal(play(ARCHER)));
+            assert!(!game_with(&board, &setup(flags, history)).legal(play(ARCHER)));
         }
 
-        let mut game = Game::with(&board, &setup(ko, rocket_ko_history()));
+        let mut game = game_with(&board, &setup(ko, rocket_ko_history()));
         let (own_deck, opp_deck) = (game.view().own_deck_len, game.view().opp_deck_len);
         game.act(play(ARCHER));
-        assert_eq!(game.resolve_shuffles(), 2);
+        assert_eq!(game.settle(), 2);
         let view = game.view();
         assert_eq!(view.own_hand.len(), 5);
         assert_eq!(view.opp_hand_len, 3);
@@ -1055,18 +922,18 @@ mod tests {
     fn ariana_draws_to_five_or_to_eight_when_every_friendly_creature_is_rocket() {
         let mixed = {
             let mut b = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
-            b[0] = slot(TAROUNTULA);
-            b[1] = slot("Toxel");
-            b[OPP] = slot("Mega Kangaskhan ex");
+            b[0] = basic(TAROUNTULA);
+            b[1] = basic("Toxel");
+            b[OPP] = basic("Mega Kangaskhan ex");
             b
         };
         let all_rocket = {
             let mut b = mixed;
-            b[1] = slot(MURKROW);
+            b[1] = basic(MURKROW);
             b
         };
         let run = |board: &[SettledBoardSlot<'_>; MAX_BOARD_SLOTS], hand: &[Card]| {
-            let mut game = Game::new(board, hand, &[]);
+            let mut game = new_game(board, hand, &[]);
             let playable = game.legal(play(ARIANA));
             if playable {
                 game.act(play(ARIANA));
@@ -1091,16 +958,16 @@ mod tests {
     fn giovanni_swaps_rocket_actives_then_drags_up_the_chosen_opposing_bench() {
         let base = {
             let mut b = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
-            b[0] = slot(TAROUNTULA);
-            b[1] = slot("Toxel");
-            b[2] = slot(MURKROW);
-            b[OPP] = slot("Mega Kangaskhan ex");
-            b[OPP + 1] = slot("Toxel");
-            b[OPP + 2] = slot(TAROUNTULA);
+            b[0] = basic(TAROUNTULA);
+            b[1] = basic("Toxel");
+            b[2] = basic(MURKROW);
+            b[OPP] = basic("Mega Kangaskhan ex");
+            b[OPP + 1] = basic("Toxel");
+            b[OPP + 2] = basic(TAROUNTULA);
             b
         };
         let hand = [card(GIOVANNI)];
-        let mut game = Game::new(&base, &hand, &[]);
+        let mut game = new_game(&base, &hand, &[]);
         game.act(play(GIOVANNI));
         assert_eq!(
             game.view().legal_actions,
@@ -1113,36 +980,36 @@ mod tests {
         game.act(Action::ChooseSlot {
             slot: (OPP + 2) as u8,
         });
-        assert_eq!(game.root(0), Some(id(MURKROW)));
-        assert_eq!(game.root(2), Some(id(TAROUNTULA)));
-        assert_eq!(game.root(OPP), Some(id(TAROUNTULA)));
-        assert_eq!(game.root(OPP + 2), Some(id("Mega Kangaskhan ex")));
+        assert_eq!(game.slot_def(0), Some(id(MURKROW)));
+        assert_eq!(game.slot_def(2), Some(id(TAROUNTULA)));
+        assert_eq!(game.slot_def(OPP), Some(id(TAROUNTULA)));
+        assert_eq!(game.slot_def(OPP + 2), Some(id("Mega Kangaskhan ex")));
 
         // Without an opposing Bench, only the friendly swap happens.
         let mut lone = base;
         lone[OPP + 1] = SettledBoardSlot::default();
         lone[OPP + 2] = SettledBoardSlot::default();
-        let mut game = Game::new(&lone, &hand, &[]);
+        let mut game = new_game(&lone, &hand, &[]);
         game.act(play(GIOVANNI));
         game.act(Action::ChooseSlot { slot: 2 });
-        assert_eq!(game.root(0), Some(id(MURKROW)));
-        assert_eq!(game.root(OPP), Some(id("Mega Kangaskhan ex")));
+        assert_eq!(game.slot_def(0), Some(id(MURKROW)));
+        assert_eq!(game.slot_def(OPP), Some(id("Mega Kangaskhan ex")));
         assert_eq!(game.view().own_discard, [id(GIOVANNI)]);
 
         let mut non_rocket_active = base;
-        non_rocket_active[0] = slot("Toxel");
+        non_rocket_active[0] = basic("Toxel");
         let mut no_rocket_bench = base;
         no_rocket_bench[2] = SettledBoardSlot::default();
         for board in [non_rocket_active, no_rocket_bench] {
-            assert!(!Game::new(&board, &hand, &[]).legal(play(GIOVANNI)));
+            assert!(!new_game(&board, &hand, &[]).legal(play(GIOVANNI)));
         }
     }
 
     #[test]
     fn proton_opens_on_turn_one_and_fetches_up_to_three_basic_rockets() {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
-        board[0] = slot("Toxel");
-        board[OPP] = slot("Mega Kangaskhan ex");
+        board[0] = basic("Toxel");
+        board[OPP] = basic("Mega Kangaskhan ex");
         let deck_top = [
             card(TAROUNTULA),
             card(SPIDOPS),
@@ -1152,7 +1019,7 @@ mod tests {
             card(MEWTWO),
         ];
         let hand = [card(PROTON), card(ARIANA)];
-        let mut game = Game::with(
+        let mut game = game_with(
             &board,
             &Setup {
                 hand: &hand,
@@ -1173,7 +1040,7 @@ mod tests {
         game.act(choose(MEWTWO));
         game.act(choose(ARTICUNO));
         game.act(choose(TAROUNTULA));
-        assert_eq!(game.resolve_shuffles(), 1);
+        assert_eq!(game.settle(), 1);
         let mut hand = game.view().own_hand;
         hand.sort();
         let mut expected = vec![id(ARIANA), id(MEWTWO), id(ARTICUNO), id(TAROUNTULA)];
@@ -1187,28 +1054,28 @@ mod tests {
         let energy = [card("Psychic Energy"); 2];
         let spidops_under = [card(TAROUNTULA)];
         let cases = [
-            (slot(ARTICUNO), true),
-            (slot(MURKROW), true),
+            (basic(ARTICUNO), true),
+            (basic(MURKROW), true),
             (
                 SettledBoardSlot {
                     under_evolutions: &spidops_under,
-                    ..slot(SPIDOPS)
+                    ..basic(SPIDOPS)
                 },
                 false,
             ),
-            (slot("Munkidori"), false),
+            (basic("Munkidori"), false),
         ];
         for (defender, shielded) in cases {
             let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
             board[0] = SettledBoardSlot {
                 attached_energy: &energy,
-                ..slot("Munkidori")
+                ..basic("Munkidori")
             };
             board[OPP] = defender;
             if defender.root != Some(card(ARTICUNO)) {
-                board[OPP + 1] = slot(ARTICUNO);
+                board[OPP + 1] = basic(ARTICUNO);
             }
-            let mut game = Game::new(&board, &[], &[]);
+            let mut game = new_game(&board, &[], &[]);
             game.act(Action::Attack { attack_idx: 0 });
             let view = game.view();
             let target = view.board[OPP].as_ref().unwrap();
@@ -1225,10 +1092,10 @@ mod tests {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
         board[0] = SettledBoardSlot {
             attached_energy: &energy,
-            ..slot("Munkidori")
+            ..basic("Munkidori")
         };
-        board[OPP] = slot(MURKROW);
-        let mut game = Game::new(&board, &[], &[]);
+        board[OPP] = basic(MURKROW);
+        let mut game = new_game(&board, &[], &[]);
         game.act(Action::Attack { attack_idx: 0 });
         assert_ne!(
             game.view().board[OPP].as_ref().unwrap().special_conditions & COND_CONFUSED,
@@ -1250,14 +1117,14 @@ mod tests {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
         board[0] = SettledBoardSlot {
             attached_energy: &energy,
-            ..slot(ARTICUNO)
+            ..basic(ARTICUNO)
         };
-        board[OPP] = slot("Mega Kangaskhan ex");
+        board[OPP] = basic("Mega Kangaskhan ex");
         for (patch, damage) in [
             (None, 60),
             (Some(mark_fire_energy as fn(&mut [CardDef])), 120),
         ] {
-            let mut game = Game::with(
+            let mut game = game_with(
                 &board,
                 &Setup {
                     patch,
@@ -1278,26 +1145,26 @@ mod tests {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
         board[0] = SettledBoardSlot {
             attached_energy: &psychic,
-            ..slot(MEWTWO)
+            ..basic(MEWTWO)
         };
         board[1] = SettledBoardSlot {
             attached_energy: &grass,
-            ..slot(TAROUNTULA)
+            ..basic(TAROUNTULA)
         };
         board[2] = SettledBoardSlot {
             attached_energy: &pair,
             under_evolutions: &spidops_under,
-            ..slot(SPIDOPS)
+            ..basic(SPIDOPS)
         };
-        board[3] = slot("Toxel");
-        board[OPP] = slot("Mega Kangaskhan ex");
-        board[OPP + 1] = slot(TAROUNTULA);
+        board[3] = basic("Toxel");
+        board[OPP] = basic("Mega Kangaskhan ex");
+        board[OPP + 1] = basic(TAROUNTULA);
         let attack = Action::Attack { attack_idx: 0 };
         // Three friendly Rockets (Mewtwo included) plus an opposing one: still locked.
-        assert!(!Game::new(&board, &[], &[]).legal(attack));
+        assert!(!new_game(&board, &[], &[]).legal(attack));
 
-        board[4] = slot(MURKROW);
-        let mut game = Game::new(&board, &[], &[]);
+        board[4] = basic(MURKROW);
+        let mut game = new_game(&board, &[], &[]);
         assert!(game.legal(attack));
         game.act(attack);
         let legal = game.view().legal_actions;
@@ -1325,7 +1192,7 @@ mod tests {
         expected.sort();
         assert_eq!(discard, expected);
 
-        let mut game = Game::new(&board, &[], &[]);
+        let mut game = new_game(&board, &[], &[]);
         game.act(attack);
         game.act(Action::Done);
         assert_eq!(game.damage(OPP), 160);
@@ -1339,15 +1206,15 @@ mod tests {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
         board[0] = SettledBoardSlot {
             attached_energy: &energy,
-            ..slot(MIMIKYU)
+            ..basic(MIMIKYU)
         };
         board[OPP] = SettledBoardSlot {
             under_evolutions: &dragapult_under,
-            ..slot("Dragapult ex")
+            ..basic("Dragapult ex")
         };
         let attack = Action::Attack { attack_idx: 0 };
         for (copied, damage) in [(0, 70), (1, 200)] {
-            let mut game = Game::new(&board, &[], &[]);
+            let mut game = new_game(&board, &[], &[]);
             game.act(attack);
             let legal = game.view().legal_actions;
             assert_eq!(
@@ -1361,8 +1228,8 @@ mod tests {
             assert_eq!(game.damage(OPP), damage);
         }
 
-        board[OPP] = slot("Mega Kangaskhan ex");
-        let mut game = Game::new(&board, &[], &[]);
+        board[OPP] = basic("Mega Kangaskhan ex");
+        let mut game = new_game(&board, &[], &[]);
         game.act(attack);
         assert_eq!(game.damage(OPP), 0);
         assert_eq!(game.view().active_seat, Seat::P1);
@@ -1374,11 +1241,11 @@ mod tests {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
         board[0] = SettledBoardSlot {
             attached_energy: &energy,
-            ..slot(MURKROW)
+            ..basic(MURKROW)
         };
-        board[OPP] = slot("Mega Kangaskhan ex");
+        board[OPP] = basic("Mega Kangaskhan ex");
         let deck_top = [card("Ultra Ball"), card(ARCHER), card("Boss's Orders")];
-        let mut game = Game::with(
+        let mut game = game_with(
             &board,
             &Setup {
                 deck_top: &deck_top,
@@ -1390,7 +1257,7 @@ mod tests {
         assert!(legal.contains(&choose(ARCHER)) && legal.contains(&choose("Boss's Orders")));
         assert!(!legal.contains(&choose("Ultra Ball")));
         game.act(choose("Boss's Orders"));
-        assert_eq!(game.resolve_shuffles(), 1);
+        assert_eq!(game.settle(), 1);
         let view = game.view();
         assert_eq!(view.own_hand, [id("Boss's Orders")]);
         assert_eq!(view.board[OPP].as_ref().unwrap().damage, 0);
@@ -1404,19 +1271,19 @@ mod tests {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
         board[0] = SettledBoardSlot {
             attached_energy: &darkness,
-            ..slot(MURKROW)
+            ..basic(MURKROW)
         };
         board[OPP] = SettledBoardSlot {
             attached_energy: &opp_energy,
             under_evolutions: &dragapult_under,
-            ..slot("Dragapult ex")
+            ..basic("Dragapult ex")
         };
         for (locked, jet_headbutt_open) in [(0u8, false), (1, true)] {
-            let mut game = Game::new(&board, &[], &[]);
+            let mut game = new_game(&board, &[], &[]);
             game.act(Action::Attack { attack_idx: 1 });
             assert_eq!(game.damage(OPP), 30);
             game.act(Action::ChooseCount { count: locked });
-            game.resolve_shuffles();
+            game.settle();
             assert_eq!(game.view().active_seat, Seat::P1);
             let opp_legal = game.opp_view().legal_actions;
             assert_eq!(
@@ -1438,16 +1305,16 @@ mod tests {
         board[0] = SettledBoardSlot {
             attached_energy: &energy,
             under_evolutions: &under,
-            ..slot(HONCHKROW)
+            ..basic(HONCHKROW)
         };
-        board[OPP] = slot("Mega Kangaskhan ex");
+        board[OPP] = basic("Mega Kangaskhan ex");
         let hand = [
             card(ARCHER),
             card(ARIANA),
             card("Boss's Orders"),
             card("Grass Energy"),
         ];
-        let mut game = Game::new(&board, &hand, &[]);
+        let mut game = new_game(&board, &hand, &[]);
         game.act(Action::Attack { attack_idx: 0 });
         let legal = game.view().legal_actions;
         assert!(legal.contains(&choose(ARCHER)) && legal.contains(&choose(ARIANA)));
@@ -1465,13 +1332,13 @@ mod tests {
         expected.sort();
         assert_eq!(discard, expected);
 
-        let mut game = Game::new(&board, &hand, &[]);
+        let mut game = new_game(&board, &hand, &[]);
         game.act(Action::Attack { attack_idx: 0 });
         game.act(Action::Done);
         assert_eq!(game.damage(OPP), 0);
         assert_eq!(game.view().own_hand.len(), 4);
 
-        let mut game = Game::new(&board, &hand, &[]);
+        let mut game = new_game(&board, &hand, &[]);
         game.act(Action::Attack { attack_idx: 1 });
         assert_eq!(game.damage(OPP), 100);
     }

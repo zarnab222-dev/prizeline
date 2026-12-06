@@ -502,196 +502,43 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 mod tests {
     use super::*;
     use crate::CardVerificationStatus;
+    use crate::test_harness::*;
     use crate::traits::TRAIT_LILLIE;
-    use crate::worlds_2026::{card_def_id, render_card_text, resolved_deck_def_ids};
+    use crate::worlds_2026::{render_card_text, resolved_deck_def_ids};
     use crate::{
         PrintingId, all_standard_cards, compile_standard_card_pool, lookup_card,
         parse_and_validate_standard_deck, resolve_printing,
     };
     use prizeline_core::{
-        Action, CardDefId, EffectKind, FormatConfig, Instr, MAX_BOARD_SLOTS, MatchSpec, MatchState,
-        Phase, PlayerView, ProgramId, PromptKind, Seat, SettledBoardSlot, SettledEffect,
-        SettledMainHistory, SettledMainSnapshot, Stage, Supertype, TrainerKind as CoreTrainerKind,
-        active_slot,
+        Action, CardDefId, EffectKind, Instr, MAX_BOARD_SLOTS, Phase, ProgramId, PromptKind, Seat,
+        SettledBoardSlot, SettledEffect, SettledMainHistory, Stage, Supertype,
+        TrainerKind as CoreTrainerKind,
     };
     use prizeline_dsl::{render_program_text, verify_program, verify_ruling_ref};
 
-    fn id(name: &str) -> CardDefId {
-        card_def_id(name).unwrap_or_else(|| panic!("unknown card {name}"))
-    }
-
-    fn card(name: &str) -> (CardDefId, i32) {
-        (id(name), 0)
-    }
-
-    fn basic(name: &str) -> SettledBoardSlot<'static> {
-        SettledBoardSlot {
-            root: Some(card(name)),
-            turn_entered: 1,
-            ..SettledBoardSlot::default()
-        }
-    }
-
-    const OPP_ACTIVE: usize = active_slot(Seat::P1);
-
-    struct Game {
-        spec: MatchSpec,
-        state: MatchState,
-    }
-
     #[derive(Default)]
     struct Zones<'a> {
-        deck_top: &'a [(CardDefId, i32)],
-        hand: &'a [(CardDefId, i32)],
-        discard: &'a [(CardDefId, i32)],
+        deck_top: &'a [Card],
+        hand: &'a [Card],
+        discard: &'a [Card],
         effects: &'a [SettledEffect],
         stadium: Option<(CardDefId, i32, Seat)>,
         flags: [u8; 2],
         history: SettledMainHistory,
     }
 
-    impl Game {
-        fn new(board: &[SettledBoardSlot<'_>; MAX_BOARD_SLOTS], zones: Zones<'_>) -> Self {
-            let filler = card("Psychic Energy");
-            let prize_cards = [filler; 6];
-            let hands = [zones.hand, &[]];
-            let discards = [zones.discard, &[]];
-            let stadium_card: Vec<(CardDefId, i32)> =
-                zones.stadium.map(|(d, e, _)| (d, e)).into_iter().collect();
-            let deck = |seat: Seat, slots: &[SettledBoardSlot<'_>], top: &[(CardDefId, i32)]| {
-                let s = seat as usize;
-                let stadium: &[(CardDefId, i32)] = match zones.stadium {
-                    Some((_, _, owner)) if owner == seat => &stadium_card,
-                    _ => &[],
-                };
-                let in_play = slots
-                    .iter()
-                    .flat_map(|slot| {
-                        slot.root
-                            .iter()
-                            .chain(slot.under_evolutions)
-                            .chain(slot.attached_energy)
-                            .chain(slot.attached_tools)
-                    })
-                    .copied()
-                    .collect::<Vec<_>>();
-                let mut pile = top.to_vec();
-                pile.resize(
-                    60 - in_play.len()
-                        - prize_cards.len()
-                        - hands[s].len()
-                        - discards[s].len()
-                        - stadium.len(),
-                    filler,
-                );
-                let defs = in_play
-                    .iter()
-                    .chain(&prize_cards)
-                    .chain(hands[s])
-                    .chain(discards[s])
-                    .chain(stadium)
-                    .chain(&pile)
-                    .map(|&(def, _)| def)
-                    .collect::<Vec<_>>();
-                (defs, pile)
-            };
-            let (p0, pile0) = deck(Seat::P0, &board[..OPP_ACTIVE], zones.deck_top);
-            let (p1, pile1) = deck(Seat::P1, &board[OPP_ACTIVE..], &[]);
-            let pool = compile_standard_card_pool().unwrap();
-            let spec = MatchSpec::with_programs(
-                FormatConfig::STANDARD_2026_02,
-                pool.card_defs,
-                pool.programs,
-                &p0,
-                &p1,
-            )
-            .unwrap();
-            let snapshot = SettledMainSnapshot {
-                run_seed: 17,
-                episode_id: 0,
-                turn: 3,
-                first_seat: Seat::P0,
-                active_seat: Seat::P0,
-                flags: zones.flags,
-                bench_limit: [5; 2],
-                ability_group_used: [0; 2],
-                effects: zones.effects,
-                stadium: zones.stadium,
-                stadium_partner: None,
-                second_attack_only: false,
-                board_slots: board,
-                hand: hands,
-                discard: discards,
-                lost: [&[]; 2],
-                deck: [&pile0, &pile1],
-                prizes: [&prize_cards, &prize_cards],
-            };
-            let (state, _) = MatchState::from_settled_main_snapshot_with_history(
-                &spec,
-                &snapshot,
-                zones.history,
-            )
-            .unwrap();
-            state.verify_invariants().unwrap();
-            Self { spec, state }
-        }
-
-        fn view(&self) -> PlayerView {
-            self.state.player_view(&self.spec, Seat::P0)
-        }
-
-        fn legal(&self) -> Vec<Action> {
-            self.state.legal_actions(&self.spec).as_slice().to_vec()
-        }
-
-        fn act(&mut self, action: Action) {
-            let legal = self.legal();
-            self.state
-                .apply_action(&self.spec, action)
-                .unwrap_or_else(|e| panic!("{action:?} rejected ({e:?}); legal: {legal:?}"));
-            self.state.verify_invariants().unwrap();
-        }
-
-        /// Resolve every pending chance node (deck shuffles) with outcome 0.
-        fn settle(&mut self) {
-            while self.state.phase() == Phase::AwaitChance {
-                self.state.apply_chance(&self.spec, 0).unwrap();
-                self.state.verify_invariants().unwrap();
-            }
-        }
-
-        fn fork(&self) -> Self {
-            Self {
-                spec: self.spec.clone(),
-                state: self.state.snapshot(),
-            }
-        }
-
-        fn slot_def(&self, slot: usize) -> Option<CardDefId> {
-            self.view().board[slot].as_ref().and_then(|s| s.root_def)
-        }
-
-        fn energy(&self, slot: usize) -> Vec<CardDefId> {
-            let mut e = self.view().board[slot]
-                .as_ref()
-                .expect("occupied slot")
-                .attached_energy
-                .clone();
-            e.sort();
-            e
-        }
-
-        fn damage(&self, slot: usize) -> u16 {
-            self.view().board[slot]
-                .as_ref()
-                .expect("occupied slot")
-                .damage
-        }
-    }
-
-    fn sorted(mut v: Vec<CardDefId>) -> Vec<CardDefId> {
-        v.sort();
-        v
+    /// Turn-3 P0 Main; P0's deck is padded with Psychic Energy below `deck_top`.
+    fn new_game(board: &Board<'_>, zones: Zones<'_>) -> Game {
+        let mut pos = Position::on(*board);
+        pos.run_seed = 17;
+        pos.deck[0] = zones.deck_top.to_vec();
+        pos.hand[0] = zones.hand.to_vec();
+        pos.discard[0] = zones.discard.to_vec();
+        pos.effects = zones.effects.to_vec();
+        pos.stadium = zones.stadium.map(|(def, ext, owner)| ((def, ext), owner));
+        pos.flags = zones.flags;
+        pos.history = zones.history;
+        pos.game()
     }
 
     fn count(v: &[CardDefId], def: CardDefId) -> usize {
@@ -909,10 +756,7 @@ mod tests {
     // Iron Leaves ex
     // -----------------------------------------------------------------------
 
-    fn iron_leaves_board(
-        active_energy: &'static [(CardDefId, i32)],
-        bench_energy: &'static [(CardDefId, i32)],
-    ) -> [SettledBoardSlot<'static>; MAX_BOARD_SLOTS] {
+    fn iron_leaves_board<'a>(active_energy: &'a [Card], bench_energy: &'a [Card]) -> Board<'a> {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
         board[0] = SettledBoardSlot {
             attached_energy: active_energy,
@@ -922,19 +766,17 @@ mod tests {
             attached_energy: bench_energy,
             ..basic("Chien-Pao")
         };
-        board[OPP_ACTIVE] = basic("Lillie's Clefairy ex");
+        board[OPP] = basic("Lillie's Clefairy ex");
         board
     }
 
     #[test]
     fn iron_leaves_switches_in_and_pulls_chosen_energy_from_other_creatures() {
-        let active_energy: &'static [(CardDefId, i32)] =
-            Box::leak(Box::new([card("Grass Energy"), card("Water Energy")]));
-        let bench_energy: &'static [(CardDefId, i32)] =
-            Box::leak(Box::new([card("Psychic Energy")]));
+        let active_energy: &[Card] = &[card("Grass Energy"), card("Water Energy")];
+        let bench_energy: &[Card] = &[card("Psychic Energy")];
         let board = iron_leaves_board(active_energy, bench_energy);
         let hand = [card("Iron Leaves ex")];
-        let mut game = Game::new(
+        let mut game = new_game(
             &board,
             Zones {
                 hand: &hand,
@@ -945,7 +787,7 @@ mod tests {
         game.act(Action::PlayBasicToBench { def_id: leaves });
         assert_eq!(game.view().prompt_kind, PromptKind::VmConfirmTrigger);
         assert_eq!(
-            game.legal(),
+            game.legal_actions(),
             vec![
                 Action::ChooseCount { count: 0 },
                 Action::ChooseCount { count: 1 }
@@ -953,10 +795,7 @@ mod tests {
         );
 
         // Declining leaves the board untouched.
-        let mut declined = Game {
-            spec: game.spec.clone(),
-            state: game.state.snapshot(),
-        };
+        let mut declined = game.fork();
         declined.act(Action::ChooseCount { count: 0 });
         assert_eq!(declined.view().phase, Phase::Main);
         assert_eq!(declined.slot_def(0), Some(id("Dunsparce")));
@@ -969,7 +808,7 @@ mod tests {
         assert_eq!(game.slot_def(0), Some(leaves));
         assert_eq!(game.slot_def(2), Some(id("Dunsparce")));
         assert_eq!(game.view().prompt_kind, PromptKind::VmChooseSlot);
-        let legal = game.legal();
+        let legal = game.legal_actions();
         assert_eq!(
             sorted_actions(legal),
             sorted_actions(vec![
@@ -986,7 +825,7 @@ mod tests {
         });
         game.act(Action::ChooseSlot { slot: 1 });
         // Stop early: the Grass Energy stays behind.
-        assert!(game.legal().contains(&Action::Done));
+        assert!(game.legal_actions().contains(&Action::Done));
         game.act(Action::Done);
         assert_eq!(game.view().phase, Phase::Main);
         assert_eq!(
@@ -1007,7 +846,7 @@ mod tests {
     fn iron_leaves_switch_happens_even_with_no_energy_to_move() {
         let board = iron_leaves_board(&[], &[]);
         let hand = [card("Iron Leaves ex")];
-        let mut game = Game::new(
+        let mut game = new_game(
             &board,
             Zones {
                 hand: &hand,
@@ -1025,32 +864,39 @@ mod tests {
 
     #[test]
     fn prism_edge_hits_180_then_cannot_attack_next_turn_only() {
-        let energy: &'static [(CardDefId, i32)] = Box::leak(Box::new([
+        let energy: &[Card] = &[
             card("Grass Energy"),
             card("Grass Energy"),
             card("Water Energy"),
-        ]));
+        ];
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
         board[0] = SettledBoardSlot {
             attached_energy: energy,
             ..basic("Iron Leaves ex")
         };
-        board[OPP_ACTIVE] = basic("Lillie's Clefairy ex");
-        board[OPP_ACTIVE + 1] = basic("Dunsparce");
-        let mut game = Game::new(&board, Zones::default());
+        board[OPP] = basic("Lillie's Clefairy ex");
+        board[OPP + 1] = basic("Dunsparce");
+        let mut game = new_game(&board, Zones::default());
         game.act(Action::Attack { attack_idx: 0 });
-        assert_eq!(game.damage(OPP_ACTIVE), 180);
+        assert_eq!(game.damage(OPP), 180);
 
         // Opponent's turn passes; on the attacker's next turn it cannot attack.
         assert_eq!(game.view().active_seat, Seat::P1);
         game.act(Action::EndTurn);
         assert_eq!(game.view().active_seat, Seat::P0);
         assert_eq!(game.view().phase, Phase::Main);
-        assert!(!game.legal().contains(&Action::Attack { attack_idx: 0 }));
+        assert!(
+            !game
+                .legal_actions()
+                .contains(&Action::Attack { attack_idx: 0 })
+        );
         game.act(Action::EndTurn);
         game.act(Action::EndTurn);
         assert_eq!(game.view().active_seat, Seat::P0);
-        assert!(game.legal().contains(&Action::Attack { attack_idx: 0 }));
+        assert!(
+            game.legal_actions()
+                .contains(&Action::Attack { attack_idx: 0 })
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -1060,9 +906,9 @@ mod tests {
     fn chien_pao_bench_game(stadium: Option<Seat>) -> Game {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
         board[0] = basic("Dunsparce");
-        board[OPP_ACTIVE] = basic("Lillie's Clefairy ex");
-        let hand: &'static [(CardDefId, i32)] = Box::leak(Box::new([card("Chien-Pao")]));
-        Game::new(
+        board[OPP] = basic("Lillie's Clefairy ex");
+        let hand: &[Card] = &[card("Chien-Pao")];
+        new_game(
             &board,
             Zones {
                 hand,
@@ -1081,10 +927,7 @@ mod tests {
             game.act(Action::PlayBasicToBench { def_id: pao });
             assert_eq!(game.view().prompt_kind, PromptKind::VmConfirmTrigger);
 
-            let mut declined = Game {
-                spec: game.spec.clone(),
-                state: game.state.snapshot(),
-            };
+            let mut declined = game.fork();
             declined.act(Action::ChooseCount { count: 0 });
             assert_eq!(declined.view().stadium, Some((forest, owner)));
 
@@ -1121,24 +964,24 @@ mod tests {
 
     #[test]
     fn icicle_loop_hits_120_then_returns_one_chosen_energy_to_hand() {
-        let energy: &'static [(CardDefId, i32)] = Box::leak(Box::new([
+        let energy: &[Card] = &[
             card("Water Energy"),
             card("Water Energy"),
             card("Grass Energy"),
-        ]));
+        ];
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
         board[0] = SettledBoardSlot {
             attached_energy: energy,
             ..basic("Chien-Pao")
         };
-        board[OPP_ACTIVE] = basic("Lillie's Clefairy ex");
-        let mut game = Game::new(&board, Zones::default());
+        board[OPP] = basic("Lillie's Clefairy ex");
+        let mut game = new_game(&board, Zones::default());
         game.act(Action::Attack { attack_idx: 0 });
-        assert_eq!(game.damage(OPP_ACTIVE), 120);
+        assert_eq!(game.damage(OPP), 120);
         assert_eq!(game.view().prompt_kind, PromptKind::VmChooseCardDef);
         // Mandatory: exactly one Energy card, no early `Done`.
         assert_eq!(
-            sorted_actions(game.legal()),
+            sorted_actions(game.legal_actions()),
             sorted_actions(vec![
                 Action::ChooseCardDef {
                     def_id: id("Water Energy")
@@ -1167,7 +1010,7 @@ mod tests {
         board[1] = basic("Dunsparce");
         board[2] = basic("Meowth ex");
         board[3] = basic("Chien-Pao");
-        board[OPP_ACTIVE] = basic("Teal Mask Ogerpon ex");
+        board[OPP] = basic("Teal Mask Ogerpon ex");
         board
     }
 
@@ -1178,7 +1021,7 @@ mod tests {
         discard: &[(CardDefId, i32)],
     ) -> Game {
         let hand = [card("Glass Trumpet")];
-        Game::new(
+        new_game(
             board,
             Zones {
                 hand: &hand,
@@ -1197,27 +1040,27 @@ mod tests {
 
         // Own Tera Active: playable.
         let game = trumpet_game(&trumpet_board("Teal Mask Ogerpon ex"), &discard);
-        assert!(game.legal().contains(&play));
+        assert!(game.legal_actions().contains(&play));
         // Only the opponent has a Tera creature: not playable.
         let game = trumpet_game(&trumpet_board("Iron Leaves ex"), &discard);
-        assert!(!game.legal().contains(&play));
+        assert!(!game.legal_actions().contains(&play));
         // No Basic Energy in the discard pile (Special Energy does not count).
         let game = trumpet_game(
             &trumpet_board("Teal Mask Ogerpon ex"),
             &[card("Enriching Energy")],
         );
-        assert!(!game.legal().contains(&play));
+        assert!(!game.legal_actions().contains(&play));
         // No Benched Colorless creature (the Colorless Active does not count).
         let mut board = trumpet_board("Teal Mask Ogerpon ex");
         board[1] = SettledBoardSlot::default();
         board[2] = SettledBoardSlot::default();
         let game = trumpet_game(&board, &discard);
-        assert!(!game.legal().contains(&play));
+        assert!(!game.legal_actions().contains(&play));
         let mut board = trumpet_board("Dunsparce");
         board[1] = basic("Teal Mask Ogerpon ex");
         board[2] = SettledBoardSlot::default();
         let game = trumpet_game(&board, &discard);
-        assert!(!game.legal().contains(&play));
+        assert!(!game.legal_actions().contains(&play));
     }
 
     #[test]
@@ -1231,7 +1074,7 @@ mod tests {
         assert_eq!(game.view().prompt_kind, PromptKind::VmChooseSlot);
         // Only Benched Colorless creatures; at least one must be chosen.
         assert_eq!(
-            sorted_actions(game.legal()),
+            sorted_actions(game.legal_actions()),
             sorted_actions(vec![
                 Action::ChooseSlot { slot: 1 },
                 Action::ChooseSlot { slot: 2 }
@@ -1239,7 +1082,7 @@ mod tests {
         );
         game.act(Action::ChooseSlot { slot: 1 });
         assert_eq!(
-            sorted_actions(game.legal()),
+            sorted_actions(game.legal_actions()),
             sorted_actions(vec![
                 Action::ChooseCardDef {
                     def_id: id("Grass Energy")
@@ -1254,7 +1097,7 @@ mod tests {
         });
         // The first host cannot be chosen twice.
         assert_eq!(
-            sorted_actions(game.legal()),
+            sorted_actions(game.legal_actions()),
             sorted_actions(vec![Action::ChooseSlot { slot: 2 }, Action::Done])
         );
         game.act(Action::ChooseSlot { slot: 2 });
@@ -1295,24 +1138,22 @@ mod tests {
     // Jirachi ex
     // -----------------------------------------------------------------------
 
-    fn jirachi_board(
-        energy: &'static [(CardDefId, i32)],
-    ) -> [SettledBoardSlot<'static>; MAX_BOARD_SLOTS] {
+    fn jirachi_board(energy: &[Card]) -> Board<'_> {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
         board[0] = SettledBoardSlot {
             attached_energy: energy,
             ..basic("Jirachi ex")
         };
-        board[OPP_ACTIVE] = basic("Lillie's Clefairy ex");
+        board[OPP] = basic("Lillie's Clefairy ex");
         board
     }
 
     #[test]
     fn wish_granter_draws_up_to_seven_and_never_discards() {
-        let energy: &'static [(CardDefId, i32)] = Box::leak(Box::new([card("Grass Energy")]));
+        let energy: &[Card] = &[card("Grass Energy")];
         for (hand_size, expected) in [(0usize, 7usize), (3, 7), (7, 7), (9, 9)] {
             let hand = vec![card("Water Energy"); hand_size];
-            let mut game = Game::new(
+            let mut game = new_game(
                 &jirachi_board(energy),
                 Zones {
                     hand: &hand,
@@ -1328,17 +1169,17 @@ mod tests {
                 expected - hand_size,
                 "hand {hand_size}"
             );
-            assert_eq!(game.damage(OPP_ACTIVE), 0);
+            assert_eq!(game.damage(OPP), 0);
         }
     }
 
     #[test]
     fn swift_ignores_weakness_and_defender_damage_reduction() {
-        let energy: &'static [(CardDefId, i32)] = Box::leak(Box::new([
+        let energy: &[Card] = &[
             card("Grass Energy"),
             card("Grass Energy"),
             card("Grass Energy"),
-        ]));
+        ];
         // The defender is weak to Metal (2x would KO its 190 HP) and carries a lasting
         // 30-damage reduction; neither applies.
         let def =
@@ -1348,7 +1189,7 @@ mod tests {
         let reduction = [SettledEffect {
             kind: EffectKind::ReduceDamageTakenHost,
             subject_seat: Seat::P1,
-            subject_slot: Some(OPP_ACTIVE as u8),
+            subject_slot: Some(OPP as u8),
             expiry_turn: 10,
             expiry_phase: Phase::TurnStartDraw,
             param: 30,
@@ -1356,7 +1197,7 @@ mod tests {
             source_slot: None,
         }];
         for effects in [&[][..], &reduction[..]] {
-            let mut game = Game::new(
+            let mut game = new_game(
                 &jirachi_board(energy),
                 Zones {
                     effects,
@@ -1364,30 +1205,13 @@ mod tests {
                 },
             );
             game.act(Action::Attack { attack_idx: 1 });
-            assert_eq!(game.damage(OPP_ACTIVE), 150);
+            assert_eq!(game.damage(OPP), 150);
         }
     }
 
     // -----------------------------------------------------------------------
     // Wave 5d (M7b) printings: shared helpers
     // -----------------------------------------------------------------------
-
-    fn leak(names: &[&str]) -> &'static [(CardDefId, i32)] {
-        Box::leak(
-            names
-                .iter()
-                .map(|n| card(n))
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-        )
-    }
-
-    fn with_energy(name: &str, energy: &[&str]) -> SettledBoardSlot<'static> {
-        SettledBoardSlot {
-            attached_energy: leak(energy),
-            ..basic(name)
-        }
-    }
 
     fn slots(v: &[usize]) -> Vec<String> {
         sorted_actions(
@@ -1641,43 +1465,43 @@ mod tests {
     #[test]
     fn sob_hits_20_and_pins_the_defender_through_the_opponents_next_turn_only() {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
-        board[0] = with_energy("Wellspring Mask Ogerpon ex", &["Water Energy"]);
-        board[OPP_ACTIVE] = with_energy("Chien-Pao", &["Water Energy"]);
-        board[OPP_ACTIVE + 1] = basic("Dunsparce");
-        let mut game = Game::new(&board, Zones::default());
+        let active_energy = cards(&["Water Energy"]);
+        board[0] = slot("Wellspring Mask Ogerpon ex", &active_energy);
+        let opp_energy = cards(&["Water Energy"]);
+        board[OPP] = slot("Chien-Pao", &opp_energy);
+        board[OPP + 1] = basic("Dunsparce");
+        let mut game = new_game(&board, Zones::default());
         game.act(Action::Attack { attack_idx: 0 });
-        assert_eq!(game.damage(OPP_ACTIVE), 20);
+        assert_eq!(game.damage(OPP), 20);
         assert_eq!(game.view().active_seat, Seat::P1);
         let retreat = Action::Retreat {
-            bench_slot: (OPP_ACTIVE + 1) as u8,
+            bench_slot: (OPP + 1) as u8,
         };
-        assert!(!game.legal().contains(&retreat));
+        assert!(!game.legal_actions().contains(&retreat));
         game.act(Action::EndTurn);
         game.act(Action::EndTurn);
         assert_eq!(game.view().active_seat, Seat::P1);
-        assert!(game.legal().contains(&retreat));
+        assert!(game.legal_actions().contains(&retreat));
     }
 
     fn pump_game() -> Game {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
-        board[0] = with_energy(
-            "Wellspring Mask Ogerpon ex",
-            &[
-                "Water Energy",
-                "Water Energy",
-                "Psychic Energy",
-                "Grass Energy",
-            ],
-        );
-        board[OPP_ACTIVE] = basic("Lillie's Clefairy ex");
-        board[OPP_ACTIVE + 1] = basic("Iron Leaves ex");
-        board[OPP_ACTIVE + 2] = basic("Teal Mask Ogerpon ex");
-        let mut game = Game::new(&board, Zones::default());
+        let active_energy = cards(&[
+            "Water Energy",
+            "Water Energy",
+            "Psychic Energy",
+            "Grass Energy",
+        ]);
+        board[0] = slot("Wellspring Mask Ogerpon ex", &active_energy);
+        board[OPP] = basic("Lillie's Clefairy ex");
+        board[OPP + 1] = basic("Iron Leaves ex");
+        board[OPP + 2] = basic("Teal Mask Ogerpon ex");
+        let mut game = new_game(&board, Zones::default());
         game.act(Action::Attack { attack_idx: 1 });
-        assert_eq!(game.damage(OPP_ACTIVE), 100);
+        assert_eq!(game.damage(OPP), 100);
         assert_eq!(game.view().prompt_kind, PromptKind::VmChooseCount);
         assert_eq!(
-            game.legal(),
+            game.legal_actions(),
             vec![
                 Action::ChooseCount { count: 0 },
                 Action::ChooseCount { count: 1 }
@@ -1695,8 +1519,8 @@ mod tests {
         assert_eq!(game.energy(0).len(), 4);
         let view = game.state.player_view(&game.spec, Seat::P0);
         assert_eq!(view.own_deck_len, deck_before);
-        assert_eq!(game.damage(OPP_ACTIVE + 1), 0);
-        assert_eq!(game.damage(OPP_ACTIVE + 2), 0);
+        assert_eq!(game.damage(OPP + 1), 0);
+        assert_eq!(game.damage(OPP + 2), 0);
     }
 
     /// Accept the shuffle, return Water + Psychic + Grass, then report the Bench choices.
@@ -1704,12 +1528,15 @@ mod tests {
         game.act(Action::ChooseCount { count: 1 });
         for name in ["Water Energy", "Psychic Energy", "Grass Energy"] {
             assert_eq!(game.view().prompt_kind, PromptKind::VmChooseCardDef);
-            assert!(!game.legal().contains(&Action::Done), "exactly 3 must go");
+            assert!(
+                !game.legal_actions().contains(&Action::Done),
+                "exactly 3 must go"
+            );
             game.act(Action::ChooseCardDef { def_id: id(name) });
             game.settle();
         }
         assert_eq!(game.view().prompt_kind, PromptKind::VmChooseSlot);
-        sorted_actions(game.legal())
+        sorted_actions(game.legal_actions())
     }
 
     #[test]
@@ -1717,19 +1544,16 @@ mod tests {
         let mut game = pump_game();
         let deck_before = game.view().own_deck_len;
         // The opposing Active is never a legal Bench target.
-        assert_eq!(
-            pump_accept(&mut game),
-            slots(&[OPP_ACTIVE + 1, OPP_ACTIVE + 2])
-        );
+        assert_eq!(pump_accept(&mut game), slots(&[OPP + 1, OPP + 2]));
         assert_eq!(game.energy(0), vec![id("Water Energy")]);
         assert_eq!(game.view().own_deck_len, deck_before + 3);
         game.act(Action::ChooseSlot {
-            slot: (OPP_ACTIVE + 1) as u8,
+            slot: (OPP + 1) as u8,
         });
         assert_eq!(game.view().active_seat, Seat::P1);
-        assert_eq!(game.damage(OPP_ACTIVE), 100);
-        assert_eq!(game.damage(OPP_ACTIVE + 1), 120);
-        assert_eq!(game.damage(OPP_ACTIVE + 2), 0);
+        assert_eq!(game.damage(OPP), 100);
+        assert_eq!(game.damage(OPP + 1), 120);
+        assert_eq!(game.damage(OPP + 2), 0);
     }
 
     #[test]
@@ -1737,22 +1561,20 @@ mod tests {
         let mut game = pump_game();
         pump_accept(&mut game);
         game.act(Action::ChooseSlot {
-            slot: (OPP_ACTIVE + 2) as u8,
+            slot: (OPP + 2) as u8,
         });
-        assert_eq!(game.damage(OPP_ACTIVE + 2), 0);
-        assert_eq!(game.damage(OPP_ACTIVE + 1), 0);
+        assert_eq!(game.damage(OPP + 2), 0);
+        assert_eq!(game.damage(OPP + 1), 0);
         assert_eq!(game.energy(0).len(), 1, "the cost is still paid");
     }
 
     #[test]
     fn torrential_pump_may_still_shuffle_with_no_opposing_bench() {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
-        board[0] = with_energy(
-            "Wellspring Mask Ogerpon ex",
-            &["Water Energy", "Water Energy", "Water Energy"],
-        );
-        board[OPP_ACTIVE] = basic("Lillie's Clefairy ex");
-        let mut game = Game::new(&board, Zones::default());
+        let active_energy = cards(&["Water Energy", "Water Energy", "Water Energy"]);
+        board[0] = slot("Wellspring Mask Ogerpon ex", &active_energy);
+        board[OPP] = basic("Lillie's Clefairy ex");
+        let mut game = new_game(&board, Zones::default());
         game.act(Action::Attack { attack_idx: 1 });
         game.act(Action::ChooseCount { count: 1 });
         while game.view().prompt_kind == PromptKind::VmChooseCardDef {
@@ -1763,80 +1585,66 @@ mod tests {
         }
         assert_eq!(game.view().active_seat, Seat::P1);
         assert!(game.energy(0).is_empty());
-        assert_eq!(game.damage(OPP_ACTIVE), 100);
+        assert_eq!(game.damage(OPP), 100);
     }
 
     // -----------------------------------------------------------------------
     // Iron Crown ex
     // -----------------------------------------------------------------------
 
-    fn crown_board(
-        active: SettledBoardSlot<'static>,
-        crowns_on_bench: usize,
-    ) -> [SettledBoardSlot<'static>; MAX_BOARD_SLOTS] {
+    fn crown_board(active: SettledBoardSlot<'_>, crowns_on_bench: usize) -> Board<'_> {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
         board[0] = active;
         for slot in board.iter_mut().skip(1).take(crowns_on_bench) {
             *slot = basic("Iron Crown ex");
         }
-        board[OPP_ACTIVE] = basic("Koraidon ex");
+        board[OPP] = basic("Koraidon ex");
         board
     }
 
-    fn crown_active() -> SettledBoardSlot<'static> {
-        with_energy(
-            "Iron Crown ex",
-            &["Psychic Energy", "Psychic Energy", "Psychic Energy"],
-        )
+    fn crown_energy() -> Vec<Card> {
+        cards(&["Psychic Energy", "Psychic Energy", "Psychic Energy"])
     }
 
     #[test]
     fn cobalt_command_adds_20_per_copy_to_other_future_attackers_only() {
-        let leaves = || {
-            with_energy(
-                "Iron Leaves ex",
-                &["Grass Energy", "Grass Energy", "Water Energy"],
-            )
-        };
-        let pao = || {
-            with_energy(
-                "Chien-Pao",
-                &["Water Energy", "Water Energy", "Water Energy"],
-            )
-        };
+        let leaves_energy = cards(&["Grass Energy", "Grass Energy", "Water Energy"]);
+        let pao_energy = cards(&["Water Energy", "Water Energy", "Water Energy"]);
+        let leaves = || slot("Iron Leaves ex", &leaves_energy);
+        let pao = || slot("Chien-Pao", &pao_energy);
         for (active, crowns, expected) in [
             (leaves(), 0, 180),
             (leaves(), 1, 200),
             (leaves(), 2, 220),
             (pao(), 2, 120),
         ] {
-            let mut game = Game::new(&crown_board(active, crowns), Zones::default());
+            let mut game = new_game(&crown_board(active, crowns), Zones::default());
             game.act(Action::Attack { attack_idx: 0 });
-            assert_eq!(game.damage(OPP_ACTIVE), expected, "{crowns} crowns");
+            assert_eq!(game.damage(OPP), expected, "{crowns} crowns");
         }
     }
 
     #[test]
     fn cobalt_command_never_boosts_an_iron_crown() {
-        let mut board = crown_board(crown_active(), 1);
-        board[OPP_ACTIVE + 1] = basic("Chien-Pao");
-        let mut game = Game::new(&board, Zones::default());
+        let energy = crown_energy();
+        let mut board = crown_board(slot("Iron Crown ex", &energy), 1);
+        board[OPP + 1] = basic("Chien-Pao");
+        let mut game = new_game(&board, Zones::default());
         game.act(Action::Attack { attack_idx: 0 });
+        game.act(Action::ChooseSlot { slot: OPP as u8 });
         game.act(Action::ChooseSlot {
-            slot: OPP_ACTIVE as u8,
+            slot: (OPP + 1) as u8,
         });
-        game.act(Action::ChooseSlot {
-            slot: (OPP_ACTIVE + 1) as u8,
-        });
-        assert_eq!(game.damage(OPP_ACTIVE), 50);
-        assert_eq!(game.damage(OPP_ACTIVE + 1), 50);
+        assert_eq!(game.damage(OPP), 50);
+        assert_eq!(game.damage(OPP + 1), 50);
     }
 
     #[test]
     fn twin_shotels_hits_two_distinct_targets_through_weakness_and_defender_effects() {
-        let mut board = crown_board(crown_active(), 0);
-        board[OPP_ACTIVE + 1] = basic("Teal Mask Ogerpon ex");
-        board[OPP_ACTIVE + 2] = basic("Chien-Pao");
+        let energy = crown_energy();
+        let mut board = crown_board(slot("Iron Crown ex", &energy), 0);
+        board[OPP + 1] = basic("Teal Mask Ogerpon ex");
+        board[OPP + 2] = basic("Chien-Pao");
         // The Active is weak to Psychic and carries a lasting 30 reduction; the Benched
         // Tera would normally be shielded. None of that applies.
         let def = &compile_standard_card_pool().unwrap().card_defs[id("Koraidon ex").0 as usize];
@@ -1844,14 +1652,14 @@ mod tests {
         let reduction = [SettledEffect {
             kind: EffectKind::ReduceDamageTakenHost,
             subject_seat: Seat::P1,
-            subject_slot: Some(OPP_ACTIVE as u8),
+            subject_slot: Some(OPP as u8),
             expiry_turn: 10,
             expiry_phase: Phase::TurnStartDraw,
             param: 30,
             extra: 0,
             source_slot: None,
         }];
-        let mut game = Game::new(
+        let mut game = new_game(
             &board,
             Zones {
                 effects: &reduction,
@@ -1860,56 +1668,51 @@ mod tests {
         );
         game.act(Action::Attack { attack_idx: 0 });
         assert_eq!(
-            sorted_actions(game.legal()),
-            slots(&[OPP_ACTIVE, OPP_ACTIVE + 1, OPP_ACTIVE + 2])
+            sorted_actions(game.legal_actions()),
+            slots(&[OPP, OPP + 1, OPP + 2])
         );
-        game.act(Action::ChooseSlot {
-            slot: OPP_ACTIVE as u8,
-        });
+        game.act(Action::ChooseSlot { slot: OPP as u8 });
         // Damage resolves only after both picks, and a target cannot repeat.
-        assert_eq!(game.damage(OPP_ACTIVE), 0);
+        assert_eq!(game.damage(OPP), 0);
         assert_eq!(
-            sorted_actions(game.legal()),
-            slots(&[OPP_ACTIVE + 1, OPP_ACTIVE + 2])
+            sorted_actions(game.legal_actions()),
+            slots(&[OPP + 1, OPP + 2])
         );
         game.act(Action::ChooseSlot {
-            slot: (OPP_ACTIVE + 1) as u8,
+            slot: (OPP + 1) as u8,
         });
         assert_eq!(game.view().active_seat, Seat::P1);
-        assert_eq!(game.damage(OPP_ACTIVE), 50);
-        assert_eq!(game.damage(OPP_ACTIVE + 1), 50);
-        assert_eq!(game.damage(OPP_ACTIVE + 2), 0);
+        assert_eq!(game.damage(OPP), 50);
+        assert_eq!(game.damage(OPP + 1), 50);
+        assert_eq!(game.damage(OPP + 2), 0);
     }
 
     #[test]
     fn twin_shotels_hits_once_when_only_one_target_exists() {
-        let board = crown_board(crown_active(), 0);
-        let mut game = Game::new(&board, Zones::default());
+        let energy = crown_energy();
+        let board = crown_board(slot("Iron Crown ex", &energy), 0);
+        let mut game = new_game(&board, Zones::default());
         game.act(Action::Attack { attack_idx: 0 });
-        game.act(Action::ChooseSlot {
-            slot: OPP_ACTIVE as u8,
-        });
+        game.act(Action::ChooseSlot { slot: OPP as u8 });
         assert_eq!(game.view().active_seat, Seat::P1);
-        assert_eq!(game.damage(OPP_ACTIVE), 50);
+        assert_eq!(game.damage(OPP), 50);
     }
 
     // -----------------------------------------------------------------------
     // Koraidon ex
     // -----------------------------------------------------------------------
 
-    fn koraidon_slot() -> SettledBoardSlot<'static> {
-        with_energy(
-            "Koraidon ex",
-            &["Fighting Energy", "Fighting Energy", "Water Energy"],
-        )
+    fn koraidon_energy() -> Vec<Card> {
+        cards(&["Fighting Energy", "Fighting Energy", "Water Energy"])
     }
 
     fn koraidon_game(flags: [u8; 2], history: SettledMainHistory) -> Game {
+        let energy = koraidon_energy();
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
-        board[0] = koraidon_slot();
+        board[0] = slot("Koraidon ex", &energy);
         board[1] = basic("Dunsparce");
-        board[OPP_ACTIVE] = basic("Iron Leaves ex");
-        Game::new(
+        board[OPP] = basic("Iron Leaves ex");
+        new_game(
             &board,
             Zones {
                 flags,
@@ -1934,25 +1737,24 @@ mod tests {
         ] {
             let mut game = koraidon_game(flags, history);
             game.act(Action::Attack { attack_idx: 0 });
-            assert_eq!(game.damage(OPP_ACTIVE), expected, "{flags:?} {history:?}");
+            assert_eq!(game.damage(OPP), expected, "{flags:?} {history:?}");
         }
     }
 
     #[test]
     fn orichalcum_fang_reads_a_real_attack_knock_out_from_the_previous_turn() {
+        let energy = koraidon_energy();
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
         board[0] = basic("Dunsparce");
-        board[1] = koraidon_slot();
-        board[OPP_ACTIVE] = with_energy(
-            "Iron Leaves ex",
-            &["Grass Energy", "Grass Energy", "Water Energy"],
-        );
-        board[OPP_ACTIVE + 1] = basic("Dunsparce");
-        let mut game = Game::new(&board, Zones::default());
+        board[1] = slot("Koraidon ex", &energy);
+        let opp_energy = cards(&["Grass Energy", "Grass Energy", "Water Energy"]);
+        board[OPP] = slot("Iron Leaves ex", &opp_energy);
+        board[OPP + 1] = basic("Dunsparce");
+        let mut game = new_game(&board, Zones::default());
         game.act(Action::EndTurn);
         // The opposing attack knocks out the Active; Koraidon is the only promotion.
         game.act(Action::Attack { attack_idx: 0 });
-        let legal = game.legal();
+        let legal = game.legal_actions();
         assert_eq!(legal, vec![Action::ChooseSlot { slot: 1 }], "{legal:?}");
         game.act(Action::ChooseSlot { slot: 1 });
         game.settle();
@@ -1961,29 +1763,32 @@ mod tests {
         assert_eq!(game.slot_def(0), Some(id("Koraidon ex")));
         let mut no_bonus_next_turn = game.fork();
         game.act(Action::Attack { attack_idx: 0 });
-        assert_eq!(game.damage(OPP_ACTIVE), 170);
+        assert_eq!(game.damage(OPP), 170);
 
         // The window covers only the opponent's previous turn.
         no_bonus_next_turn.act(Action::EndTurn);
         no_bonus_next_turn.act(Action::EndTurn);
         assert_eq!(no_bonus_next_turn.view().active_seat, Seat::P0);
         no_bonus_next_turn.act(Action::Attack { attack_idx: 0 });
-        assert_eq!(no_bonus_next_turn.damage(OPP_ACTIVE), 50);
+        assert_eq!(no_bonus_next_turn.damage(OPP), 50);
     }
 
     #[test]
     fn impact_blow_hits_200_then_locks_only_itself_for_the_next_own_turn() {
         let mut game = koraidon_game([0, 0], SettledMainHistory::default());
         game.act(Action::Attack { attack_idx: 1 });
-        assert_eq!(game.damage(OPP_ACTIVE), 200);
+        assert_eq!(game.damage(OPP), 200);
         game.act(Action::EndTurn);
         assert_eq!(game.view().active_seat, Seat::P0);
-        let legal = game.legal();
+        let legal = game.legal_actions();
         assert!(!legal.contains(&Action::Attack { attack_idx: 1 }));
         assert!(legal.contains(&Action::Attack { attack_idx: 0 }));
         game.act(Action::EndTurn);
         game.act(Action::EndTurn);
-        assert!(game.legal().contains(&Action::Attack { attack_idx: 1 }));
+        assert!(
+            game.legal_actions()
+                .contains(&Action::Attack { attack_idx: 1 })
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -1992,20 +1797,18 @@ mod tests {
 
     fn zeraora_game(bench: &[&str]) -> Game {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
-        board[0] = with_energy(
-            "Zeraora",
-            &[
-                "Lightning Energy",
-                "Lightning Energy",
-                "Lightning Energy",
-                "Water Energy",
-            ],
-        );
-        board[OPP_ACTIVE] = basic("Iron Leaves ex");
+        let active_energy = cards(&[
+            "Lightning Energy",
+            "Lightning Energy",
+            "Lightning Energy",
+            "Water Energy",
+        ]);
+        board[0] = slot("Zeraora", &active_energy);
+        board[OPP] = basic("Iron Leaves ex");
         for (i, name) in bench.iter().enumerate() {
-            board[OPP_ACTIVE + 1 + i] = basic(name);
+            board[OPP + 1 + i] = basic(name);
         }
-        let mut game = Game::new(&board, Zones::default());
+        let mut game = new_game(&board, Zones::default());
         game.act(Action::Attack { attack_idx: 1 });
         assert!(
             game.energy(0).is_empty(),
@@ -2022,40 +1825,41 @@ mod tests {
         let mut game = zeraora_game(&["Iron Crown ex", "Chien-Pao", "Koraidon ex"]);
         // Neither the Active ex nor the Benched non-ex is offered.
         assert_eq!(
-            sorted_actions(game.legal()),
-            slots(&[OPP_ACTIVE + 1, OPP_ACTIVE + 3])
+            sorted_actions(game.legal_actions()),
+            slots(&[OPP + 1, OPP + 3])
         );
         let mut tera = game.fork();
         game.act(Action::ChooseSlot {
-            slot: (OPP_ACTIVE + 1) as u8,
+            slot: (OPP + 1) as u8,
         });
         assert_eq!(game.view().active_seat, Seat::P1);
-        assert_eq!(game.damage(OPP_ACTIVE + 1), 210);
-        assert_eq!(game.damage(OPP_ACTIVE), 0);
-        assert_eq!(game.damage(OPP_ACTIVE + 2), 0);
+        assert_eq!(game.damage(OPP + 1), 210);
+        assert_eq!(game.damage(OPP), 0);
+        assert_eq!(game.damage(OPP + 2), 0);
         // A Benched Tera ex is a legal target but its Bench shield still applies.
         tera.act(Action::ChooseSlot {
-            slot: (OPP_ACTIVE + 3) as u8,
+            slot: (OPP + 3) as u8,
         });
-        assert_eq!(tera.damage(OPP_ACTIVE + 3), 0);
+        assert_eq!(tera.damage(OPP + 3), 0);
     }
 
     #[test]
     fn thunder_raid_still_discards_energy_without_a_benched_ex() {
         let game = zeraora_game(&["Chien-Pao"]);
         assert_eq!(game.view().active_seat, Seat::P1);
-        assert_eq!(game.damage(OPP_ACTIVE), 0);
-        assert_eq!(game.damage(OPP_ACTIVE + 1), 0);
+        assert_eq!(game.damage(OPP), 0);
+        assert_eq!(game.damage(OPP + 1), 0);
     }
 
     #[test]
     fn zeraora_scratch_deals_20_and_keeps_energy() {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
-        board[0] = with_energy("Zeraora", &["Water Energy"]);
-        board[OPP_ACTIVE] = basic("Iron Leaves ex");
-        let mut game = Game::new(&board, Zones::default());
+        let active_energy = cards(&["Water Energy"]);
+        board[0] = slot("Zeraora", &active_energy);
+        board[OPP] = basic("Iron Leaves ex");
+        let mut game = new_game(&board, Zones::default());
         game.act(Action::Attack { attack_idx: 0 });
-        assert_eq!(game.damage(OPP_ACTIVE), 20);
+        assert_eq!(game.damage(OPP), 20);
         assert_eq!(game.energy(0), vec![id("Water Energy")]);
     }
 
@@ -2066,23 +1870,21 @@ mod tests {
     #[test]
     fn slight_shift_moves_one_chosen_opposing_energy_to_another_opposing_creature() {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
-        board[0] = with_energy("Elgyem", &["Psychic Energy"]);
-        board[OPP_ACTIVE] = with_energy("Chien-Pao", &["Water Energy", "Grass Energy"]);
-        board[OPP_ACTIVE + 1] = with_energy("Dunsparce", &["Psychic Energy"]);
-        board[OPP_ACTIVE + 2] = basic("Iron Leaves ex");
-        let mut game = Game::new(&board, Zones::default());
+        let active_energy = cards(&["Psychic Energy"]);
+        board[0] = slot("Elgyem", &active_energy);
+        let opp_energy = cards(&["Water Energy", "Grass Energy"]);
+        board[OPP] = slot("Chien-Pao", &opp_energy);
+        let opp_bench_energy = cards(&["Psychic Energy"]);
+        board[OPP + 1] = slot("Dunsparce", &opp_bench_energy);
+        board[OPP + 2] = basic("Iron Leaves ex");
+        let mut game = new_game(&board, Zones::default());
         game.act(Action::Attack { attack_idx: 0 });
         // Mandatory: any opposing creature with Energy may be the source, no `Done`.
         assert_eq!(game.view().prompt_kind, PromptKind::VmChooseSlot);
+        assert_eq!(sorted_actions(game.legal_actions()), slots(&[OPP, OPP + 1]));
+        game.act(Action::ChooseSlot { slot: OPP as u8 });
         assert_eq!(
-            sorted_actions(game.legal()),
-            slots(&[OPP_ACTIVE, OPP_ACTIVE + 1])
-        );
-        game.act(Action::ChooseSlot {
-            slot: OPP_ACTIVE as u8,
-        });
-        assert_eq!(
-            sorted_actions(game.legal()),
+            sorted_actions(game.legal_actions()),
             defs(&["Water Energy", "Grass Energy"])
         );
         game.act(Action::ChooseCardDef {
@@ -2090,38 +1892,41 @@ mod tests {
         });
         // Any other opposing creature, never the source itself.
         assert_eq!(
-            sorted_actions(game.legal()),
-            slots(&[OPP_ACTIVE + 1, OPP_ACTIVE + 2])
+            sorted_actions(game.legal_actions()),
+            slots(&[OPP + 1, OPP + 2])
         );
         game.act(Action::ChooseSlot {
-            slot: (OPP_ACTIVE + 2) as u8,
+            slot: (OPP + 2) as u8,
         });
         assert_eq!(game.view().active_seat, Seat::P1);
-        assert_eq!(game.energy(OPP_ACTIVE), vec![id("Water Energy")]);
-        assert_eq!(game.energy(OPP_ACTIVE + 2), vec![id("Grass Energy")]);
-        assert_eq!(game.energy(OPP_ACTIVE + 1), vec![id("Psychic Energy")]);
-        assert_eq!(game.damage(OPP_ACTIVE), 0);
+        assert_eq!(game.energy(OPP), vec![id("Water Energy")]);
+        assert_eq!(game.energy(OPP + 2), vec![id("Grass Energy")]);
+        assert_eq!(game.energy(OPP + 1), vec![id("Psychic Energy")]);
+        assert_eq!(game.damage(OPP), 0);
     }
 
     #[test]
     fn slight_shift_does_nothing_against_a_lone_opposing_active() {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
-        board[0] = with_energy("Elgyem", &["Psychic Energy"]);
-        board[OPP_ACTIVE] = with_energy("Chien-Pao", &["Water Energy"]);
-        let mut game = Game::new(&board, Zones::default());
+        let active_energy = cards(&["Psychic Energy"]);
+        board[0] = slot("Elgyem", &active_energy);
+        let opp_energy = cards(&["Water Energy"]);
+        board[OPP] = slot("Chien-Pao", &opp_energy);
+        let mut game = new_game(&board, Zones::default());
         game.act(Action::Attack { attack_idx: 0 });
         assert_eq!(game.view().active_seat, Seat::P1);
-        assert_eq!(game.energy(OPP_ACTIVE), vec![id("Water Energy")]);
+        assert_eq!(game.energy(OPP), vec![id("Water Energy")]);
     }
 
     #[test]
     fn elgyem_beam_deals_40() {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
-        board[0] = with_energy("Elgyem", &["Water Energy", "Water Energy", "Water Energy"]);
-        board[OPP_ACTIVE] = basic("Iron Leaves ex");
-        let mut game = Game::new(&board, Zones::default());
+        let active_energy = cards(&["Water Energy", "Water Energy", "Water Energy"]);
+        board[0] = slot("Elgyem", &active_energy);
+        board[OPP] = basic("Iron Leaves ex");
+        let mut game = new_game(&board, Zones::default());
         game.act(Action::Attack { attack_idx: 1 });
-        assert_eq!(game.damage(OPP_ACTIVE), 40);
+        assert_eq!(game.damage(OPP), 40);
     }
 
     // -----------------------------------------------------------------------
@@ -2131,20 +1936,20 @@ mod tests {
     fn aarune_game() -> Game {
         let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
         board[0] = basic("Dunsparce");
-        board[OPP_ACTIVE] = basic("Iron Leaves ex");
-        let deck_top = leak(&[
+        board[OPP] = basic("Iron Leaves ex");
+        let deck_top = cards(&[
             "Boss's Orders",
             "Buddy-Buddy Poffin",
             "Forest of Vitality",
             "Lillie's Determination",
             "Boss's Orders",
         ]);
-        let hand = leak(&["Aarune"]);
-        let mut game = Game::new(
+        let hand = cards(&["Aarune"]);
+        let mut game = new_game(
             &board,
             Zones {
-                deck_top,
-                hand,
+                deck_top: &deck_top,
+                hand: &hand,
                 ..Zones::default()
             },
         );
@@ -2166,7 +1971,7 @@ mod tests {
         offered.push(format!("{:?}", Action::Done));
         offered.sort();
         // Items and Energy are never offered.
-        assert_eq!(sorted_actions(game.legal()), offered);
+        assert_eq!(sorted_actions(game.legal_actions()), offered);
         for name in ["Boss's Orders", "Forest of Vitality", "Boss's Orders"] {
             game.act(Action::ChooseCardDef { def_id: id(name) });
         }
