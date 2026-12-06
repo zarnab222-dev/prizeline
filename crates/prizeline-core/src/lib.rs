@@ -1,7 +1,35 @@
 //! Core pointer-free match state, rules FSM boundary, and visibility contracts.
 //!
 //! This crate is strictly IP-free: it contains no franchise names, artwork, or
-//! real-card definitions.
+//! real-card definitions (enforced by `prizeline-cards-standard`'s `ip_firewall` test).
+//!
+//! # Layout
+//!
+//! - [`spec`]: immutable match inputs (`CardDef`, `MatchSpec`, `FormatConfig`, effect enums).
+//! - [`state`]: the fixed-size [`MatchState`] (2,816 B, 64-byte aligned) and its primitives.
+//!   `state/mod.rs` holds the row types, flags, and accessors; `piles` (ordered zones and
+//!   deck/prize bookkeeping), `board` (slots, attachments, locks, lasting effects), `energy`
+//!   (HP, energy units, attack and retreat costs), `invariants`, `hash`, `hidden`
+//!   (information-set resampling), and `settled` (snapshot import/export) extend it.
+//! - [`engine`]: the rules FSM over `MatchState`. `engine/mod.rs` holds `advance` and frame
+//!   plumbing; `legal` enumerates actions, `apply` applies actions and chance outcomes,
+//!   `combat` resolves attacks, damage, and knockouts, and `turn` covers setup, draw,
+//!   end-of-turn effects, and checkup.
+//! - [`bytecode`] and [`vm`]: the card-effect instruction set and its interpreter. `vm/mod.rs`
+//!   holds VM types and free helpers; `exec` is the main loop, `filters` evaluates conditions,
+//!   `triggers` queues deferred triggers, `legal`/`prompts` drive pending VM prompts, `pick`,
+//!   `helpers`, and `frames` support them, and `visibility` answers noninterference queries.
+//!   VM regression tests live in `vm/tests/`.
+//! - [`view`]: per-seat observations (`PlayerView`) and the `Action` vocabulary.
+//! - [`predicates`], [`rng`], [`replay`], [`puzzle`]: shared card predicates, keyed
+//!   deterministic randomness, dual replay logs, and exact tactical-puzzle solvers.
+//!
+//! # Where new work goes
+//!
+//! Cards never live here: real cards are authored in `prizeline-cards-standard` and synthetic
+//! ones in `prizeline-cards-micro`. A missing mechanic becomes a generic primitive here (an
+//! `Instr` in [`bytecode`] executed in `vm/exec.rs`, or a `PassiveEffect` in [`spec`]) plus a
+//! `ProgramBuilder` method in `prizeline-dsl`, tested on the synthetic set first.
 
 pub mod bytecode;
 pub mod engine;

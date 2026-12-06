@@ -28,12 +28,12 @@ match the formatting around your change; do not run `cargo fmt --all` on unrelat
 all real card identifiers live strictly inside [`crates/prizeline-cards-standard`](crates/prizeline-cards-standard) (enforced by `ip_firewall`).
 
 1. **check existing coverage:** run `cargo run -p prizeline-cli -- export-catalog` (Basic Energy imports by name from any set).
-2. **add entry + reprints:** add a `StandardCardEntry` to a shard's `ENTRIES` with `verified(url, note)` — `url` names the exact `SET/NUM` printing, and `note` paraphrases the effect in your own words with any ruling links. add functionally identical reprints to `PRINTING_ALIASES`. see [`tier2d_zoroark_sharpedo_dark.rs`](crates/prizeline-cards-standard/src/tier2d_zoroark_sharpedo_dark.rs) for a compact example and [`src/author.rs`](crates/prizeline-cards-standard/src/author.rs) for builder helpers.
-3. **author the effect:** add a match arm in `author_card` returning a `CardDraft` built with `ProgramBuilder` ([`crates/prizeline-dsl/src/builder.rs`](crates/prizeline-dsl/src/builder.rs)). continuous modifiers go in `CardDraft::passive` (`PassiveEffect`). `verify_program` enforces termination, visibility, and resampling invariants at pool compile time.
-4. **test it:** verify decklist import (canonical + aliases), compiled printed stats, in-game behavior including ruling edge cases, and `verify_invariants()`.
+2. **add entry + reprints:** add a `StandardCardEntry` to `ENTRIES` in the `src/sets/<code>.rs` module of its canonical printing's set, with `verified(url, note)` — `url` names the exact `SET/NUM` printing, and `note` paraphrases the effect in your own words with any ruling links. add functionally identical reprints to that module's `PRINTING_ALIASES`. a new expansion gets a new module and a row in `SETS` ([`src/sets/mod.rs`](crates/prizeline-cards-standard/src/sets/mod.rs)). see [`src/sets/svi.rs`](crates/prizeline-cards-standard/src/sets/svi.rs) for a compact example and [`src/author.rs`](crates/prizeline-cards-standard/src/author.rs) for builder helpers.
+3. **author the effect:** add a match arm keyed by collector number in that module's `author_card` returning a `CardDraft` built with `ProgramBuilder` ([`crates/prizeline-dsl/src/builder.rs`](crates/prizeline-dsl/src/builder.rs)). continuous modifiers go in `CardDraft::passive` (`PassiveEffect`). `verify_program` enforces termination, visibility, and resampling invariants at pool compile time.
+4. **test it** (in `src/sets/tests/`, grouped by deck archetype): verify decklist import (canonical + aliases), compiled printed stats, in-game behavior including ruling edge cases, and `verify_invariants()`.
 5. **missing primitive?** open an issue citing the rule/ruling instead of adding card-specific hacks in `prizeline-core`. new primitives belong in `prizeline-core` + `prizeline-dsl` and are tested on the synthetic set in `prizeline-cards-micro`.
 
-note: never hard-code numeric `CardDefId`s — definition indices follow shard order; look cards up by `PrintingId`.
+note: never hard-code numeric `CardDefId`s — definition indices follow the pinned Worlds printings, then set release order; look cards up by `PrintingId`.
 
 ## engine, dsl, env, and ffi changes
 

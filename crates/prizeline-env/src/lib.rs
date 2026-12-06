@@ -4,6 +4,20 @@
 //! IP-free: no card names, no external card tables, no foreign-language
 //! bindings. External vocabulary (`VocabRemap`) and observation layout
 //! (`SchemaDescriptor`) are opaque caller-supplied data.
+//!
+//! # Layout
+//!
+//! - [`pool`]: `VecEnvPool`, `N` match slots stepped by `W` persistent worker threads with
+//!   bit-identical output for any `W`.
+//! - [`search`]: `SearchPool`, an opaque node arena for CRN-PIMC and multi-step rollouts.
+//! - [`obs`]: fused, redacted observation packing (token rows, served mask, batch assembly).
+//! - [`schema`]: the caller-supplied observation layout (`SchemaDescriptor`).
+//! - [`vocab`]: opaque `CardDefId` -> external-id vocabulary and per-definition metadata.
+//! - [`adapter`]: action-index resolution between policy columns and native `Action`s.
+//! - [`fixtures`]: synthetic 60-card fixtures for tests, benches, and ABI smoke tests.
+//!
+//! Cards are not defined here. A new card or set goes in `prizeline-cards-standard`
+//! (`src/sets/<code>.rs`); this crate consumes any compiled `MatchSpec` unchanged.
 
 #![forbid(unsafe_code)]
 

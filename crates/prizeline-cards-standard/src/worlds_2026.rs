@@ -1,25 +1,23 @@
-//! Stage 3: compiled engine definitions for all 42 canonical cards in the pinned
-//! 2026 World Championships Masters Finals decklists.
+//! The pinned 2026 World Championships Masters Finals pool: the 42 canonical printings in
+//! both finals decklists, their compiled engine definitions, and the finals `MatchSpec`.
 //!
 //! Every effect is independently authored as typed bytecode through
 //! `prizeline_dsl::ProgramBuilder`, admitted through `ProgramRegistry` (static
 //! verification + `ruling_ref` check), and rendered to card text purely from the
 //! compiled IR. No printed card prose is stored anywhere in this module.
 //!
-//! `CardDefId(i)` always equals the index `i` of the card in
-//! [`V01_WORLDS_2026_CARDS`], so resolved decklists map onto `MatchSpec` decks
-//! without a lookup table.
+//! The cards themselves live in their expansion modules under `crate::sets`; this module
+//! pins which printings form the Worlds pool and in what order. `CardDefId(i)` always equals
+//! the index `i` of the printing in [`WORLDS_2026_PRINTINGS`] (which leads the dense
+//! Standard order too), so resolved decklists map onto `MatchSpec` decks without a lookup
+//! table.
 
-use crate::author::{
-    CardDraft, ability, attack, cost_c, cost_p, cost_rp, pick, plain_attack, prog, trigger,
-};
 use std::fmt;
 
-use prizeline_core::{BoardFilter, TrainerKind as TrainerDefKind};
+use prizeline_core::TrainerKind as TrainerDefKind;
 use prizeline_core::{
-    COND_CONFUSED, CardDef, CardDefId, CardFilter, CompiledProgram, Condition, EffectKind, Element,
-    EnergyCost, EnergyKind, FormatConfig, MatchSpec, PassiveEffect, PickDest, PickZone, ProgramId,
-    RelSeat, Stage, Supertype, TriggerKind,
+    CardDef, CardDefId, CompiledProgram, Element,
+    EnergyCost, EnergyKind, FormatConfig, MatchSpec, PassiveEffect, ProgramId, Stage, Supertype, TriggerKind,
 };
 use prizeline_dsl::{BuildError, OpSaturationReport, VerifyError, render_program_text};
 
@@ -74,7 +72,7 @@ impl std::error::Error for Worlds2026Error {}
 #[derive(Debug, Clone)]
 pub struct CompiledCardPool {
     pub predicates: prizeline_core::predicates::Predicates,
-    /// Dense `CardDef`s; `card_defs[i].id == CardDefId(i)` mirrors `V01_WORLDS_2026_CARDS[i]`.
+    /// Dense `CardDef`s; `card_defs[i].id == CardDefId(i)` mirrors the `i`-th compiled entry.
     pub card_defs: Vec<CardDef>,
     /// Verified bytecode programs referenced by `ProgramId`.
     pub programs: Vec<CompiledProgram>,
@@ -84,7 +82,58 @@ pub struct CompiledCardPool {
     pub op_saturation: OpSaturationReport,
 }
 
-/// Look up the dense `CardDefId` of a canonical card name.
+/// The 42 canonical printings of the pinned Worlds 2026 Finals pool, in `CardDefId` order.
+pub const WORLDS_2026_PRINTINGS: &[(&str, &str)] = &[
+    ("TWM", "128"), // Dreepy
+    ("TWM", "129"), // Drakloak
+    ("TWM", "130"), // Dragapult ex
+    ("TWM", "95"), // Munkidori
+    ("ASC", "16"), // Budew
+    ("JTG", "120"), // Dunsparce
+    ("TEF", "129"), // Dudunsparce
+    ("POR", "62"), // Meowth ex
+    ("ASC", "142"), // Fezandipiti ex
+    ("MEG", "54"), // Abra
+    ("MEG", "55"), // Kadabra
+    ("MEG", "56"), // Alakazam
+    ("SFA", "40"), // Genesect
+    ("SSP", "87"), // Dedenne
+    ("DRI", "10"), // Shaymin
+    ("MEG", "119"), // Lillie's Determination
+    ("MEG", "114"), // Boss's Orders
+    ("SCR", "133"), // Crispin
+    ("POR", "84"), // Rosa's Encouragement
+    ("PFL", "87"), // Dawn
+    ("WHT", "84"), // Hilda
+    ("TWM", "155"), // Lana's Aid
+    ("TEF", "146"), // Eri
+    ("POR", "81"), // Poké Pad
+    ("POR", "71"), // Crushing Hammer
+    ("TEF", "144"), // Buddy-Buddy Poffin
+    ("ASC", "196"), // Night Stretcher
+    ("MEG", "131"), // Ultra Ball
+    ("TWM", "165"), // Unfair Stamp
+    ("CRI", "82"), // Special Red Card
+    ("MEG", "125"), // Rare Candy
+    ("TWM", "148"), // Enhanced Hammer
+    ("DRI", "168"), // Sacred Ash
+    ("ASC", "181"), // Air Balloon
+    ("TWM", "158"), // Lucky Helmet
+    ("MEG", "127"), // Risky Ruins
+    ("PFL", "85"), // Battle Cage
+    ("MEE", "10"), // Fire Energy
+    ("MEE", "15"), // Darkness Energy
+    ("MEE", "13"), // Psychic Energy
+    ("POR", "88"), // Telepathic Psychic Energy
+    ("SSP", "191"), // Enriching Energy
+];
+
+/// Registry entries for [`WORLDS_2026_PRINTINGS`], in the same order.
+pub fn worlds_2026_cards() -> &'static [StandardCardEntry] {
+    &crate::all_standard_cards()[..WORLDS_2026_PRINTINGS.len()]
+}
+
+/// Look up the dense `CardDefId` of a canonical card name (its first printing in dense order).
 pub fn card_def_id(canonical_name: &str) -> Option<CardDefId> {
     crate::all_standard_cards()
         .iter()
@@ -105,7 +154,7 @@ pub fn resolved_deck_def_ids(deck: &ResolvedDeck) -> Vec<CardDefId> {
 
 /// Compile the pinned Worlds pool, preserving its definition and program IDs.
 pub fn compile_worlds_2026_card_pool() -> Result<CompiledCardPool, Worlds2026Error> {
-    crate::author::compile_shards(&crate::SHARDS[..1])
+    crate::author::compile_cards(worlds_2026_cards())
 }
 
 /// Fallible builder for the pinned Worlds 2026 Finals 120-card `MatchSpec`
@@ -139,587 +188,6 @@ pub fn try_build_worlds_2026_match_spec() -> Result<(MatchSpec, OpSaturationRepo
 pub fn build_worlds_2026_match_spec() -> (MatchSpec, OpSaturationReport) {
     try_build_worlds_2026_match_spec()
         .expect("pinned Worlds 2026 card pool and decklists must compile")
-}
-
-// ---------------------------------------------------------------------------
-// Card authoring
-// ---------------------------------------------------------------------------
-
-#[allow(clippy::too_many_lines)]
-pub(crate) fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildError>> {
-    use Element::{Darkness, Fighting, Fire, Grass, Metal, Psychic};
-    use RelSeat::{Actor, Opponent};
-
-    let card = entry.canonical_name;
-    let built: Result<Option<CardDraft>, BuildError> = (|| {
-        Ok(Some(match card {
-            // --- Pokemon (Hedrick list) ---
-            "Dreepy" => CardDraft {
-                retreat: 1,
-                attacks: vec![plain_attack(cost_p(), 10)?, plain_attack(cost_rp(), 40)?],
-                ..CardDraft::default()
-            },
-            "Drakloak" => CardDraft {
-                retreat: 1,
-                evolves_from: Some("Dreepy"),
-                ability: Some(ability(None, false, |b| {
-                    b.precondition(Condition::DeckNonEmpty(Actor))
-                        .top_deck_split(2);
-                })?),
-                attacks: vec![plain_attack(cost_rp(), 70)?],
-                ..CardDraft::default()
-            },
-            "Dragapult ex" => CardDraft {
-                retreat: 1,
-                evolves_from: Some("Drakloak"),
-                attacks: vec![
-                    plain_attack(cost_c(1), 70)?,
-                    attack(cost_rp(), 200, |b| {
-                        b.deal_active_damage(200).distribute_bench_counters(6);
-                    })?,
-                ],
-                ..CardDraft::default()
-            },
-            "Munkidori" => CardDraft {
-                weakness: Some(Darkness),
-                resistance: Some(Fighting),
-                retreat: 1,
-                ability: Some(ability(None, false, |b| {
-                    b.preconditions([
-                        Condition::HostHasEnergy(Darkness),
-                        Condition::HasBoardMatching {
-                            seat: Actor,
-                            filter: BoardFilter::Damaged,
-                        },
-                    ])
-                    .move_damage_counters(3);
-                })?),
-                attacks: vec![attack(EnergyCost::single(Psychic, 1, 1), 60, |b| {
-                    b.deal_active_damage(60)
-                        .apply_condition(Opponent, COND_CONFUSED);
-                })?],
-                ..CardDraft::default()
-            },
-            "Budew" => CardDraft {
-                weakness: Some(Fire),
-                retreat: 0,
-                attacks: vec![attack(EnergyCost::FREE, 10, |b| {
-                    b.deal_active_damage(10)
-                        .add_seat_lock(EffectKind::ItemLock, 2);
-                })?],
-                ..CardDraft::default()
-            },
-            "Dunsparce" => CardDraft {
-                weakness: Some(Fighting),
-                retreat: 1,
-                attacks: vec![
-                    attack(cost_c(1), 0, |b| {
-                        b.switch_active(Actor);
-                    })?,
-                    plain_attack(cost_c(2), 20)?,
-                ],
-                ..CardDraft::default()
-            },
-            "Dudunsparce" => CardDraft {
-                weakness: Some(Fighting),
-                retreat: 3,
-                evolves_from: Some("Dunsparce"),
-                ability: Some(ability(None, false, |b| {
-                    b.precondition(Condition::DeckNonEmpty(Actor))
-                        .draw(Actor, 3)
-                        .when(Condition::LastCountPositive, |b| {
-                            b.bounce_or_shuffle_host(true).shuffle_deck(Actor);
-                        });
-                })?),
-                attacks: vec![plain_attack(cost_c(3), 90)?],
-                ..CardDraft::default()
-            },
-            "Meowth ex" => CardDraft {
-                weakness: Some(Fighting),
-                retreat: 1,
-                trigger: Some(trigger(TriggerKind::OnBenchFromHand, true, Some(1), |b| {
-                    pick(
-                        b,
-                        PickZone::Deck,
-                        CardFilter::Supporter,
-                        0,
-                        1,
-                        PickDest::ActorHand,
-                        true,
-                    );
-                    b.shuffle_deck(Actor);
-                })?),
-                attacks: vec![attack(cost_c(3), 60, |b| {
-                    b.deal_active_damage(60).bounce_or_shuffle_host(false);
-                })?],
-                ..CardDraft::default()
-            },
-            "Fezandipiti ex" => CardDraft {
-                weakness: Some(Fighting),
-                retreat: 1,
-                ability: Some(ability(Some(0), true, |b| {
-                    b.precondition(Condition::DeckNonEmpty(Actor))
-                        .draw(Actor, 3);
-                })?),
-                attacks: vec![attack(cost_c(3), 100, |b| {
-                    b.bench_snipe_damage(100);
-                })?],
-                ..CardDraft::default()
-            },
-            // --- Pokemon (Cassiraga list) ---
-            "Abra" => CardDraft {
-                weakness: Some(Darkness),
-                resistance: Some(Fighting),
-                retreat: 1,
-                attacks: vec![attack(cost_p(), 10, |b| {
-                    b.deal_active_damage(10).switch_active(Actor);
-                })?],
-                ..CardDraft::default()
-            },
-            "Kadabra" => CardDraft {
-                weakness: Some(Darkness),
-                resistance: Some(Fighting),
-                retreat: 1,
-                evolves_from: Some("Abra"),
-                trigger: Some(trigger(TriggerKind::OnEvolveFromHand, true, None, |b| {
-                    b.draw(Actor, 2);
-                })?),
-                attacks: vec![plain_attack(cost_p(), 30)?],
-                ..CardDraft::default()
-            },
-            "Alakazam" => CardDraft {
-                weakness: Some(Darkness),
-                resistance: Some(Fighting),
-                retreat: 1,
-                evolves_from: Some("Kadabra"),
-                trigger: Some(trigger(TriggerKind::OnEvolveFromHand, true, None, |b| {
-                    b.draw(Actor, 3);
-                })?),
-                attacks: vec![attack(cost_p(), 0, |b| {
-                    b.place_active_counters_per_hand(2);
-                })?],
-                ..CardDraft::default()
-            },
-            "Genesect" => CardDraft {
-                weakness: Some(Fire),
-                resistance: Some(Grass),
-                retreat: 1,
-                passive: PassiveEffect::LockOpponentAceSpecWhileToolAttached,
-                attacks: vec![plain_attack(EnergyCost::single(Metal, 1, 2), 100)?],
-                ..CardDraft::default()
-            },
-            "Dedenne" => CardDraft {
-                weakness: Some(Metal),
-                retreat: 1,
-                attacks: vec![
-                    attack(cost_c(1), 0, |b| {
-                        b.when(
-                            Condition::HasZoneMatching {
-                                seat: Actor,
-                                zone: PickZone::Discard,
-                                filter: CardFilter::AnyTrainer,
-                                min: 1,
-                            },
-                            |b| {
-                                pick(
-                                    b,
-                                    PickZone::Discard,
-                                    CardFilter::AnyTrainer,
-                                    1,
-                                    1,
-                                    PickDest::ActorHand,
-                                    true,
-                                );
-                            },
-                        );
-                    })?,
-                    plain_attack(cost_p(), 30)?,
-                ],
-                ..CardDraft::default()
-            },
-            "Shaymin" => CardDraft {
-                weakness: Some(Fire),
-                retreat: 1,
-                passive: PassiveEffect::PreventBenchAttackDamageNonRuleBox,
-                attacks: vec![plain_attack(cost_c(2), 30)?],
-                ..CardDraft::default()
-            },
-            // --- Supporters ---
-            "Lillie's Determination" => CardDraft {
-                trainer: Some(prog(|b| {
-                    b.shuffle_hand_into_deck(Actor).if_else(
-                        Condition::OwnPrizesEqual(6),
-                        |b| {
-                            b.draw(Actor, 8);
-                        },
-                        |b| {
-                            b.draw(Actor, 6);
-                        },
-                    );
-                })?),
-                ..CardDraft::default()
-            },
-            "Boss's Orders" => CardDraft {
-                trainer: Some(prog(|b| {
-                    b.precondition(Condition::HasBenchCreature(Opponent))
-                        .switch_active(Opponent);
-                })?),
-                ..CardDraft::default()
-            },
-            "Crispin" => CardDraft {
-                trainer: Some(prog(|b| {
-                    b.precondition(Condition::DeckNonEmpty(Actor))
-                        .pick_from_zone(
-                            Actor,
-                            PickZone::Deck,
-                            CardFilter::BasicEnergy,
-                            0,
-                            2,
-                            true,
-                            PickDest::SplitHandAndAttach,
-                            true,
-                        )
-                        .shuffle_deck(Actor);
-                })?),
-                ..CardDraft::default()
-            },
-            "Rosa's Encouragement" => CardDraft {
-                trainer: Some(prog(|b| {
-                    b.preconditions([
-                        Condition::MorePrizesThanOpp,
-                        Condition::HasBoardMatching {
-                            seat: Actor,
-                            filter: BoardFilter::Stage2,
-                        },
-                        Condition::HasZoneMatching {
-                            seat: Actor,
-                            zone: PickZone::Discard,
-                            filter: CardFilter::BasicEnergy,
-                            min: 1,
-                        },
-                    ])
-                    .choose_board_slot(Actor, BoardFilter::Stage2);
-                    pick(
-                        b,
-                        PickZone::Discard,
-                        CardFilter::BasicEnergy,
-                        1,
-                        2,
-                        PickDest::AttachToSelectedSlot,
-                        true,
-                    );
-                })?),
-                ..CardDraft::default()
-            },
-            "Dawn" => CardDraft {
-                trainer: Some(prog(|b| {
-                    b.precondition(Condition::DeckNonEmpty(Actor));
-                    for stage in [Stage::Basic, Stage::Stage1, Stage::Stage2] {
-                        pick(
-                            b,
-                            PickZone::Deck,
-                            CardFilter::StageCreature { stage },
-                            0,
-                            1,
-                            PickDest::ActorHand,
-                            true,
-                        );
-                    }
-                    b.shuffle_deck(Actor);
-                })?),
-                ..CardDraft::default()
-            },
-            "Hilda" => CardDraft {
-                trainer: Some(prog(|b| {
-                    b.precondition(Condition::DeckNonEmpty(Actor));
-                    pick(
-                        b,
-                        PickZone::Deck,
-                        CardFilter::EvolutionCreature,
-                        0,
-                        1,
-                        PickDest::ActorHand,
-                        true,
-                    );
-                    pick(
-                        b,
-                        PickZone::Deck,
-                        CardFilter::AnyEnergy,
-                        0,
-                        1,
-                        PickDest::ActorHand,
-                        true,
-                    );
-                    b.shuffle_deck(Actor);
-                })?),
-                ..CardDraft::default()
-            },
-            "Lana's Aid" => CardDraft {
-                trainer: Some(prog(|b| {
-                    b.precondition(Condition::HasZoneMatching {
-                        seat: Actor,
-                        zone: PickZone::Discard,
-                        filter: CardFilter::NonRuleBoxOrBasicEnergy,
-                        min: 1,
-                    });
-                    pick(
-                        b,
-                        PickZone::Discard,
-                        CardFilter::NonRuleBoxOrBasicEnergy,
-                        1,
-                        3,
-                        PickDest::ActorHand,
-                        true,
-                    );
-                })?),
-                ..CardDraft::default()
-            },
-            "Eri" => CardDraft {
-                // min = 1: discarding is compulsory when >= 1 Item is revealed (the VM
-                // clamps the minimum to the Items available; with 0 Items the reveal
-                // still pauses at an observable `Done`-only prompt).
-                trainer: Some(prog(|b| {
-                    b.precondition(Condition::HandNonEmpty(Opponent));
-                    b.with_revealed_opp_hand(|b| {
-                        b.pick_from_zone(
-                            Opponent,
-                            PickZone::Hand,
-                            CardFilter::Item,
-                            1,
-                            2,
-                            false,
-                            PickDest::ZoneOwnerDiscard,
-                            true,
-                        );
-                    });
-                })?),
-                ..CardDraft::default()
-            },
-            // --- Items ---
-            "Poké Pad" => CardDraft {
-                trainer: Some(prog(|b| {
-                    b.precondition(Condition::DeckNonEmpty(Actor));
-                    pick(
-                        b,
-                        PickZone::Deck,
-                        CardFilter::NonRuleBoxCreature,
-                        0,
-                        1,
-                        PickDest::ActorHand,
-                        true,
-                    );
-                    b.shuffle_deck(Actor);
-                })?),
-                ..CardDraft::default()
-            },
-            "Crushing Hammer" => CardDraft {
-                trainer: Some(prog(|b| {
-                    b.precondition(Condition::HasBoardMatching {
-                        seat: Opponent,
-                        filter: BoardFilter::HasAttachedEnergy {
-                            special_only: false,
-                        },
-                    })
-                    .on_heads(|b| {
-                        b.discard_opp_energy(false);
-                    });
-                })?),
-                ..CardDraft::default()
-            },
-            "Buddy-Buddy Poffin" => CardDraft {
-                trainer: Some(prog(|b| {
-                    b.preconditions([
-                        Condition::DeckNonEmpty(Actor),
-                        Condition::HasBenchSpace(Actor),
-                    ]);
-                    pick(
-                        b,
-                        PickZone::Deck,
-                        CardFilter::BasicCreature { max_hp: Some(70) },
-                        0,
-                        2,
-                        PickDest::ActorBench,
-                        false,
-                    );
-                    b.shuffle_deck(Actor);
-                })?),
-                ..CardDraft::default()
-            },
-            "Night Stretcher" => CardDraft {
-                trainer: Some(prog(|b| {
-                    b.precondition(Condition::HasZoneMatching {
-                        seat: Actor,
-                        zone: PickZone::Discard,
-                        filter: CardFilter::CreatureOrBasicEnergy,
-                        min: 1,
-                    });
-                    pick(
-                        b,
-                        PickZone::Discard,
-                        CardFilter::CreatureOrBasicEnergy,
-                        1,
-                        1,
-                        PickDest::ActorHand,
-                        true,
-                    );
-                })?),
-                ..CardDraft::default()
-            },
-            "Ultra Ball" => CardDraft {
-                trainer: Some(prog(|b| {
-                    b.preconditions([
-                        Condition::HasHandDiscardable(2),
-                        Condition::DeckNonEmpty(Actor),
-                    ]);
-                    pick(
-                        b,
-                        PickZone::Hand,
-                        CardFilter::Any,
-                        2,
-                        2,
-                        PickDest::ActorDiscard,
-                        false,
-                    );
-                    pick(
-                        b,
-                        PickZone::Deck,
-                        CardFilter::AnyCreature,
-                        0,
-                        1,
-                        PickDest::ActorHand,
-                        true,
-                    );
-                    b.shuffle_deck(Actor);
-                })?),
-                ..CardDraft::default()
-            },
-            "Unfair Stamp" => CardDraft {
-                trainer: Some(prog(|b| {
-                    b.precondition(Condition::OppKoLastTurn)
-                        .shuffle_hand_into_deck(Actor)
-                        .shuffle_hand_into_deck(Opponent)
-                        .draw(Actor, 5)
-                        .draw(Opponent, 2);
-                })?),
-                ..CardDraft::default()
-            },
-            "Special Red Card" => CardDraft {
-                trainer: Some(prog(|b| {
-                    b.preconditions([
-                        Condition::OppPrizesAtMost(3),
-                        Condition::HandNonEmpty(Opponent),
-                    ])
-                    .shuffle_hand_to_bottom_deck(Opponent)
-                    .when(Condition::LastCountPositive, |b| {
-                        b.draw(Opponent, 3);
-                    });
-                })?),
-                ..CardDraft::default()
-            },
-            "Rare Candy" => CardDraft {
-                trainer: Some(prog(|b| {
-                    b.precondition(Condition::CanEvolutionSkip)
-                        .evolution_skip_basic_to_stage2();
-                })?),
-                ..CardDraft::default()
-            },
-            "Enhanced Hammer" => CardDraft {
-                trainer: Some(prog(|b| {
-                    b.precondition(Condition::HasBoardMatching {
-                        seat: Opponent,
-                        filter: BoardFilter::HasAttachedEnergy { special_only: true },
-                    })
-                    .discard_opp_energy(true);
-                })?),
-                ..CardDraft::default()
-            },
-            "Sacred Ash" => CardDraft {
-                // 1..=5 per the 2026-01 erratum: the player may stop after any pick
-                // from 1 up to min(5, matching cards in discard).
-                trainer: Some(prog(|b| {
-                    b.precondition(Condition::HasZoneMatching {
-                        seat: Actor,
-                        zone: PickZone::Discard,
-                        filter: CardFilter::AnyCreature,
-                        min: 1,
-                    });
-                    pick(
-                        b,
-                        PickZone::Discard,
-                        CardFilter::AnyCreature,
-                        1,
-                        5,
-                        PickDest::ActorDeck,
-                        true,
-                    );
-                    b.shuffle_deck(Actor);
-                })?),
-                ..CardDraft::default()
-            },
-            // --- Tools ---
-            "Air Balloon" => CardDraft {
-                passive: PassiveEffect::RetreatCostReduction { amount: 2 },
-                ..CardDraft::default()
-            },
-            "Lucky Helmet" => CardDraft {
-                trigger: Some(trigger(
-                    TriggerKind::OnActiveDamagedByOppAttack,
-                    false,
-                    None,
-                    |b| {
-                        b.draw(Actor, 2);
-                    },
-                )?),
-                ..CardDraft::default()
-            },
-            // --- Stadiums ---
-            "Risky Ruins" => CardDraft {
-                trigger: Some(trigger(
-                    TriggerKind::OnBasicNonDarknessBenchedDuringTurn,
-                    false,
-                    None,
-                    |b| {
-                        b.place_counters_on_selected_slot(2);
-                    },
-                )?),
-                ..CardDraft::default()
-            },
-            "Battle Cage" => CardDraft {
-                passive: PassiveEffect::PreventBenchCountersStadium,
-                ..CardDraft::default()
-            },
-            // --- Energy ---
-            "Fire Energy" | "Darkness Energy" | "Psychic Energy" => CardDraft::default(),
-            "Telepathic Psychic Energy" => CardDraft {
-                trigger: Some(trigger(TriggerKind::OnAttachFromHand, false, None, |b| {
-                    b.when(Condition::HostHasElement(Psychic), |b| {
-                        b.when(Condition::HasBenchSpace(Actor), |b| {
-                            pick(
-                                b,
-                                PickZone::Deck,
-                                CardFilter::BasicCreatureOfElement { element: Psychic },
-                                0,
-                                2,
-                                PickDest::ActorBench,
-                                false,
-                            );
-                            b.shuffle_deck(Actor);
-                        });
-                    });
-                })?),
-                ..CardDraft::default()
-            },
-            "Enriching Energy" => CardDraft {
-                trigger: Some(trigger(TriggerKind::OnAttachFromHand, false, None, |b| {
-                    b.draw(Actor, 4);
-                })?),
-                ..CardDraft::default()
-            },
-            _ => return Ok(None),
-        }))
-    })();
-
-    built.transpose()
 }
 
 // ---------------------------------------------------------------------------
@@ -1014,7 +482,7 @@ pub fn render_card_text(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::V01_WORLDS_2026_CARDS;
+    use prizeline_core::{BoardFilter, Condition, RelSeat};
     use prizeline_dsl::verify_program;
 
     fn pool() -> CompiledCardPool {
@@ -1033,11 +501,11 @@ mod tests {
             assert!(!render_program_text(prog).trim().is_empty());
         }
         for (i, (def, text)) in pool.card_defs.iter().zip(&pool.card_text).enumerate() {
-            let name = V01_WORLDS_2026_CARDS[i].canonical_name;
+            let name = worlds_2026_cards()[i].canonical_name;
             assert_eq!(def.id, CardDefId(i as u16), "{name}: dense id");
             assert!(!text.trim().is_empty(), "{name}: empty card text");
             // Text is rendered from IR only: it must never carry a card name.
-            for other in V01_WORLDS_2026_CARDS {
+            for other in worlds_2026_cards() {
                 if other.energy_kind == Some(prizeline_dsl::EnergyKind::Basic) {
                     continue; // basic energy names are generic element terms
                 }

@@ -1,48 +1,36 @@
 //! Separable Standard competitive card definitions, mechanic-category registry,
 //! and Limitless / PTCGL decklist import boundary.
 //!
-//! See `docs/PROVENANCE.md` for independent authoring and `ruling_ref` gates.
+//! See `docs/PROVENANCE.md` for independent authoring and `ruling_ref` gates. This is the
+//! only crate allowed to contain real card names (enforced by `tests/ip_firewall.rs`).
+//!
+//! # Layout
+//!
+//! - [`sets`]: one module per official expansion code (`sets/twm.rs`, `sets/c30.rs` for `30C`,
+//!   `sets/energy.rs` for `MEE`, ...), each owning its canonical `ENTRIES`, reprint
+//!   `PRINTING_ALIASES`, and `author_card`. `sets/shared.rs` holds authoring helpers used by
+//!   several sets; `sets/tests/` holds the behavior suites, grouped by deck archetype.
+//! - [`author`]: `CardDraft`, the builder helpers, and pool compilation
+//!   ([`compile_standard_card_pool`]).
+//! - [`worlds_2026`]: the pinned 42-printing 2026 Worlds finals pool and its `MatchSpec`.
+//! - [`decklist`]: Limitless / PTCGL decklist parsing and validation.
+//!
+//! # Adding a card or set
+//!
+//! Add the card's [`StandardCardEntry`] to the `sets/<code>.rs` module of its canonical
+//! printing, author it under its collector number in that module's `author_card`, list
+//! identical reprints in that module's `PRINTING_ALIASES`, and add tests under `sets/tests/`.
+//! A new expansion is a new `sets/<code>.rs` module plus a row in [`sets::SETS`].
+//!
+//! Dense [`CardDefId`](prizeline_core::CardDefId) order is the 42 pinned Worlds printings
+//! first, then every other canonical printing in set release order and collector-number
+//! order. Never hard-code numeric ids; resolve them with [`resolve_printing`].
 
 pub mod author;
-pub mod tier1a_dragapult_alakazam;
-pub mod tier1b_dark_psychic_techs;
-pub mod tier1b_fighting_rock_mega;
-pub mod tier1b_grass_tera_box;
-pub mod tier2a_dusknoir_psychic_techs;
-pub mod tier2b_talonflame_rayquaza_fighting;
-pub mod tier2c_basic_box_dhelmise;
-pub mod tier2d_zoroark_sharpedo_dark;
-pub mod tier3a_rayquaza_zoroark_dark;
-pub mod tier3b_basic_box_bolt;
-pub mod tier3c_meganium_hydrapple_grass;
-pub mod tier3d_excadrill_metal_techs;
-pub mod tier3e_crustle_water_festival;
-pub mod tier3f_beedrill_grimmsnarl_support;
-pub mod tier3g_charizard_ceruledge_yanmega;
-pub mod tier3h_ethan_cynthia_core;
-pub mod tier3i_rocket_core;
-pub mod tier3j_trainers_and_techs;
-pub mod tier3k_hop_iono_lightning;
-pub mod tier3l_mega_and_misc_techs;
-pub mod tier4a_rocket_and_festival_m7b;
-pub mod tier4b_special_energy_and_checkup_m7b;
-pub mod tier4c_arboliva_okidogi_lopunny_gengar;
-pub mod tier4d_chandelure_noctowl_eevee_trainers;
-pub mod tier4e_bellibolt_dragonite_hydreigon_abomasnow;
-pub mod tier4f_archaludon_mamoswine_doublade_cinccino;
-pub mod tier4g_decidueye_palafin_eelektross_sinistcha;
-pub mod tier4h_azumarill_slaking_slowking;
-pub mod tier4i_misc_basics_and_evos;
-pub mod tier4j_remaining_trainers;
-pub mod tier5a_top_trainers_and_stadiums;
-pub mod tier5b_remaining_trainers_tools_stadiums;
-pub mod tier5c_tail_trainers_and_tyme;
-mod tier5d_grass_megas_and_sinistcha;
-pub mod tier5e_eevee_box_and_megas;
-mod tier5f_metal_rocket_and_fighting;
-pub mod tier5g_ghost_fire_psychic;
-pub mod tier5h_lightning_water_dragon;
-mod tier5i_colorless_water_tail;
+pub mod decklist;
+pub mod sets;
+#[cfg(test)]
+pub(crate) mod test_harness;
 pub mod worlds_2026;
 
 pub use author::compile_standard_card_pool;
@@ -66,17 +54,11 @@ pub mod traits {
 }
 
 
-pub mod decklist;
-#[cfg(test)]
-pub(crate) mod test_harness;
-mod worlds_2026_entries;
-
 pub use decklist::{
     DecklistError, DecklistLine, ResolvedDeck, WORLDS_2026_CASSIRAGA_ALAKAZAM_DECKLIST,
     WORLDS_2026_HEDRICK_DRAGAPULT_DECKLIST, parse_and_validate_standard_deck, parse_decklist,
     resolve_card_index,
 };
-pub use worlds_2026_entries::{PRINTING_ALIASES, V01_WORLDS_2026_CARDS};
 
 use prizeline_dsl::{
     CardSupertype, CreatureStage, EffectCategory, ElementType, EnergyKind, RulingRef, TrainerKind,
@@ -178,219 +160,26 @@ pub(crate) const fn alias(
     }
 }
 
-struct CardShard {
-    entries: &'static [StandardCardEntry],
-    aliases: &'static [PrintingAlias],
-    author_card:
-        fn(&StandardCardEntry) -> Option<Result<author::CardDraft, prizeline_dsl::BuildError>>,
-}
-
-const SHARDS: &[CardShard] = &[
-    CardShard {
-        entries: V01_WORLDS_2026_CARDS,
-        aliases: &[],
-        author_card: worlds_2026::author_card,
-    },
-    CardShard {
-        entries: tier1a_dragapult_alakazam::ENTRIES,
-        aliases: tier1a_dragapult_alakazam::PRINTING_ALIASES,
-        author_card: tier1a_dragapult_alakazam::author_card,
-    },
-    CardShard {
-        entries: tier1b_fighting_rock_mega::ENTRIES,
-        aliases: tier1b_fighting_rock_mega::PRINTING_ALIASES,
-        author_card: tier1b_fighting_rock_mega::author_card,
-    },
-    CardShard {
-        entries: tier1b_grass_tera_box::ENTRIES,
-        aliases: tier1b_grass_tera_box::PRINTING_ALIASES,
-        author_card: tier1b_grass_tera_box::author_card,
-    },
-    CardShard {
-        entries: tier1b_dark_psychic_techs::ENTRIES,
-        aliases: tier1b_dark_psychic_techs::PRINTING_ALIASES,
-        author_card: tier1b_dark_psychic_techs::author_card,
-    },
-    CardShard {
-        entries: tier2a_dusknoir_psychic_techs::ENTRIES,
-        aliases: tier2a_dusknoir_psychic_techs::PRINTING_ALIASES,
-        author_card: tier2a_dusknoir_psychic_techs::author_card,
-    },
-    CardShard {
-        entries: tier2b_talonflame_rayquaza_fighting::ENTRIES,
-        aliases: tier2b_talonflame_rayquaza_fighting::PRINTING_ALIASES,
-        author_card: tier2b_talonflame_rayquaza_fighting::author_card,
-    },
-    CardShard {
-        entries: tier2c_basic_box_dhelmise::ENTRIES,
-        aliases: tier2c_basic_box_dhelmise::PRINTING_ALIASES,
-        author_card: tier2c_basic_box_dhelmise::author_card,
-    },
-    CardShard {
-        entries: tier2d_zoroark_sharpedo_dark::ENTRIES,
-        aliases: tier2d_zoroark_sharpedo_dark::PRINTING_ALIASES,
-        author_card: tier2d_zoroark_sharpedo_dark::author_card,
-    },
-    CardShard {
-        entries: tier3a_rayquaza_zoroark_dark::ENTRIES,
-        aliases: tier3a_rayquaza_zoroark_dark::PRINTING_ALIASES,
-        author_card: tier3a_rayquaza_zoroark_dark::author_card,
-    },
-    CardShard {
-        entries: tier3b_basic_box_bolt::ENTRIES,
-        aliases: tier3b_basic_box_bolt::PRINTING_ALIASES,
-        author_card: tier3b_basic_box_bolt::author_card,
-    },
-    CardShard {
-        entries: tier3c_meganium_hydrapple_grass::ENTRIES,
-        aliases: tier3c_meganium_hydrapple_grass::PRINTING_ALIASES,
-        author_card: tier3c_meganium_hydrapple_grass::author_card,
-    },
-    CardShard {
-        entries: tier3d_excadrill_metal_techs::ENTRIES,
-        aliases: tier3d_excadrill_metal_techs::PRINTING_ALIASES,
-        author_card: tier3d_excadrill_metal_techs::author_card,
-    },
-    CardShard {
-        entries: tier3e_crustle_water_festival::ENTRIES,
-        aliases: tier3e_crustle_water_festival::PRINTING_ALIASES,
-        author_card: tier3e_crustle_water_festival::author_card,
-    },
-    CardShard {
-        entries: tier3f_beedrill_grimmsnarl_support::ENTRIES,
-        aliases: tier3f_beedrill_grimmsnarl_support::PRINTING_ALIASES,
-        author_card: tier3f_beedrill_grimmsnarl_support::author_card,
-    },
-    CardShard {
-        entries: tier3g_charizard_ceruledge_yanmega::ENTRIES,
-        aliases: tier3g_charizard_ceruledge_yanmega::PRINTING_ALIASES,
-        author_card: tier3g_charizard_ceruledge_yanmega::author_card,
-    },
-    CardShard {
-        entries: tier3h_ethan_cynthia_core::ENTRIES,
-        aliases: tier3h_ethan_cynthia_core::PRINTING_ALIASES,
-        author_card: tier3h_ethan_cynthia_core::author_card,
-    },
-    CardShard {
-        entries: tier3i_rocket_core::ENTRIES,
-        aliases: tier3i_rocket_core::PRINTING_ALIASES,
-        author_card: tier3i_rocket_core::author_card,
-    },
-    CardShard {
-        entries: tier3j_trainers_and_techs::ENTRIES,
-        aliases: tier3j_trainers_and_techs::PRINTING_ALIASES,
-        author_card: tier3j_trainers_and_techs::author_card,
-    },
-    CardShard {
-        entries: tier3k_hop_iono_lightning::ENTRIES,
-        aliases: tier3k_hop_iono_lightning::PRINTING_ALIASES,
-        author_card: tier3k_hop_iono_lightning::author_card,
-    },
-    CardShard {
-        entries: tier3l_mega_and_misc_techs::ENTRIES,
-        aliases: tier3l_mega_and_misc_techs::PRINTING_ALIASES,
-        author_card: tier3l_mega_and_misc_techs::author_card,
-    },
-    CardShard {
-        entries: tier4a_rocket_and_festival_m7b::ENTRIES,
-        aliases: tier4a_rocket_and_festival_m7b::PRINTING_ALIASES,
-        author_card: tier4a_rocket_and_festival_m7b::author_card,
-    },
-    CardShard {
-        entries: tier4b_special_energy_and_checkup_m7b::ENTRIES,
-        aliases: tier4b_special_energy_and_checkup_m7b::PRINTING_ALIASES,
-        author_card: tier4b_special_energy_and_checkup_m7b::author_card,
-    },
-    CardShard {
-        entries: tier4c_arboliva_okidogi_lopunny_gengar::ENTRIES,
-        aliases: tier4c_arboliva_okidogi_lopunny_gengar::PRINTING_ALIASES,
-        author_card: tier4c_arboliva_okidogi_lopunny_gengar::author_card,
-    },
-    CardShard {
-        entries: tier4d_chandelure_noctowl_eevee_trainers::ENTRIES,
-        aliases: tier4d_chandelure_noctowl_eevee_trainers::PRINTING_ALIASES,
-        author_card: tier4d_chandelure_noctowl_eevee_trainers::author_card,
-    },
-    CardShard {
-        entries: tier4e_bellibolt_dragonite_hydreigon_abomasnow::ENTRIES,
-        aliases: tier4e_bellibolt_dragonite_hydreigon_abomasnow::PRINTING_ALIASES,
-        author_card: tier4e_bellibolt_dragonite_hydreigon_abomasnow::author_card,
-    },
-    CardShard {
-        entries: tier4f_archaludon_mamoswine_doublade_cinccino::ENTRIES,
-        aliases: tier4f_archaludon_mamoswine_doublade_cinccino::PRINTING_ALIASES,
-        author_card: tier4f_archaludon_mamoswine_doublade_cinccino::author_card,
-    },
-    CardShard {
-        entries: tier4g_decidueye_palafin_eelektross_sinistcha::ENTRIES,
-        aliases: tier4g_decidueye_palafin_eelektross_sinistcha::PRINTING_ALIASES,
-        author_card: tier4g_decidueye_palafin_eelektross_sinistcha::author_card,
-    },
-    CardShard {
-        entries: tier4h_azumarill_slaking_slowking::ENTRIES,
-        aliases: tier4h_azumarill_slaking_slowking::PRINTING_ALIASES,
-        author_card: tier4h_azumarill_slaking_slowking::author_card,
-    },
-    CardShard {
-        entries: tier4i_misc_basics_and_evos::ENTRIES,
-        aliases: tier4i_misc_basics_and_evos::PRINTING_ALIASES,
-        author_card: tier4i_misc_basics_and_evos::author_card,
-    },
-    CardShard {
-        entries: tier4j_remaining_trainers::ENTRIES,
-        aliases: tier4j_remaining_trainers::PRINTING_ALIASES,
-        author_card: tier4j_remaining_trainers::author_card,
-    },
-    CardShard {
-        entries: tier5a_top_trainers_and_stadiums::ENTRIES,
-        aliases: tier5a_top_trainers_and_stadiums::PRINTING_ALIASES,
-        author_card: tier5a_top_trainers_and_stadiums::author_card,
-    },
-    CardShard {
-        entries: tier5b_remaining_trainers_tools_stadiums::ENTRIES,
-        aliases: tier5b_remaining_trainers_tools_stadiums::PRINTING_ALIASES,
-        author_card: tier5b_remaining_trainers_tools_stadiums::author_card,
-    },
-    CardShard {
-        entries: tier5c_tail_trainers_and_tyme::ENTRIES,
-        aliases: tier5c_tail_trainers_and_tyme::PRINTING_ALIASES,
-        author_card: tier5c_tail_trainers_and_tyme::author_card,
-    },
-    tier5d_grass_megas_and_sinistcha::SHARD,
-    CardShard {
-        entries: tier5e_eevee_box_and_megas::ENTRIES,
-        aliases: tier5e_eevee_box_and_megas::PRINTING_ALIASES,
-        author_card: tier5e_eevee_box_and_megas::author_card,
-    },
-    CardShard {
-        entries: tier5f_metal_rocket_and_fighting::ENTRIES,
-        aliases: tier5f_metal_rocket_and_fighting::PRINTING_ALIASES,
-        author_card: tier5f_metal_rocket_and_fighting::author_card,
-    },
-    CardShard {
-        entries: tier5g_ghost_fire_psychic::ENTRIES,
-        aliases: tier5g_ghost_fire_psychic::PRINTING_ALIASES,
-        author_card: tier5g_ghost_fire_psychic::author_card,
-    },
-    CardShard {
-        entries: tier5h_lightning_water_dragon::ENTRIES,
-        aliases: tier5h_lightning_water_dragon::PRINTING_ALIASES,
-        author_card: tier5h_lightning_water_dragon::author_card,
-    },
-    CardShard {
-        entries: tier5i_colorless_water_tail::ENTRIES,
-        aliases: tier5i_colorless_water_tail::PRINTING_ALIASES,
-        author_card: tier5i_colorless_water_tail::author_card,
-    },
-];
-
-/// The dense definition index follows shard order, starting with the Worlds pool.
+/// Every canonical printing in dense `CardDefId` order.
+///
+/// The 42 pinned Worlds 2026 printings come first, so their indices match the pinned Worlds
+/// pool (`worlds_2026::compile_worlds_2026_card_pool`); every other printing follows in
+/// [`sets::SETS`] order, then collector-number order within its set.
 pub fn all_standard_cards() -> &'static [StandardCardEntry] {
     static CARDS: std::sync::OnceLock<Vec<StandardCardEntry>> = std::sync::OnceLock::new();
     CARDS.get_or_init(|| {
-        SHARDS
+        let pinned = worlds_2026::WORLDS_2026_PRINTINGS;
+        let in_sets = || sets::SETS.iter().flat_map(|set| set.entries);
+        let pinned_entry = |&(set, number): &(&str, &str)| {
+            in_sets()
+                .find(|e| e.canonical_set == set && e.canonical_number == number)
+                .expect("pinned Worlds 2026 printing is registered")
+        };
+        pinned
             .iter()
-            .flat_map(|shard| shard.entries.iter().cloned())
+            .map(pinned_entry)
+            .chain(in_sets().filter(|e| !pinned.contains(&(e.canonical_set, e.canonical_number))))
+            .cloned()
             .collect()
     })
 }
@@ -403,26 +192,14 @@ pub fn resolve_printing(printing: &PrintingId) -> Option<usize> {
                 && entry.canonical_number.eq_ignore_ascii_case(number)
         })
     };
-    let matches = |set: &str, number: &str| {
-        set.eq_ignore_ascii_case(&printing.set_code)
-            && number.eq_ignore_ascii_case(&printing.collector_number)
-    };
     if let Some(idx) = canonical_index(&printing.set_code, &printing.collector_number) {
         return Some(idx);
     }
-    if let Some(alias) = SHARDS
-        .iter()
-        .flat_map(|shard| shard.aliases)
-        .find(|a| matches(a.set, a.number))
-    {
-        return canonical_index(alias.canonical_set, alias.canonical_number);
-    }
-    let &(_, _, name) = PRINTING_ALIASES
-        .iter()
-        .find(|&&(set, number, _)| matches(set, number))?;
-    V01_WORLDS_2026_CARDS
-        .iter()
-        .position(|entry| entry.canonical_name == name)
+    let alias = sets::all_aliases().find(|a| {
+        a.set.eq_ignore_ascii_case(&printing.set_code)
+            && a.number.eq_ignore_ascii_case(&printing.collector_number)
+    })?;
+    canonical_index(alias.canonical_set, alias.canonical_number)
 }
 
 pub fn lookup_card(printing: &PrintingId) -> Option<&'static StandardCardEntry> {
@@ -436,8 +213,7 @@ pub fn printing_catalog() -> std::collections::BTreeMap<String, String> {
     let keys = all_standard_cards()
         .iter()
         .map(|e| (e.canonical_set, e.canonical_number))
-        .chain(SHARDS.iter().flat_map(|s| s.aliases).map(|a| (a.set, a.number)))
-        .chain(PRINTING_ALIASES.iter().map(|&(set, number, _)| (set, number)));
+        .chain(sets::all_aliases().map(|a| (a.set, a.number)));
     let mut out = std::collections::BTreeMap::new();
     for (set, number) in keys {
         let printing = PrintingId::new(set, number);
@@ -508,7 +284,7 @@ mod tests {
             union.insert(idx);
         }
         assert_eq!(union.len(), 42);
-        assert_eq!(V01_WORLDS_2026_CARDS.len(), 42);
+        assert_eq!(worlds_2026::worlds_2026_cards().len(), 42);
     }
 
     #[test]
@@ -518,14 +294,9 @@ mod tests {
             let key = format!("{}-{}", entry.canonical_set.to_ascii_uppercase(), entry.canonical_number);
             assert!(catalog.contains_key(&key), "{key}");
         }
-        let alias_count = SHARDS.iter().map(|s| s.aliases.len()).sum::<usize>() + PRINTING_ALIASES.len();
+        let alias_count = sets::all_aliases().count();
         assert!(alias_count > 0);
-        for (set, number) in SHARDS
-            .iter()
-            .flat_map(|s| s.aliases)
-            .map(|a| (a.set, a.number))
-            .chain(PRINTING_ALIASES.iter().map(|&(set, number, _)| (set, number)))
-        {
+        for (set, number) in sets::all_aliases().map(|a| (a.set, a.number)) {
             assert!(catalog.contains_key(&format!("{}-{number}", set.to_ascii_uppercase())));
         }
         for (key, value) in &catalog {

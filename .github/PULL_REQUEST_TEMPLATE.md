@@ -14,7 +14,7 @@
 
 <!-- list each printing as "SET NUM", plus any reprint aliases. -->
 
-- [ ] each new definition has a `Verified` citation naming its printing in the shard's format, with a note in my own words
+- [ ] each new definition has a `Verified` citation naming its printing in its set module's format, with a note in my own words
 - [ ] tests cover import, printed stats, and behavior, including the case any cited ruling settles
 - [ ] soak smoke run finished without errors: `cargo run --release -p prizeline-cli -- soak --games 20000 --threads 4`
 - [ ] new builder operations needed: none <!-- or list them and link the issue where they were agreed -->

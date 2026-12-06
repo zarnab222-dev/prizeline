@@ -1,7 +1,7 @@
 //! Shared Standard card authoring and verified pool compilation.
 
 use crate::{
-    CardShard, SHARDS,
+    StandardCardEntry,
     worlds_2026::{CompiledCardPool, Worlds2026Error, render_card_text},
 };
 use prizeline_core::spec::EnergyProvision;
@@ -19,28 +19,34 @@ use prizeline_dsl::{
 const PROGRAM_BACKED_ABILITY: SimpleEffect = SimpleEffect::Draw { count: 0 };
 
 pub fn compile_standard_card_pool() -> Result<CompiledCardPool, Worlds2026Error> {
-    compile_shards(SHARDS)
+    compile_cards(crate::all_standard_cards())
 }
 
-pub(super) fn compile_shards(shards: &[CardShard]) -> Result<CompiledCardPool, Worlds2026Error> {
+/// Compile `cards` into a dense pool where `card_defs[i].id == CardDefId(i)`.
+pub(crate) fn compile_cards(cards: &[StandardCardEntry]) -> Result<CompiledCardPool, Worlds2026Error> {
+    compile_cards_with(cards, crate::sets::author_card)
+}
+
+/// [`compile_cards`] with an explicit authoring function (tests inject synthetic printings).
+pub(crate) fn compile_cards_with(
+    cards: &[StandardCardEntry],
+    author_card: impl Fn(&StandardCardEntry) -> Option<Result<CardDraft, BuildError>>,
+) -> Result<CompiledCardPool, Worlds2026Error> {
     let mut species = std::collections::HashMap::new();
-    for (idx, entry) in shards.iter().flat_map(|s| s.entries).enumerate() {
+    for (idx, entry) in cards.iter().enumerate() {
         species
             .entry(entry.canonical_name)
             .or_insert(idx as u16 + 1);
     }
-    let entries = shards
-        .iter()
-        .flat_map(|s| s.entries.iter().map(move |entry| (s, entry)));
     let mut predicates = prizeline_core::predicates::Predicates::default();
     let mut registry = ProgramRegistry::new();
-    let card_count = shards.iter().map(|s| s.entries.len()).sum();
+    let card_count = cards.len();
     let mut card_defs = Vec::with_capacity(card_count);
     let mut card_text = Vec::with_capacity(card_count);
 
-    for (idx, (shard, entry)) in entries.enumerate() {
+    for (idx, entry) in cards.iter().enumerate() {
         let card = entry.canonical_name;
-        let draft = authored_card(shard, entry, &mut predicates)?;
+        let draft = authored_card(&author_card, entry, &mut predicates)?;
 
         let evolves_from_species = match draft.evolves_from {
             None => None,
@@ -168,12 +174,12 @@ pub(super) fn compile_shards(shards: &[CardShard]) -> Result<CompiledCardPool, W
 }
 
 fn authored_card(
-    shard: &CardShard,
-    entry: &crate::StandardCardEntry,
+    author_card: &impl Fn(&StandardCardEntry) -> Option<Result<CardDraft, BuildError>>,
+    entry: &StandardCardEntry,
     predicates: &mut prizeline_core::predicates::Predicates,
 ) -> Result<CardDraft, Worlds2026Error> {
     let card = entry.canonical_name;
-    let draft = (shard.author_card)(entry)
+    let draft = author_card(entry)
         .ok_or(Worlds2026Error::UnauthoredCard { card })?
         .map_err(|err| Worlds2026Error::Build { card, err })?;
     if let Some(compile) = draft.with_predicates {
@@ -406,29 +412,29 @@ const fn to_core_energy_kind(k: prizeline_dsl::EnergyKind) -> EnergyKind {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{StandardCardEntry, V01_WORLDS_2026_CARDS};
+    use crate::worlds_2026::worlds_2026_cards;
 
     #[test]
     fn second_printing_shares_species_but_uses_its_own_draft_and_metadata() {
-        const EXTRA: &[StandardCardEntry] = &[StandardCardEntry {
+        let extra = [StandardCardEntry {
             canonical_number: "test",
             provenance: crate::card_ref("test", "synthetic second printing"),
             prize_value: 3,
             trait_mask: crate::traits::TRAIT_MEGA,
-            ..V01_WORLDS_2026_CARDS[0]
+            ..worlds_2026_cards()[0].clone()
         }];
-        let extra = CardShard {
-            entries: EXTRA,
-            aliases: &[],
-            author_card: |_| {
+        let cards: Vec<_> = worlds_2026_cards().iter().chain(&extra).cloned().collect();
+        let pool = compile_cards_with(&cards, |entry| {
+            if entry.canonical_number == "test" {
                 Some(Ok(CardDraft {
                     retreat: 4,
                     ..CardDraft::default()
                 }))
-            },
-        };
-        let shards = [CardShard { ..SHARDS[0] }, extra];
-        let pool = compile_shards(&shards).unwrap();
+            } else {
+                crate::sets::author_card(entry)
+            }
+        })
+        .unwrap();
         let first = &pool.card_defs[0];
         let second = pool.card_defs.last().unwrap();
         assert_ne!(first.id, second.id);
@@ -452,7 +458,7 @@ mod tests {
             assert_eq!(crate::resolve_printing(&printing), Some(idx));
             assert_eq!(pool.card_defs[idx].id, CardDefId(idx as u16));
         }
-        for alias in SHARDS.iter().flat_map(|s| s.aliases) {
+        for alias in crate::sets::all_aliases() {
             let printing = crate::PrintingId::new(alias.set, alias.number);
             let target = crate::lookup_card(&printing).expect("alias target must exist");
             assert_eq!(
