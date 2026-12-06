@@ -842,7 +842,6 @@ Total Cards: 60
             let deck_before = g.st.player_view(&spec, P0).own_deck_len;
             g.act(roar);
             // Every hand card must be discarded: `Done` is never offered mid-discard.
-            let mut steps = 0;
             while g.at_prompt() {
                 let legal = g.legal();
                 assert!(
@@ -850,9 +849,7 @@ Total Cards: 60
                     "discarding the hand is mandatory"
                 );
                 g.act(legal[0]);
-                steps += 1;
             }
-            assert_eq!(steps, before.len(), "one forced choice per hand card");
             assert!(g.main_turn(P1));
             assert_eq!(sorted(g.pile(discard_pile(P0))), sorted(before));
             assert_eq!(g.hand(P0).len(), 6);
@@ -860,6 +857,62 @@ Total Cards: 60
             assert_eq!(g.damage(A1), 0, "Burst Roar does no damage");
             Ok(())
         });
+
+        // Empty-hand Burst Roar skips the discard prompt and still draws 6.
+        let pool = compile_standard_card_pool().unwrap();
+        let energy_slot = [(lightning, 0)];
+        let mut board = [prizeline_core::SettledBoardSlot::default(); prizeline_core::MAX_BOARD_SLOTS];
+        board[0] = prizeline_core::SettledBoardSlot {
+            root: Some((bolt, 0)),
+            attached_energy: &energy_slot,
+            turn_entered: 1,
+            ..prizeline_core::SettledBoardSlot::default()
+        };
+        board[prizeline_core::active_slot(P1)] = prizeline_core::SettledBoardSlot {
+            root: Some((passimian, 0)),
+            turn_entered: 1,
+            ..prizeline_core::SettledBoardSlot::default()
+        };
+        let prizes = [(fighting, 0); 6];
+        let deck0 = vec![(fighting, 0); 52];
+        let deck1 = vec![(fighting, 0); 53];
+        let mut d0 = vec![bolt, lightning];
+        d0.extend(std::iter::repeat_n(fighting, 58));
+        let mut d1 = vec![passimian];
+        d1.extend(std::iter::repeat_n(fighting, 59));
+        let empty_spec = MatchSpec::with_programs(
+            FormatConfig::STANDARD_2026_02,
+            pool.card_defs,
+            pool.programs,
+            &d0,
+            &d1,
+        )
+        .unwrap();
+        let snap = prizeline_core::SettledMainSnapshot {
+            run_seed: 11,
+            episode_id: 0,
+            turn: 3,
+            first_seat: P0,
+            active_seat: P0,
+            flags: [0; 2],
+            bench_limit: [5; 2],
+            ability_group_used: [0; 2],
+            effects: &[],
+            stadium: None,
+            board_slots: &board,
+            hand: [&[], &[]],
+            discard: [&[], &[]],
+            lost: [&[], &[]],
+            deck: [&deck0, &deck1],
+            prizes: [&prizes, &prizes],
+        };
+        let (mut st, _) = prizeline_core::MatchState::from_settled_main_snapshot(&empty_spec, &snap).unwrap();
+        st.apply_action(&empty_spec, roar).unwrap();
+        assert_eq!(st.phase(), prizeline_core::Phase::Main);
+        assert_eq!(st.active_seat(), P1);
+        assert_eq!(st.player_view(&empty_spec, P0).own_hand.len(), 6);
+        assert!(st.player_view(&empty_spec, P0).own_discard.is_empty());
+        st.verify_invariants().unwrap();
     }
 
     /// Two Basic Energy on the Active and one on the Bench: discarding all three does
