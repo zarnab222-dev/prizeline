@@ -618,9 +618,9 @@ mod tests {
                 (a.canonical_set, a.canonical_number)
             );
         }
-        // Blocked printings stay unregistered rather than approximated.
+        // Deferred printings are authored in later Wave 6 shards, not tier3b.
         for (set, number) in [("SCR", "118"), ("SSP", "167")] {
-            assert!(lookup_card(&PrintingId::new(set, number)).is_none());
+            assert!(!ENTRIES.iter().any(|e| e.canonical_set == set && e.canonical_number == number));
         }
     }
 

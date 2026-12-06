@@ -148,6 +148,12 @@ pub fn render_condition(cond: Condition) -> String {
             ),
             None => format!("this creature has at least {min} Energy units attached"),
         },
+        Condition::CanMoveEnergy { src, dst, energy } => format!(
+            "you can move {} from {} to {}",
+            render_card_filter(energy),
+            render_board_filter(src),
+            render_board_filter(dst),
+        ),
     }
 }
 

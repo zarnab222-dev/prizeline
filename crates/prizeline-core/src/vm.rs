@@ -863,6 +863,13 @@ impl MatchState {
                 };
                 units >= u16::from(min)
             }
+            Condition::CanMoveEnergy { src, dst, energy } => {
+                let ins = Instr::MoveEnergyBetween { src, dst, energy, max: 1 };
+                seat_slot_range(seat).any(|s| {
+                    self.energy_move_source(spec, ins, s)
+                        && seat_slot_range(seat).any(|d| self.energy_move_dest(spec, ins, s, d))
+                })
+            }
         }
     }
 
@@ -1996,17 +2003,11 @@ impl MatchState {
                 | Instr::MoveAttachedEnergy { .. } => {
                     let opp = matches!(ins, Instr::MoveOppActiveEnergyToBench | Instr::MoveOppEnergyBetweenOppSlots);
                     let seat = if opp { actor.opponent() } else { actor };
-                    let has_dest = if opp {
-                        seat_slot_range(seat).any(|s| {
-                            (ins == Instr::MoveOppEnergyBetweenOppSlots || !is_active_slot(s))
-                                && self.board[s].is_occupied()
-                        })
-                    } else {
-                        self.bench_count(seat) > 0
-                    };
-                    if has_dest
-                        && seat_slot_range(seat).any(|s| self.energy_move_source(spec, ins, s))
-                    {
+                    let has_pair = seat_slot_range(seat).any(|s| {
+                        self.energy_move_source(spec, ins, s)
+                            && seat_slot_range(seat).any(|d| self.energy_move_dest(spec, ins, s, d))
+                    });
+                    if has_pair {
                         if ins == Instr::MoveOppActiveEnergyToBench {
                             self.top_frame_mut().expect("vm frame").flags[4] =
                                 active_slot(seat) as u8;
@@ -3669,10 +3670,13 @@ impl MatchState {
                 } else {
                     actor
                 };
-                if frame.stage == 1 && matches!(ins, Instr::MoveEnergyBetween {..}) { list.push(Action::Done); }
+                if frame.stage == 1 && matches!(ins, Instr::MoveEnergyBetween {..}) && frame.flags[6] > 0 {
+                    list.push(Action::Done);
+                }
                 for s in seat_slot_range(seat) {
                     let eligible = if frame.stage == 1 {
                         self.energy_move_source(spec, ins, s)
+                            && seat_slot_range(seat).any(|d| self.energy_move_dest(spec, ins, s, d))
                     } else {
                         self.energy_move_dest(spec, ins, frame.flags[4] as usize, s)
                     };
@@ -4603,7 +4607,12 @@ impl MatchState {
                         let done = frame_copy.flags[6] + 1;
                         self.top_frame_mut().unwrap().flags[6] = done;
                         self.top_frame_mut().unwrap().flags[2] = done;
-                        if done < max && seat_slot_range(actor).any(|s| self.energy_move_source(spec, ins, s)) {
+                        if done < max
+                            && seat_slot_range(actor).any(|s| {
+                                self.energy_move_source(spec, ins, s)
+                                    && seat_slot_range(actor).any(|d| self.energy_move_dest(spec, ins, s, d))
+                            })
+                        {
                             self.prompt_vm(actor, PromptKind::VmChooseSlot, 1);
                             return;
                         }
@@ -11245,8 +11254,19 @@ mod tests {
         for _ in 0..4 {
             move_def_deck_to_bench(&mut st, &spec, Seat::P1, CardDefId(1));
         }
+        let move_cond = Condition::CanMoveEnergy {
+            src: BoardFilter::BenchOnly,
+            dst: BoardFilter::ActiveOnly,
+            energy: filter,
+        };
+        assert!(!ready_main_state(&spec, 3).eval_condition(&spec, actor, Some(0), 0, move_cond));
+        assert!(st.eval_condition(&spec, actor, Some(0), 0, move_cond));
         run_main_program(&mut st, &spec);
-        for _ in 0..2 {
+        assert!(!st.legal_actions(&spec).contains(&Action::Done));
+        for i in 0..2 {
+            if i == 1 {
+                assert!(st.legal_actions(&spec).contains(&Action::Done));
+            }
             selection_step(&mut st, &spec, Action::ChooseSlot { slot: bench as u8 });
             selection_step(
                 &mut st,

@@ -144,6 +144,11 @@ impl Predicates {
             | Condition::HostAttachedEnergyCardsAtLeast { filter, .. } => {
                 self.check_card(filter, PickDest::ActorHand)
             }
+            Condition::CanMoveEnergy { src, dst, energy } => {
+                self.check_board(src)?;
+                self.check_board(dst)?;
+                self.check_card(energy, PickDest::ActorHand)
+            }
             _ => Ok(()),
         }
     }

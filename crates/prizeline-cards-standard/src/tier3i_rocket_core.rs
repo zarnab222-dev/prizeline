@@ -774,7 +774,7 @@ mod tests {
             );
         }
         for (set, num) in [("DRI", "153"), ("DRI", "154")] {
-            assert_eq!(resolve_printing(&PrintingId::new(set, num)), None);
+            assert!(!ENTRIES.iter().any(|e| e.canonical_set == set && e.canonical_number == num));
         }
     }
 

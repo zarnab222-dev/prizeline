@@ -217,6 +217,12 @@ pub enum Condition {
         element: Option<Element>,
         min: u8,
     },
+    /// Actor has a source slot matching `src` with an attached Energy matching `energy` and a distinct destination slot matching `dst`.
+    CanMoveEnergy {
+        src: BoardFilter,
+        dst: BoardFilter,
+        energy: CardFilter,
+    },
 }
 
 /// Reactive trigger timing windows (pinned to Standard2026_02 deferral semantics).
