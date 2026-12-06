@@ -337,7 +337,7 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
                             b,
                             PickZone::Deck,
                             CardFilter::Any,
-                            0,
+                            1,
                             2,
                             PickDest::ActorHand,
                             false,
@@ -404,8 +404,7 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
                         .switch_active(Opponent);
                 })?),
                 attacks: vec![attack(cost_f(3), 210, |b| {
-                    b.deal_active_damage(210)
-                        .place_counters_on_seat_active(Actor, 7);
+                    b.deal_active_damage(210).self_attack_damage(70);
                 })?],
                 ..CardDraft::default()
             },
@@ -428,7 +427,7 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
             ("SSP", "175") => CardDraft {
                 trainer: Some(prog(|b| {
                     b.precondition(Condition::DeckNonEmpty(Actor))
-                        .bottom_deck_pick(
+                        .bottom_deck_pick_revealed(
                             7,
                             0,
                             1,
@@ -844,6 +843,7 @@ mod tests {
                     max: 1,
                     filter: CardFilter::AnyCreature,
                     rest_dest: TopDeckRest::ShuffleIntoDeck,
+                    reveal_public: true,
                 },
                 Instr::Halt,
             ]
@@ -872,10 +872,7 @@ mod tests {
             prog_of(hari.attacks[0].unwrap().program).instrs,
             vec![
                 Instr::DealActiveDamage { base: 210 },
-                Instr::PlaceCountersOnSeatActive {
-                    seat: RelSeat::Actor,
-                    counters: 7,
-                },
+                Instr::SelfAttackDamage { damage: 70 },
                 Instr::Halt,
             ]
         );
@@ -1115,6 +1112,10 @@ mod tests {
                             d.act(Action::ChooseCount { count: 0 });
                         } else if d.legal().contains(&Action::ChooseCount { count: 1 }) {
                             d.act(Action::ChooseCount { count: 1 });
+                            assert!(
+                                !d.legal().contains(&Action::Done),
+                                "seed {seed}: accepted unrestricted Talon Hunt search must take at least 1 card"
+                            );
                             for _ in 0..2 {
                                 if let Some(pick_act) = d
                                     .legal()
@@ -1433,6 +1434,10 @@ mod tests {
                     d.act(Action::ChooseCardDef { def_id: first });
                     d.resolve_prompts();
                     assert_eq!(d.view(Seat::P0).own_hand.len(), hand_before + 1);
+                    assert!(
+                        d.view(Seat::P1).opp_revealed_hand.contains(&first),
+                        "seed {seed}: Dusk Ball must publicly reveal the chosen creature"
+                    );
                     dusk_verified += 1;
                 } else {
                     d.act(Action::Done);
