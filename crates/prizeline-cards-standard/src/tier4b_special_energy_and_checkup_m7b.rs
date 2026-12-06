@@ -271,55 +271,18 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 mod tests {
     use super::*;
     use crate::CardVerificationStatus;
+    use crate::test_harness::*;
     use crate::{
         PrintingId, all_standard_cards, compile_standard_card_pool,
         parse_and_validate_standard_deck, resolve_printing,
-        worlds_2026::{card_def_id, render_card_text, resolved_deck_def_ids},
+        worlds_2026::{render_card_text, resolved_deck_def_ids},
     };
     use prizeline_core::{
         Action, COND_CONFUSED, COND_POISONED, CardDefId, EnergyKind as CoreEnergyKind,
-        FormatConfig, MAX_BOARD_SLOTS, MatchSpec, MatchState, Phase, PlayerView, Seat,
-        SettledBoardSlot, SettledMainSnapshot, Supertype, TrainerKind as CoreTrainerKind,
-        active_slot,
+        FormatConfig, MatchSpec, Phase, Seat, SettledBoardSlot, Supertype,
+        TrainerKind as CoreTrainerKind,
     };
     use prizeline_dsl::{render_program_text, verify_program, verify_ruling_ref};
-
-    const OWN_BENCH: usize = active_slot(Seat::P0) + 1;
-    const OPP_ACTIVE: usize = active_slot(Seat::P1);
-    const OPP_BENCH: usize = OPP_ACTIVE + 1;
-    const ATTACK: Action = Action::Attack { attack_idx: 0 };
-
-    fn id(name: &str) -> CardDefId {
-        card_def_id(name).unwrap()
-    }
-
-    fn pid(set: &str, number: &str) -> CardDefId {
-        CardDefId(resolve_printing(&PrintingId::new(set, number)).unwrap() as u16)
-    }
-
-    fn card(name: &str) -> (CardDefId, i32) {
-        (id(name), 0)
-    }
-
-    fn cards(names: &[&str]) -> Vec<(CardDefId, i32)> {
-        names.iter().map(|n| card(n)).collect()
-    }
-
-    fn basic(name: &str) -> SettledBoardSlot<'static> {
-        SettledBoardSlot {
-            root: Some(card(name)),
-            turn_entered: 1,
-            ..SettledBoardSlot::default()
-        }
-    }
-
-    fn choose(name: &str) -> Action {
-        Action::ChooseCardDef { def_id: id(name) }
-    }
-
-    fn empty_board() -> [SettledBoardSlot<'static>; MAX_BOARD_SLOTS] {
-        [SettledBoardSlot::default(); MAX_BOARD_SLOTS]
-    }
 
     struct Setup<'a> {
         hand: &'a [&'a str],
@@ -336,105 +299,21 @@ mod tests {
         }
     }
 
-    struct Game {
-        spec: MatchSpec,
-        state: MatchState,
+    fn new_game(board: &Board<'_>) -> Game {
+        new_game_with(board, &Setup::default())
     }
 
-    impl Game {
-        fn new(board: &[SettledBoardSlot<'_>; MAX_BOARD_SLOTS]) -> Self {
-            Self::with(board, &Setup::default())
-        }
+    /// Settled turn-3 Main phase for P0; decks are padded with Psychic Energy.
+    fn new_game_with(board: &Board<'_>, setup: &Setup<'_>) -> Game {
+        let mut pos = Position::on(*board);
+        pos.run_seed = 23;
+        pos.hand[0] = cards(setup.hand);
+        pos.prizes = setup.prizes.map(|n| vec![pos.filler; n]);
+        pos.game()
+    }
 
-        /// Settled turn-3 Main phase for P0; decks are padded with Psychic Energy.
-        fn with(board: &[SettledBoardSlot<'_>; MAX_BOARD_SLOTS], setup: &Setup<'_>) -> Self {
-            let filler = card("Psychic Energy");
-            let prizes = [vec![filler; setup.prizes[0]], vec![filler; setup.prizes[1]]];
-            let hands = [cards(setup.hand), Vec::new()];
-            let build = |seat: usize, slots: &[SettledBoardSlot<'_>]| {
-                let in_play = slots
-                    .iter()
-                    .flat_map(|slot| {
-                        slot.root
-                            .iter()
-                            .chain(slot.under_evolutions)
-                            .chain(slot.attached_energy)
-                            .chain(slot.attached_tools)
-                    })
-                    .copied()
-                    .collect::<Vec<_>>();
-                let pile =
-                    vec![filler; 60 - in_play.len() - prizes[seat].len() - hands[seat].len()];
-                let defs = in_play
-                    .iter()
-                    .chain(&prizes[seat])
-                    .chain(&hands[seat])
-                    .chain(&pile)
-                    .map(|&(def, _)| def)
-                    .collect::<Vec<_>>();
-                (defs, pile)
-            };
-            let (p0, pile0) = build(0, &board[..OPP_ACTIVE]);
-            let (p1, pile1) = build(1, &board[OPP_ACTIVE..]);
-            let pool = compile_standard_card_pool().unwrap();
-            let spec = MatchSpec::with_programs(
-                FormatConfig::STANDARD_2026_02,
-                pool.card_defs,
-                pool.programs,
-                &p0,
-                &p1,
-            )
-            .unwrap();
-            let snapshot = SettledMainSnapshot {
-                run_seed: 23,
-                episode_id: 0,
-                turn: 3,
-                first_seat: Seat::P0,
-                active_seat: Seat::P0,
-                flags: [0; 2],
-                bench_limit: [5; 2],
-                ability_group_used: [0; 2],
-                effects: &[],
-                stadium: None,
-                stadium_partner: None,
-                second_attack_only: false,
-                board_slots: board,
-                hand: [&hands[0], &hands[1]],
-                discard: [&[]; 2],
-                lost: [&[]; 2],
-                deck: [&pile0, &pile1],
-                prizes: [&prizes[0], &prizes[1]],
-            };
-            let (state, _) = MatchState::from_settled_main_snapshot(&spec, &snapshot).unwrap();
-            Self { spec, state }
-        }
-
-        fn view(&self) -> PlayerView {
-            self.state.player_view(&self.spec, Seat::P0)
-        }
-
-        fn legal(&self, action: Action) -> bool {
-            self.state.legal_actions(&self.spec).contains(&action)
-        }
-
-        fn act(&mut self, action: Action) {
-            self.state
-                .apply_action(&self.spec, action)
-                .unwrap_or_else(|err| panic!("{action:?}: {err:?}"));
-            self.state.verify_invariants().unwrap();
-        }
-
-        fn slot(&self, slot: usize) -> prizeline_core::BoardSlotView {
-            self.view().board[slot].clone().expect("occupied slot")
-        }
-
-        fn damage(&self, slot: usize) -> u16 {
-            self.slot(slot).damage
-        }
-
-        fn retreat(&self, slot: usize) -> u8 {
-            self.state.effective_retreat_cost(&self.spec, slot)
-        }
+    fn retreat(game: &Game, slot: usize) -> u8 {
+        game.state.effective_retreat_cost(&game.spec, slot)
     }
 
     #[test]
@@ -626,25 +505,25 @@ mod tests {
             special_conditions: COND_POISONED,
             ..basic("Rellor")
         };
-        board[OPP_ACTIVE] = basic("Dhelmise");
+        board[OPP] = basic("Dhelmise");
         let setup = Setup {
             hand: &["Bubbly Water Energy"],
             ..Setup::default()
         };
-        let mut g = Game::with(&board, &setup);
+        let mut g = new_game_with(&board, &setup);
         g.act(Action::AttachEnergy {
             def_id: id("Bubbly Water Energy"),
             slot: 0,
         });
         assert_eq!(g.slot(0).special_conditions, 0);
         // It alone pays Snorunt's [W] attack.
-        assert!(g.legal(ATTACK));
+        assert!(g.legal(ATTACK_0));
         // Poison is gone, so Checkup places nothing on the Water Active.
         g.act(Action::EndTurn);
         assert_eq!(g.damage(0), 0);
 
         // A Grass host keeps its conditions.
-        let mut g = Game::with(&board, &setup);
+        let mut g = new_game_with(&board, &setup);
         g.act(Action::AttachEnergy {
             def_id: id("Bubbly Water Energy"),
             slot: OWN_BENCH as u8,
@@ -661,20 +540,20 @@ mod tests {
             attached_energy: &volt,
             ..basic("Tapu Koko ex")
         };
-        board[OPP_ACTIVE] = basic("Dhelmise");
-        let mut g = Game::new(&board);
-        g.act(ATTACK);
-        assert_eq!(g.damage(OPP_ACTIVE), 60 + 20);
+        board[OPP] = basic("Dhelmise");
+        let mut g = new_game(&board);
+        g.act(ATTACK_0);
+        assert_eq!(g.damage(OPP), 60 + 20);
 
         board[0].attached_energy = &plain;
-        let mut g = Game::new(&board);
-        g.act(ATTACK);
-        assert_eq!(g.damage(OPP_ACTIVE), 60);
+        let mut g = new_game(&board);
+        g.act(ATTACK_0);
+        assert_eq!(g.damage(OPP), 60);
 
         // Voltaic alone pays the Lightning requirement (it provides Lightning while attached).
         let only = [card("Voltaic Lightning Energy"), card("Psychic Energy")];
         board[0].attached_energy = &only;
-        assert!(Game::new(&board).legal(ATTACK));
+        assert!(new_game(&board).legal(ATTACK_0));
 
         // A Grass host gains nothing even though the card is attached.
         let rellor = [card("Voltaic Lightning Energy")];
@@ -682,19 +561,19 @@ mod tests {
             attached_energy: &rellor,
             ..basic("Rellor")
         };
-        let mut g = Game::new(&board);
-        g.act(ATTACK);
-        assert_eq!(g.damage(OPP_ACTIVE), 30);
+        let mut g = new_game(&board);
+        g.act(ATTACK_0);
+        assert_eq!(g.damage(OPP), 30);
 
         // Applied before Weakness: Lightning into a Lightning-weak Active doubles 60 + 20.
         board[0] = SettledBoardSlot {
             attached_energy: &volt,
             ..basic("Tapu Koko ex")
         };
-        board[OPP_ACTIVE] = basic("Mega Skarmory ex");
-        let mut g = Game::new(&board);
-        g.act(ATTACK);
-        assert_eq!(g.damage(OPP_ACTIVE), (60 + 20) * 2);
+        board[OPP] = basic("Mega Skarmory ex");
+        let mut g = new_game(&board);
+        g.act(ATTACK_0);
+        assert_eq!(g.damage(OPP), (60 + 20) * 2);
     }
 
     #[test]
@@ -706,14 +585,14 @@ mod tests {
             attached_energy: &metal,
             ..basic("Rellor")
         };
-        board[OPP_ACTIVE] = basic("Dhelmise");
-        let g = Game::new(&board);
-        assert_eq!((g.retreat(0), g.retreat(OWN_BENCH)), (1, 1));
+        board[OPP] = basic("Dhelmise");
+        let g = new_game(&board);
+        assert_eq!((retreat(&g, 0), retreat(&g, OWN_BENCH)), (1, 1));
 
         board[0].attached_energy = &metal;
         board[OWN_BENCH].attached_energy = &[];
-        let mut g = Game::new(&board);
-        assert_eq!(g.retreat(0), 0);
+        let mut g = new_game(&board);
+        assert_eq!(retreat(&g, 0), 0);
         g.act(Action::Retreat {
             bench_slot: OWN_BENCH as u8,
         });
@@ -735,7 +614,7 @@ mod tests {
             attached_energy: &three,
             ..basic("Fezandipiti ex")
         };
-        board[OPP_ACTIVE] = SettledBoardSlot {
+        board[OPP] = SettledBoardSlot {
             attached_energy: &shadow,
             ..basic("Yveltal")
         };
@@ -752,10 +631,10 @@ mod tests {
             (OPP_BENCH, Some(0)),
             (OPP_BENCH + 1, Some(100)),
             (OPP_BENCH + 2, Some(100)),
-            (OPP_ACTIVE, Some(100)),
+            (OPP, Some(100)),
         ] {
-            let mut g = Game::new(&board);
-            g.act(ATTACK);
+            let mut g = new_game(&board);
+            g.act(ATTACK_0);
             g.act(Action::ChooseSlot { slot: target as u8 });
             assert_eq!(
                 g.view().board[target].as_ref().map(|s| s.damage),
@@ -773,8 +652,11 @@ mod tests {
             attached_energy: &prism,
             ..basic("Ethan's Cyndaquil")
         };
-        board[OPP_ACTIVE] = basic("Dhelmise");
-        assert!(Game::new(&board).legal(ATTACK), "Prism pays [R] on a Basic");
+        board[OPP] = basic("Dhelmise");
+        assert!(
+            new_game(&board).legal(ATTACK_0),
+            "Prism pays [R] on a Basic"
+        );
 
         // Froslass needs [W][C]: Prism counts only as Colorless on a Stage 1.
         let snorunt = [card("Snorunt")];
@@ -785,12 +667,12 @@ mod tests {
             attached_energy: &two_prism,
             ..basic("Froslass")
         };
-        assert!(!Game::new(&board).legal(ATTACK));
+        assert!(!new_game(&board).legal(ATTACK_0));
         board[0].attached_energy = &water_prism;
-        let mut g = Game::new(&board);
-        assert!(g.legal(ATTACK));
-        g.act(ATTACK);
-        assert_eq!(g.damage(OPP_ACTIVE), 60);
+        let mut g = new_game(&board);
+        assert!(g.legal(ATTACK_0));
+        g.act(ATTACK_0);
+        assert_eq!(g.damage(OPP), 60);
     }
 
     #[test]
@@ -801,11 +683,11 @@ mod tests {
             attached_energy: &energy,
             ..basic("Ethan's Cyndaquil")
         };
-        board[OPP_ACTIVE] = basic("Dhelmise");
+        board[OPP] = basic("Dhelmise");
 
         // Discarding Boomerang through the attack's own effect: it comes straight back.
-        let mut g = Game::new(&board);
-        g.act(ATTACK);
+        let mut g = new_game(&board);
+        g.act(ATTACK_0);
         assert!(g.legal(choose("Boomerang Energy")) && g.legal(choose("Fire Energy")));
         g.act(choose("Boomerang Energy"));
         let v = g.view();
@@ -816,11 +698,11 @@ mod tests {
         let mut expected = vec![id("Fire Energy"), id("Boomerang Energy")];
         expected.sort();
         assert_eq!(attached, expected);
-        assert_eq!(g.damage(OPP_ACTIVE), 30);
+        assert_eq!(g.damage(OPP), 30);
 
         // Discarding the other card leaves Boomerang attached and the Fire Energy discarded.
-        let mut g = Game::new(&board);
-        g.act(ATTACK);
+        let mut g = new_game(&board);
+        g.act(ATTACK_0);
         g.act(choose("Fire Energy"));
         assert_eq!(g.view().own_discard, [id("Fire Energy")]);
         assert_eq!(g.slot(0).attached_energy, [id("Boomerang Energy")]);
@@ -832,7 +714,7 @@ mod tests {
             ..basic("Snorunt")
         };
         board[OWN_BENCH] = basic("Rellor");
-        let mut g = Game::new(&board);
+        let mut g = new_game(&board);
         g.act(Action::Retreat {
             bench_slot: OWN_BENCH as u8,
         });
@@ -855,7 +737,7 @@ mod tests {
         board[OWN_BENCH] = basic("Munkidori"); // activated Ability
         board[OWN_BENCH + 1] = basic("Psyduck"); // passive Ability
         board[OWN_BENCH + 2] = basic("Rellor"); // no Ability
-        board[OPP_ACTIVE] = basic("Fezandipiti ex"); // activated Ability, opposing Active
+        board[OPP] = basic("Fezandipiti ex"); // activated Ability, opposing Active
         board[OPP_BENCH] = SettledBoardSlot {
             root: Some((pid("MEG", "54"), 0)),
             turn_entered: 1,
@@ -873,18 +755,18 @@ mod tests {
             assert_eq!(g.damage(OWN_BENCH), 10 * per);
             assert_eq!(g.damage(OWN_BENCH + 1), 10 * per);
             assert_eq!(g.damage(OWN_BENCH + 2), 0);
-            assert_eq!(g.damage(OPP_ACTIVE), 10 * per);
+            assert_eq!(g.damage(OPP), 10 * per);
             assert_eq!(g.damage(OPP_BENCH), 0);
             assert_eq!(g.damage(OPP_BENCH + 1), 10 * per);
             assert_eq!(g.damage(OPP_BENCH + 2), 0);
         };
-        let mut g = Game::new(&board);
+        let mut g = new_game(&board);
         g.act(Action::EndTurn);
         expect(&g, 1);
 
         // A second Froslass adds its own counter; neither Froslass is hit by the other.
         board[OWN_BENCH + 3] = froslass;
-        let mut g = Game::new(&board);
+        let mut g = new_game(&board);
         g.act(Action::EndTurn);
         expect(&g, 2);
         assert_eq!(g.damage(OWN_BENCH + 3), 0);
@@ -900,13 +782,13 @@ mod tests {
             attached_energy: &water,
             ..basic("Froslass")
         };
-        board[OPP_ACTIVE] = basic("Dhelmise");
-        assert!(!Game::new(&board).legal(ATTACK));
+        board[OPP] = basic("Dhelmise");
+        assert!(!new_game(&board).legal(ATTACK_0));
         let two = [card("Water Energy"), card("Psychic Energy")];
         board[0].attached_energy = &two;
-        let mut g = Game::new(&board);
-        g.act(ATTACK);
-        assert_eq!(g.damage(OPP_ACTIVE), 60);
+        let mut g = new_game(&board);
+        g.act(ATTACK_0);
+        assert_eq!(g.damage(OPP), 60);
     }
 
     #[test]
@@ -920,16 +802,16 @@ mod tests {
             attached_tools: &bangle,
             ..basic("Rellor")
         };
-        board[OPP_ACTIVE] = basic("Mega Kangaskhan ex");
-        let mut g = Game::new(&board);
-        g.act(ATTACK);
-        assert_eq!(g.damage(OPP_ACTIVE), 30 + 30);
+        board[OPP] = basic("Mega Kangaskhan ex");
+        let mut g = new_game(&board);
+        g.act(ATTACK_0);
+        assert_eq!(g.damage(OPP), 30 + 30);
 
         // Not an ex: no bonus.
-        board[OPP_ACTIVE] = basic("Dhelmise");
-        let mut g = Game::new(&board);
-        g.act(ATTACK);
-        assert_eq!(g.damage(OPP_ACTIVE), 30);
+        board[OPP] = basic("Dhelmise");
+        let mut g = new_game(&board);
+        g.act(ATTACK_0);
+        assert_eq!(g.damage(OPP), 30);
 
         // A Rule Box host gains nothing even against an ex.
         board[0] = SettledBoardSlot {
@@ -937,10 +819,10 @@ mod tests {
             attached_tools: &bangle,
             ..basic("Tapu Koko ex")
         };
-        board[OPP_ACTIVE] = basic("Mega Kangaskhan ex");
-        let mut g = Game::new(&board);
-        g.act(ATTACK);
-        assert_eq!(g.damage(OPP_ACTIVE), 60);
+        board[OPP] = basic("Mega Kangaskhan ex");
+        let mut g = new_game(&board);
+        g.act(ATTACK_0);
+        assert_eq!(g.damage(OPP), 60);
     }
 
     #[test]
@@ -954,25 +836,25 @@ mod tests {
             attached_tools: &belt,
             ..basic("Rellor")
         };
-        board[OPP_ACTIVE] = basic("Mega Kangaskhan ex");
-        let mut g = Game::new(&board);
-        g.act(ATTACK);
-        assert_eq!(g.damage(OPP_ACTIVE), 30 + 50);
+        board[OPP] = basic("Mega Kangaskhan ex");
+        let mut g = new_game(&board);
+        g.act(ATTACK_0);
+        assert_eq!(g.damage(OPP), 30 + 50);
 
-        board[OPP_ACTIVE] = basic("Dhelmise");
-        let mut g = Game::new(&board);
-        g.act(ATTACK);
-        assert_eq!(g.damage(OPP_ACTIVE), 30);
+        board[OPP] = basic("Dhelmise");
+        let mut g = new_game(&board);
+        g.act(ATTACK_0);
+        assert_eq!(g.damage(OPP), 30);
 
         board[0] = SettledBoardSlot {
             attached_energy: &two,
             attached_tools: &belt,
             ..basic("Tapu Koko ex")
         };
-        board[OPP_ACTIVE] = basic("Mega Kangaskhan ex");
-        let mut g = Game::new(&board);
-        g.act(ATTACK);
-        assert_eq!(g.damage(OPP_ACTIVE), 60 + 50);
+        board[OPP] = basic("Mega Kangaskhan ex");
+        let mut g = new_game(&board);
+        g.act(ATTACK_0);
+        assert_eq!(g.damage(OPP), 60 + 50);
     }
 
     #[test]
@@ -987,33 +869,33 @@ mod tests {
             attached_tools: &gain,
             ..basic("Froslass")
         };
-        board[OPP_ACTIVE] = basic("Dhelmise");
+        board[OPP] = basic("Dhelmise");
         for (prizes, legal) in [
             ([6, 6], false),
             ([6, 5], true),
             ([4, 5], false),
             ([2, 1], true),
         ] {
-            let g = Game::with(
+            let g = new_game_with(
                 &board,
                 &Setup {
                     prizes,
                     ..Setup::default()
                 },
             );
-            assert_eq!(g.legal(ATTACK), legal, "prizes left {prizes:?}");
+            assert_eq!(g.legal(ATTACK_0), legal, "prizes left {prizes:?}");
         }
 
         // The typed [W] requirement is never discounted.
         board[0].attached_energy = &[];
-        let g = Game::with(
+        let g = new_game_with(
             &board,
             &Setup {
                 prizes: [6, 1],
                 ..Setup::default()
             },
         );
-        assert!(!g.legal(ATTACK));
+        assert!(!g.legal(ATTACK_0));
         let cost =
             g.state
                 .effective_attack_cost(&g.spec, 0, EnergyCost::single(Element::Water, 1, 1));
@@ -1021,14 +903,14 @@ mod tests {
 
         // Attacking with the discount still deals the printed 60.
         board[0].attached_energy = &water;
-        let mut g = Game::with(
+        let mut g = new_game_with(
             &board,
             &Setup {
                 prizes: [6, 5],
                 ..Setup::default()
             },
         );
-        g.act(ATTACK);
-        assert_eq!(g.damage(OPP_ACTIVE), 60);
+        g.act(ATTACK_0);
+        assert_eq!(g.damage(OPP), 60);
     }
 }

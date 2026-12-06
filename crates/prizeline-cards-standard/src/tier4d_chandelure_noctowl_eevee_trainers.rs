@@ -309,46 +309,19 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 mod tests {
     use super::*;
     use crate::CardVerificationStatus;
+    use crate::test_harness::*;
     use crate::{
         PrintingId, all_standard_cards, compile_standard_card_pool,
         parse_and_validate_standard_deck, resolve_printing,
-        worlds_2026::{card_def_id, render_card_text, resolved_deck_def_ids},
+        worlds_2026::{render_card_text, resolved_deck_def_ids},
     };
     use prizeline_core::{
-        Action, CardDefId, EnergyCost, FormatConfig, Instr, MAX_BOARD_SLOTS, MatchSpec, MatchState,
-        Phase, PlayerView, PromptKind, PublicEvent, Seat, SettledBoardSlot, SettledMainSnapshot,
-        Stage, Supertype, TrainerKind as CoreTrainerKind, active_slot,
+        Action, CardDefId, EnergyCost, FormatConfig, Instr, MatchSpec, Phase, PromptKind,
+        PublicEvent, Seat, SettledBoardSlot, Stage, Supertype, TrainerKind as CoreTrainerKind,
     };
     use prizeline_dsl::{render_program_text, verify_program, verify_ruling_ref};
 
-    const OPP_ACTIVE: usize = active_slot(Seat::P1);
-    const ATTACK_0: Action = Action::Attack { attack_idx: 0 };
-    const ATTACK_1: Action = Action::Attack { attack_idx: 1 };
     const ACCEPT: Action = Action::ChooseCount { count: 1 };
-
-    fn id(name: &str) -> CardDefId {
-        card_def_id(name).unwrap()
-    }
-
-    fn card(name: &str) -> (CardDefId, i32) {
-        (id(name), 0)
-    }
-
-    fn cards(names: &[&str]) -> Vec<(CardDefId, i32)> {
-        names.iter().map(|n| card(n)).collect()
-    }
-
-    fn basic(name: &str) -> SettledBoardSlot<'static> {
-        SettledBoardSlot {
-            root: Some(card(name)),
-            turn_entered: 1,
-            ..SettledBoardSlot::default()
-        }
-    }
-
-    fn choose(name: &str) -> Action {
-        Action::ChooseCardDef { def_id: id(name) }
-    }
 
     #[derive(Default)]
     struct Zones<'a> {
@@ -358,134 +331,34 @@ mod tests {
         opp_hand: &'a [&'a str],
     }
 
-    struct Game {
-        spec: MatchSpec,
-        state: MatchState,
+    /// Settled turn-3 Main phase for P0; decks are padded with Psychic Energy below the
+    /// listed top cards.
+    fn new_game(board: &Board<'_>, zones: &Zones<'_>) -> Game {
+        let mut pos = Position::on(*board);
+        pos.run_seed = 17;
+        pos.hand = [cards(zones.hand), cards(zones.opp_hand)];
+        pos.discard[0] = cards(zones.discard);
+        pos.deck[0] = cards(zones.deck_top);
+        pos.game()
     }
 
-    impl Game {
-        /// Settled turn-3 Main phase for P0; decks are padded with Psychic Energy below the
-        /// listed top cards.
-        fn new(board: &[SettledBoardSlot<'_>; MAX_BOARD_SLOTS], zones: &Zones<'_>) -> Self {
-            let filler = card("Psychic Energy");
-            let prizes = [filler; 6];
-            let hands = [cards(zones.hand), cards(zones.opp_hand)];
-            let discards = [cards(zones.discard), Vec::new()];
-            let tops = [cards(zones.deck_top), Vec::new()];
-            let build = |seat: usize, slots: &[SettledBoardSlot<'_>]| {
-                let in_play = slots
-                    .iter()
-                    .flat_map(|slot| {
-                        slot.root
-                            .iter()
-                            .chain(slot.under_evolutions)
-                            .chain(slot.attached_energy)
-                            .chain(slot.attached_tools)
-                    })
-                    .copied()
-                    .collect::<Vec<_>>();
-                let mut pile = tops[seat].clone();
-                pile.resize(
-                    60 - in_play.len() - prizes.len() - hands[seat].len() - discards[seat].len(),
-                    filler,
-                );
-                let defs = in_play
-                    .iter()
-                    .chain(&prizes)
-                    .chain(&hands[seat])
-                    .chain(&discards[seat])
-                    .chain(&pile)
-                    .map(|&(def, _)| def)
-                    .collect::<Vec<_>>();
-                (defs, pile)
+    /// Resolve every pending chance node: single-outcome nodes take outcome 0, coin flips
+    /// consume `coins` in order (`1` = heads, `0` = tails). Returns how many shuffles ran.
+    fn resolve(game: &mut Game, coins: &[u16]) -> usize {
+        let mut coins = coins.iter().copied();
+        let mut shuffles = 0;
+        while game.state.phase() == Phase::AwaitChance {
+            let is_coin = game.state.snapshot().apply_chance(&game.spec, 1).is_ok();
+            let outcome = if is_coin {
+                coins.next().expect("unexpected coin flip")
+            } else {
+                shuffles += 1;
+                0
             };
-            let (p0, pile0) = build(0, &board[..OPP_ACTIVE]);
-            let (p1, pile1) = build(1, &board[OPP_ACTIVE..]);
-            let pool = compile_standard_card_pool().unwrap();
-            let spec = MatchSpec::with_programs(
-                FormatConfig::STANDARD_2026_02,
-                pool.card_defs,
-                pool.programs,
-                &p0,
-                &p1,
-            )
-            .unwrap();
-            let snapshot = SettledMainSnapshot {
-                run_seed: 17,
-                episode_id: 0,
-                turn: 3,
-                first_seat: Seat::P0,
-                active_seat: Seat::P0,
-                flags: [0; 2],
-                bench_limit: [5; 2],
-                ability_group_used: [0; 2],
-                effects: &[],
-                stadium: None,
-                stadium_partner: None,
-                second_attack_only: false,
-                board_slots: board,
-                hand: [&hands[0], &hands[1]],
-                discard: [&discards[0], &discards[1]],
-                lost: [&[]; 2],
-                deck: [&pile0, &pile1],
-                prizes: [&prizes, &prizes],
-            };
-            let (state, _) = MatchState::from_settled_main_snapshot(&spec, &snapshot).unwrap();
-            Self { spec, state }
+            game.chance(outcome);
         }
-
-        fn view(&self) -> PlayerView {
-            self.state.player_view(&self.spec, Seat::P0)
-        }
-
-        fn opp_view(&self) -> PlayerView {
-            self.state.player_view(&self.spec, Seat::P1)
-        }
-
-        fn legal(&self, action: Action) -> bool {
-            self.state.legal_actions(&self.spec).contains(&action)
-        }
-
-        fn act(&mut self, action: Action) {
-            self.state
-                .apply_action(&self.spec, action)
-                .unwrap_or_else(|err| panic!("{action:?}: {err:?}"));
-            self.state.verify_invariants().unwrap();
-        }
-
-        /// Resolve every pending chance node: single-outcome nodes take outcome 0, coin flips
-        /// consume `coins` in order (`1` = heads, `0` = tails). Returns how many shuffles ran.
-        fn resolve(&mut self, coins: &[u16]) -> usize {
-            let mut coins = coins.iter().copied();
-            let mut shuffles = 0;
-            while self.state.phase() == Phase::AwaitChance {
-                let is_coin = self.state.snapshot().apply_chance(&self.spec, 1).is_ok();
-                let outcome = if is_coin {
-                    coins.next().expect("unexpected coin flip")
-                } else {
-                    shuffles += 1;
-                    0
-                };
-                self.state.apply_chance(&self.spec, outcome).unwrap();
-                self.state.verify_invariants().unwrap();
-            }
-            assert_eq!(coins.next(), None, "unused coin outcomes");
-            shuffles
-        }
-
-        fn damage(&self, slot: usize) -> u16 {
-            self.view().board[slot].as_ref().unwrap().damage
-        }
-    }
-
-    fn board_with(
-        active: &'static str,
-        opp_active: &'static str,
-    ) -> [SettledBoardSlot<'static>; MAX_BOARD_SLOTS] {
-        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
-        board[0] = basic(active);
-        board[OPP_ACTIVE] = basic(opp_active);
-        board
+        assert_eq!(coins.next(), None, "unused coin outcomes");
+        shuffles
     }
 
     #[test]
@@ -705,10 +578,10 @@ mod tests {
             ([0, 0, 1], 10),
             ([0, 0, 0], 0),
         ] {
-            let mut g = Game::new(&board, &Zones::default());
+            let mut g = new_game(&board, &Zones::default());
             g.act(ATTACK_0);
-            g.resolve(&coins);
-            assert_eq!(g.damage(OPP_ACTIVE), expected, "{coins:?}");
+            resolve(&mut g, &coins);
+            assert_eq!(g.damage(OPP), expected, "{coins:?}");
         }
     }
 
@@ -717,7 +590,7 @@ mod tests {
         if tera_on_bench {
             board[1] = basic("Cornerstone Mask Ogerpon ex");
         }
-        Game::new(
+        new_game(
             &board,
             &Zones {
                 hand: &["Noctowl"],
@@ -748,7 +621,7 @@ mod tests {
         // An opposing Tera creature does not satisfy "your" Tera condition.
         let mut board = board_with("Hoothoot", "Cornerstone Mask Ogerpon ex");
         board[1] = basic("Litwick");
-        let mut g = Game::new(
+        let mut g = new_game(
             &board,
             &Zones {
                 hand: &["Noctowl"],
@@ -765,7 +638,7 @@ mod tests {
         g.act(EVOLVE_NOCTOWL());
         assert_eq!(g.view().prompt_kind, PromptKind::VmConfirmTrigger);
         g.act(Action::ChooseCount { count: 0 });
-        assert_eq!(g.resolve(&[]), 0);
+        assert_eq!(resolve(&mut g, &[]), 0);
         assert_eq!(g.view().phase, Phase::Main);
         assert_eq!(g.view().own_deck_len, deck_before);
 
@@ -778,7 +651,7 @@ mod tests {
         assert!(!g.legal(choose("Fire Energy")));
         g.act(choose("Tera Orb"));
         g.act(choose("Hassel"));
-        assert_eq!(g.resolve(&[]), 1);
+        assert_eq!(resolve(&mut g, &[]), 1);
         let v = g.view();
         assert_eq!(v.phase, Phase::Main);
         let mut hand = v.own_hand.clone();
@@ -799,7 +672,7 @@ mod tests {
         g.act(EVOLVE_NOCTOWL());
         g.act(ACCEPT);
         g.act(Action::Done);
-        assert_eq!(g.resolve(&[]), 1);
+        assert_eq!(resolve(&mut g, &[]), 1);
         assert!(g.view().own_hand.is_empty());
     }
 
@@ -809,7 +682,7 @@ mod tests {
         board[1] = basic("Cornerstone Mask Ogerpon ex");
         // 2 in play + 6 Prizes + 1 in hand + 51 discarded = 60: the deck is empty.
         let discard = vec!["Psychic Energy"; 51];
-        let mut g = Game::new(
+        let mut g = new_game(
             &board,
             &Zones {
                 hand: &["Noctowl"],
@@ -831,9 +704,9 @@ mod tests {
             turn_entered: 1,
             ..SettledBoardSlot::default()
         };
-        let mut g = Game::new(&board, &Zones::default());
+        let mut g = new_game(&board, &Zones::default());
         g.act(ATTACK_0);
-        assert_eq!(g.damage(OPP_ACTIVE), 60);
+        assert_eq!(g.damage(OPP), 60);
     }
 
     #[test]
@@ -850,7 +723,7 @@ mod tests {
             deck_top: &top,
             ..Zones::default()
         };
-        let mut g = Game::new(&board, &zones);
+        let mut g = new_game(&board, &zones);
         let deck_before = g.view().own_deck_len;
         g.act(Action::PlayTrainer {
             def_id: id("Tera Orb"),
@@ -860,7 +733,7 @@ mod tests {
         assert!(!g.legal(choose("Litwick")));
         assert!(!g.legal(choose("Tera Orb")));
         g.act(choose("Cornerstone Mask Ogerpon ex"));
-        assert_eq!(g.resolve(&[]), 1);
+        assert_eq!(resolve(&mut g, &[]), 1);
         let v = g.view();
         assert_eq!(v.phase, Phase::Main);
         assert_eq!(v.own_hand, [id("Cornerstone Mask Ogerpon ex")]);
@@ -873,7 +746,7 @@ mod tests {
 
         // Empty deck: unplayable for zero effect.
         let discard = vec!["Psychic Energy"; 52];
-        let g = Game::new(
+        let g = new_game(
             &board,
             &Zones {
                 hand: &["Tera Orb"],
@@ -905,7 +778,7 @@ mod tests {
             deck_top: &top,
             ..Zones::default()
         };
-        let mut g = Game::new(&board, &zones);
+        let mut g = new_game(&board, &zones);
         let deck_before = g.view().own_deck_len;
         g.act(ATTACK_0);
         assert!(g.legal(Action::Done), "restricted search may find nothing");
@@ -915,7 +788,7 @@ mod tests {
         assert!(!g.legal(choose("Fire Energy")), "types must differ");
         g.act(choose("Water Energy"));
         g.act(choose("Grass Energy"));
-        assert_eq!(g.resolve(&[]), 1);
+        assert_eq!(resolve(&mut g, &[]), 1);
         let v = g.view();
         let mut hand = v.own_hand.clone();
         hand.sort();
@@ -929,7 +802,7 @@ mod tests {
                 def_id: id(name),
             }));
         }
-        assert_eq!(g.damage(OPP_ACTIVE), 0);
+        assert_eq!(g.damage(OPP), 0);
     }
 
     #[test]
@@ -939,7 +812,7 @@ mod tests {
         board[0].attached_energy = &energy;
         // 1 in play + 2 attached + 6 Prizes + 51 discarded = 60: the deck is empty.
         let discard = vec!["Psychic Energy"; 51];
-        let mut g = Game::new(
+        let mut g = new_game(
             &board,
             &Zones {
                 discard: &discard,
@@ -950,17 +823,17 @@ mod tests {
         let program = g.spec.def(id("Eevee")).attacks[0].unwrap().program.unwrap();
         assert!(g.spec.program(program).preconditions.is_empty());
         g.act(ATTACK_0);
-        assert_eq!(g.resolve(&[]), 0);
-        assert_eq!(g.damage(OPP_ACTIVE), 0);
+        assert_eq!(resolve(&mut g, &[]), 0);
+        assert_eq!(g.damage(OPP), 0);
         assert_ne!(
             g.view().active_seat,
             Seat::P0,
             "turn passed without a prompt"
         );
 
-        let mut g = Game::new(&board, &Zones::default());
+        let mut g = new_game(&board, &Zones::default());
         g.act(ATTACK_1);
-        assert_eq!(g.damage(OPP_ACTIVE), 20);
+        assert_eq!(g.damage(OPP), 20);
     }
 
     #[test]
@@ -969,10 +842,10 @@ mod tests {
         let mut board = board_with("Lillie's Cutiefly", "Dhelmise");
         board[0].attached_energy = &energy;
         board[0].damage = 20;
-        let mut g = Game::new(&board, &Zones::default());
+        let mut g = new_game(&board, &Zones::default());
         g.act(ATTACK_0);
         assert_eq!(g.damage(0), 10);
-        assert_eq!(g.damage(OPP_ACTIVE), 0);
+        assert_eq!(g.damage(OPP), 0);
         let program = g.spec.def(id("Lillie's Cutiefly")).attacks[0]
             .unwrap()
             .program
@@ -988,9 +861,9 @@ mod tests {
         let energy = [card("Psychic Energy")];
         let mut board = board_with("Litwick", "Dhelmise");
         board[0].attached_energy = &energy;
-        let mut g = Game::new(&board, &Zones::default());
+        let mut g = new_game(&board, &Zones::default());
         g.act(ATTACK_0);
-        assert_eq!(g.damage(OPP_ACTIVE), 20);
+        assert_eq!(g.damage(OPP), 20);
     }
 
     #[test]
@@ -1003,10 +876,10 @@ mod tests {
             opp_hand: &["Litwick", "Comfey"],
             ..Zones::default()
         };
-        let mut g = Game::new(&board, &zones);
+        let mut g = new_game(&board, &zones);
         let (own_deck, opp_deck) = (g.view().own_deck_len, g.view().opp_deck_len);
         g.act(ATTACK_0);
-        g.resolve(&[]);
+        resolve(&mut g, &[]);
         let v = g.view();
         assert_eq!(v.own_hand.len(), 1 + 3);
         assert_eq!(v.own_deck_len, own_deck - 3);
@@ -1015,13 +888,13 @@ mod tests {
         assert_eq!((opp.active_seat, opp.turn), (Seat::P1, 4));
         assert_eq!(opp.own_deck_len, opp_deck - 3 - 1);
         assert_eq!(opp.own_hand.len(), 2 + 3 + 1);
-        assert_eq!(g.damage(OPP_ACTIVE), 0);
+        assert_eq!(g.damage(OPP), 0);
 
         for (coin, expected) in [(1, 40), (0, 20)] {
-            let mut g = Game::new(&board, &zones);
+            let mut g = new_game(&board, &zones);
             g.act(ATTACK_1);
-            g.resolve(&[coin]);
-            assert_eq!(g.damage(OPP_ACTIVE), expected);
+            resolve(&mut g, &[coin]);
+            assert_eq!(g.damage(OPP), expected);
         }
     }
 }

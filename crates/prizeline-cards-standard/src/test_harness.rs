@@ -10,13 +10,22 @@ use crate::{
     compile_standard_card_pool, resolve_printing, worlds_2026::card_def_id,
 };
 use prizeline_core::{
-    Action, CardDefId, FormatConfig, MAX_BOARD_SLOTS, MatchSpec, MatchState, Phase, PlayerView,
-    Seat, SettledBoardSlot, SettledMainSnapshot, active_slot,
+    Action, BoardSlotView, CardDefId, FormatConfig, MAX_BOARD_SLOTS, MatchSpec, MatchState, Phase,
+    PlayerView, Seat, SettledBoardSlot, SettledMainSnapshot, StepOutcome, active_slot,
 };
 
 pub const OPP: usize = active_slot(Seat::P1);
+pub const OWN_BENCH: usize = active_slot(Seat::P0) + 1;
+pub const OPP_BENCH: usize = OPP + 1;
+pub const ATTACK_0: Action = Action::Attack { attack_idx: 0 };
+pub const ATTACK_1: Action = Action::Attack { attack_idx: 1 };
 pub const STADIUM_ACTION: Action = Action::UseAbility { slot: u8::MAX };
 pub type Card = (CardDefId, i32);
+pub type Board<'a> = [SettledBoardSlot<'a>; MAX_BOARD_SLOTS];
+
+pub fn id(name: &str) -> CardDefId {
+    card(name).0
+}
 
 pub fn card(name: &str) -> Card {
     (
@@ -25,10 +34,23 @@ pub fn card(name: &str) -> Card {
     )
 }
 
+pub fn cards(names: &[&str]) -> Vec<Card> {
+    names.iter().map(|n| card(n)).collect()
+}
+
+pub fn pid(set: &str, number: &str) -> CardDefId {
+    by_printing(set, number).0
+}
+
 pub fn by_printing(set: &str, number: &str) -> Card {
     let idx = resolve_printing(&PrintingId::new(set, number))
         .unwrap_or_else(|| panic!("missing fixture printing {set}-{number}"));
     (CardDefId(idx as u16), 0)
+}
+
+pub fn sorted(mut v: Vec<CardDefId>) -> Vec<CardDefId> {
+    v.sort();
+    v
 }
 
 pub fn slot<'a>(name: &str, energies: &'a [Card]) -> SettledBoardSlot<'a> {
@@ -47,6 +69,23 @@ pub fn slot_card<'a>(root: Card, energies: &'a [Card]) -> SettledBoardSlot<'a> {
         turn_entered: 1,
         ..Default::default()
     }
+}
+
+/// A basic with nothing attached that entered play on turn 1.
+pub fn basic(name: &str) -> SettledBoardSlot<'static> {
+    slot(name, &[])
+}
+
+pub fn empty_board() -> Board<'static> {
+    [SettledBoardSlot::default(); MAX_BOARD_SLOTS]
+}
+
+/// Empty board with one plain basic Active per seat.
+pub fn board_with(active: &str, opp_active: &str) -> Board<'static> {
+    let mut board = empty_board();
+    board[0] = basic(active);
+    board[OPP] = basic(opp_active);
+    board
 }
 
 pub fn play(name: &str) -> Action {
@@ -113,45 +152,77 @@ pub fn assert_shard_verified(entries: &[StandardCardEntry], aliases: &[PrintingA
     }
 }
 
+/// Zone that absorbs filler cards so each seat's list reaches the format deck size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pad {
+    /// Appended below the listed deck cards.
+    Deck,
+    Discard,
+    Lost,
+}
+
+/// Settled Main-phase fixture for P0. Every zone is listed top-first and `pad` receives
+/// `filler` copies until each seat holds exactly the format deck size.
 pub struct Position<'a> {
-    pub board: [SettledBoardSlot<'a>; MAX_BOARD_SLOTS],
+    pub board: Board<'a>,
     pub hand: [Vec<Card>; 2],
     pub deck: [Vec<Card>; 2],
     pub discard: [Vec<Card>; 2],
+    pub lost: [Vec<Card>; 2],
     pub prizes: [Vec<Card>; 2],
     pub stadium: Option<(Card, Seat)>,
     pub turn: u16,
     pub flags: [u8; 2],
     pub bench_limit: [u8; 2],
+    pub run_seed: u64,
+    pub filler: Card,
+    pub pad: Pad,
 }
 
 impl<'a> Position<'a> {
-    pub fn new(active: Card, opponent: Card) -> Self {
-        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
-        board[0] = slot_card(active, &[]);
-        board[OPP] = slot_card(opponent, &[]);
+    /// Turn-3 board with six Psychic Energy prizes per seat and decks padded with Psychic Energy.
+    pub fn on(board: Board<'a>) -> Self {
         let filler = card("Psychic Energy");
         Self {
             board,
             hand: [vec![], vec![]],
-            deck: [vec![filler; 5], vec![filler; 5]],
+            deck: [vec![], vec![]],
             discard: [vec![], vec![]],
-            prizes: [vec![filler; 2], vec![filler; 2]],
+            lost: [vec![], vec![]],
+            prizes: [vec![filler; 6], vec![filler; 6]],
             stadium: None,
             turn: 3,
             flags: [0; 2],
             bench_limit: [5; 2],
+            run_seed: 0,
+            filler,
+            pad: Pad::Deck,
+        }
+    }
+
+    pub fn new(active: Card, opponent: Card) -> Self {
+        let mut board = empty_board();
+        board[0] = slot_card(active, &[]);
+        board[OPP] = slot_card(opponent, &[]);
+        let filler = card("Psychic Energy");
+        Self {
+            deck: [vec![filler; 5], vec![filler; 5]],
+            prizes: [vec![filler; 2], vec![filler; 2]],
+            run_seed: 19,
+            pad: Pad::Discard,
+            ..Self::on(board)
         }
     }
 
     pub fn game(&self) -> Game {
         let pool = compile_standard_card_pool().unwrap();
         let format = FormatConfig::STANDARD_2026_02;
-        let filler = card("Psychic Energy");
+        let mut deck = self.deck.clone();
         let mut discard = self.discard.clone();
+        let mut lost = self.lost.clone();
         let decks: [Vec<CardDefId>; 2] = std::array::from_fn(|i| {
             let slots = &self.board[i * OPP..(i + 1) * OPP];
-            let mut cards: Vec<Card> = slots
+            let in_play: Vec<Card> = slots
                 .iter()
                 .flat_map(|s| {
                     s.root
@@ -162,28 +233,42 @@ impl<'a> Position<'a> {
                 })
                 .copied()
                 .collect();
-            cards.extend(&self.hand[i]);
-            cards.extend(&self.deck[i]);
-            cards.extend(&self.prizes[i]);
-            if let Some((st, owner)) = self.stadium
-                && owner as usize == i
-            {
-                cards.push(st);
-            }
-            discard[i].resize(format.deck_size_per_seat as usize - cards.len(), filler);
-            cards.extend(&discard[i]);
-            cards.into_iter().map(|c| c.0).collect()
+            let stadium = self
+                .stadium
+                .filter(|&(_, owner)| owner as usize == i)
+                .map(|(c, _)| c);
+            let listed = in_play.len()
+                + self.hand[i].len()
+                + deck[i].len()
+                + self.prizes[i].len()
+                + usize::from(stadium.is_some())
+                + discard[i].len()
+                + lost[i].len();
+            let pad = match self.pad {
+                Pad::Deck => &mut deck[i],
+                Pad::Discard => &mut discard[i],
+                Pad::Lost => &mut lost[i],
+            };
+            pad.resize(
+                pad.len() + format.deck_size_per_seat as usize - listed,
+                self.filler,
+            );
+            in_play
+                .iter()
+                .chain(&self.hand[i])
+                .chain(&deck[i])
+                .chain(&self.prizes[i])
+                .chain(&stadium)
+                .chain(&discard[i])
+                .chain(&lost[i])
+                .map(|c| c.0)
+                .collect()
         });
-        let spec = MatchSpec::with_programs(
-            format,
-            pool.card_defs,
-            pool.programs,
-            &decks[0],
-            &decks[1],
-        )
-        .unwrap();
+        let spec =
+            MatchSpec::with_programs(format, pool.card_defs, pool.programs, &decks[0], &decks[1])
+                .unwrap();
         let snapshot = SettledMainSnapshot {
-            run_seed: 19,
+            run_seed: self.run_seed,
             episode_id: 0,
             turn: self.turn,
             first_seat: Seat::P0,
@@ -198,11 +283,12 @@ impl<'a> Position<'a> {
             board_slots: &self.board,
             hand: [&self.hand[0], &self.hand[1]],
             discard: [&discard[0], &discard[1]],
-            lost: [&[]; 2],
-            deck: [&self.deck[0], &self.deck[1]],
+            lost: [&lost[0], &lost[1]],
+            deck: [&deck[0], &deck[1]],
             prizes: [&self.prizes[0], &self.prizes[1]],
         };
         let (state, _) = MatchState::from_settled_main_snapshot(&spec, &snapshot).unwrap();
+        state.verify_invariants().unwrap();
         Game { state, spec }
     }
 }
@@ -213,9 +299,13 @@ pub struct Game {
 }
 
 impl Game {
-    pub fn act(&mut self, action: Action) {
-        self.state.apply_action(&self.spec, action).unwrap();
+    pub fn act(&mut self, action: Action) -> StepOutcome {
+        let outcome = self
+            .state
+            .apply_action(&self.spec, action)
+            .unwrap_or_else(|err| panic!("{action:?}: {err:?}"));
         self.state.verify_invariants().unwrap();
+        outcome
     }
 
     pub fn chance(&mut self, outcome: u16) {
@@ -240,7 +330,11 @@ impl Game {
         self.state.legal_actions(&self.spec).contains(&action)
     }
 
+    pub fn slot(&self, slot: usize) -> BoardSlotView {
+        self.view().board[slot].clone().expect("occupied slot")
+    }
+
     pub fn damage(&self, slot: usize) -> u16 {
-        self.view().board[slot].as_ref().unwrap().damage
+        self.slot(slot).damage
     }
 }

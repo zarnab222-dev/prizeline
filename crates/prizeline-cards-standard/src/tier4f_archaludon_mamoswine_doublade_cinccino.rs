@@ -293,36 +293,22 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 mod tests {
     use super::*;
     use crate::CardVerificationStatus;
+    use crate::test_harness::*;
     use crate::{
-        PrintingId, compile_standard_card_pool, parse_and_validate_standard_deck, resolve_printing,
-        worlds_2026::{card_def_id, resolved_deck_def_ids},
+        compile_standard_card_pool, parse_and_validate_standard_deck,
+        worlds_2026::resolved_deck_def_ids,
     };
     use prizeline_core::{
-        Action, CardDefId, FormatConfig, MAX_BOARD_SLOTS, MatchSpec, MatchState, Phase, PlayerView,
-        Seat, SettledBoardSlot, SettledMainSnapshot, Stage, Supertype, active_slot,
+        Action, CardDefId, FormatConfig, MatchSpec, Phase, Seat, SettledBoardSlot, Stage, Supertype,
     };
     use prizeline_dsl::verify_ruling_ref;
 
-    const OPP_ACTIVE: usize = active_slot(Seat::P1);
-
-    fn pid(set: &str, number: &str) -> CardDefId {
-        CardDefId(resolve_printing(&PrintingId::new(set, number)).unwrap() as u16)
-    }
-
-    fn id(name: &str) -> CardDefId {
-        card_def_id(name).unwrap()
-    }
-
-    fn c(def: CardDefId) -> (CardDefId, i32) {
+    fn c(def: CardDefId) -> Card {
         (def, 0)
     }
 
     fn slot(def: CardDefId) -> SettledBoardSlot<'static> {
-        SettledBoardSlot {
-            root: Some(c(def)),
-            turn_entered: 1,
-            ..SettledBoardSlot::default()
-        }
+        slot_card(c(def), &[])
     }
 
     fn duraludon() -> CardDefId {
@@ -379,150 +365,42 @@ mod tests {
 
     #[derive(Default)]
     struct Zones<'a> {
-        deck_top: [&'a [(CardDefId, i32)]; 2],
-        hand: [&'a [(CardDefId, i32)]; 2],
-        discard: [&'a [(CardDefId, i32)]; 2],
+        deck_top: [&'a [Card]; 2],
+        hand: [&'a [Card]; 2],
+        discard: [&'a [Card]; 2],
         stadium: Option<CardDefId>,
     }
 
-    struct Game {
-        spec: MatchSpec,
-        state: MatchState,
+    fn new_game(board: &Board<'_>, zones: &Zones<'_>) -> Game {
+        let mut pos = Position::on(*board);
+        pos.run_seed = 17;
+        pos.deck = zones.deck_top.map(<[Card]>::to_vec);
+        pos.hand = zones.hand.map(<[Card]>::to_vec);
+        pos.discard = zones.discard.map(<[Card]>::to_vec);
+        pos.stadium = zones.stadium.map(|d| (c(d), Seat::P0));
+        pos.game()
     }
 
-    impl Game {
-        fn new(board: &[SettledBoardSlot<'_>; MAX_BOARD_SLOTS], zones: &Zones<'_>) -> Self {
-            let filler = c(psychic());
-            let prizes = [filler; 6];
-            let stadium = zones.stadium.map(c);
-            let mut piles = Vec::new();
-            let mut decks = Vec::new();
-            for seat in [Seat::P0, Seat::P1] {
-                let s = seat as usize;
-                let range = if s == 0 {
-                    0..OPP_ACTIVE
-                } else {
-                    OPP_ACTIVE..MAX_BOARD_SLOTS
-                };
-                let mut owned = board[range]
-                    .iter()
-                    .flat_map(|slot| {
-                        slot.root
-                            .iter()
-                            .chain(slot.under_evolutions)
-                            .chain(slot.attached_energy)
-                            .chain(slot.attached_tools)
-                    })
-                    .copied()
-                    .collect::<Vec<_>>();
-                if s == 0 {
-                    owned.extend(stadium);
-                }
-                owned.extend(prizes);
-                owned.extend_from_slice(zones.hand[s]);
-                owned.extend_from_slice(zones.discard[s]);
-                let mut pile = zones.deck_top[s].to_vec();
-                pile.resize(60 - owned.len(), filler);
-                decks.push(
-                    owned
-                        .iter()
-                        .chain(&pile)
-                        .map(|&(d, _)| d)
-                        .collect::<Vec<_>>(),
-                );
-                piles.push(pile);
-            }
-            let pool = compile_standard_card_pool().unwrap();
-            let spec = MatchSpec::with_programs(
-                FormatConfig::STANDARD_2026_02,
-                pool.card_defs,
-                pool.programs,
-                &decks[0],
-                &decks[1],
-            )
-            .unwrap();
-            let snapshot = SettledMainSnapshot {
-                run_seed: 17,
-                episode_id: 0,
-                turn: 3,
-                first_seat: Seat::P0,
-                active_seat: Seat::P0,
-                flags: [0; 2],
-                bench_limit: [5; 2],
-                ability_group_used: [0; 2],
-                effects: &[],
-                stadium: stadium.map(|(d, e)| (d, e, Seat::P0)),
-                stadium_partner: None,
-                second_attack_only: false,
-                board_slots: board,
-                hand: zones.hand,
-                discard: zones.discard,
-                lost: [&[]; 2],
-                deck: [&piles[0], &piles[1]],
-                prizes: [&prizes; 2],
-            };
-            let (state, _) = MatchState::from_settled_main_snapshot(&spec, &snapshot).unwrap();
-            state.verify_invariants().unwrap();
-            Self { spec, state }
-        }
+    /// Legal actions of whichever seat must choose next.
+    fn legal(game: &Game) -> Vec<Action> {
+        let chooser = game.view().chooser;
+        game.state.player_view(&game.spec, chooser).legal_actions
+    }
 
-        fn view(&self) -> PlayerView {
-            self.state.player_view(&self.spec, Seat::P0)
-        }
+    fn can(game: &Game, action: Action) -> bool {
+        legal(game).contains(&action)
+    }
 
-        fn opp_view(&self) -> PlayerView {
-            self.state.player_view(&self.spec, Seat::P1)
-        }
-
-        fn legal(&self) -> Vec<Action> {
-            let chooser = self.state.player_view(&self.spec, Seat::P0).chooser;
-            self.state.player_view(&self.spec, chooser).legal_actions
-        }
-
-        fn can(&self, action: Action) -> bool {
-            self.legal().contains(&action)
-        }
-
-        fn act(&mut self, action: Action) {
-            self.state
-                .apply_action(&self.spec, action)
-                .unwrap_or_else(|err| panic!("{action:?}: {err:?}"));
-            self.state.verify_invariants().unwrap();
-        }
-
-        fn chance(&mut self) {
-            assert_eq!(self.state.phase(), Phase::AwaitChance);
-            self.state.apply_chance(&self.spec, 0).unwrap();
-            self.state.verify_invariants().unwrap();
-        }
-
-        fn damage(&self, slot: usize) -> u16 {
-            self.view().board[slot].as_ref().unwrap().damage
-        }
-
-        fn fork(&self) -> Self {
-            Self {
-                spec: self.spec.clone(),
-                state: self.state.snapshot(),
-            }
+    fn fork(game: &Game) -> Game {
+        Game {
+            spec: game.spec.clone(),
+            state: game.state.snapshot(),
         }
     }
 
     fn choose(def: CardDefId) -> Action {
         Action::ChooseCardDef { def_id: def }
     }
-
-    fn sorted(mut v: Vec<CardDefId>) -> Vec<CardDefId> {
-        v.sort();
-        v
-    }
-
-    fn empty_board() -> [SettledBoardSlot<'static>; MAX_BOARD_SLOTS] {
-        [SettledBoardSlot::default(); MAX_BOARD_SLOTS]
-    }
-
-    const ATTACK_0: Action = Action::Attack { attack_idx: 0 };
-    const ATTACK_1: Action = Action::Attack { attack_idx: 1 };
 
     #[test]
     fn every_entry_is_verified_with_a_printing_specific_source() {
@@ -738,9 +616,9 @@ mod tests {
     fn duraludon_hammer_in_is_flat_and_raging_hammer_scales_with_own_damage_counters() {
         let energy = [c(metal()), c(metal()), c(psychic())];
         let mut board = empty_board();
-        board[OPP_ACTIVE] = slot(excadrill());
+        board[OPP] = slot(excadrill());
         let under = [c(drilbur())];
-        board[OPP_ACTIVE].under_evolutions = &under;
+        board[OPP].under_evolutions = &under;
         for (own_damage, idx, expected) in [
             (0, 0, 30),
             (60, 0, 30),
@@ -758,9 +636,9 @@ mod tests {
                 damage: 50,
                 ..slot(honedge())
             };
-            let mut g = Game::new(&board, &Zones::default());
+            let mut g = new_game(&board, &Zones::default());
             g.act(Action::Attack { attack_idx: idx });
-            assert_eq!(g.damage(OPP_ACTIVE), expected, "{own_damage} {idx}");
+            assert_eq!(g.damage(OPP), expected, "{own_damage} {idx}");
             assert_eq!(g.damage(0), own_damage);
         }
     }
@@ -781,16 +659,16 @@ mod tests {
             ..slot(swinub())
         };
         board[1] = slot(minccino());
-        board[OPP_ACTIVE] = slot(genesect());
+        board[OPP] = slot(genesect());
         let zones = Zones {
             deck_top: [&top, &[]],
             ..Zones::default()
         };
-        let mut g = Game::new(&board, &zones);
+        let mut g = new_game(&board, &zones);
         let deck = g.view().own_deck_len;
         g.act(ATTACK_0);
         // Only Basic creatures are offered; the Stage 1 and the Energy are not.
-        let legal = g.legal();
+        let legal = legal(&g);
         assert_eq!(legal.len(), 4);
         assert!(legal.contains(&Action::Done));
         for basic in [honedge(), beldum(), wooloo()] {
@@ -800,15 +678,15 @@ mod tests {
         assert!(g.opp_view().legal_actions.is_empty());
 
         // Finding nothing still shuffles the searched deck.
-        let mut declined = g.fork();
+        let mut declined = fork(&g);
         declined.act(Action::Done);
-        declined.chance();
+        declined.shuffle();
         assert_eq!(declined.view().own_deck_len, deck);
         assert_eq!(declined.view().active_seat, Seat::P1);
 
         g.act(choose(honedge()));
         g.act(choose(wooloo()));
-        g.chance();
+        g.shuffle();
         let view = g.view();
         assert_eq!(view.active_seat, Seat::P1);
         assert_eq!(view.own_deck_len, deck - 2);
@@ -817,11 +695,11 @@ mod tests {
             .collect::<Vec<_>>();
         benched.sort();
         assert_eq!(benched, sorted(vec![honedge(), wooloo()]));
-        assert_eq!(g.damage(OPP_ACTIVE), 0);
+        assert_eq!(g.damage(OPP), 0);
 
         // With a full Bench there is no search and therefore no shuffle.
         board[1..=5].fill(slot(minccino()));
-        let mut full = Game::new(&board, &zones);
+        let mut full = new_game(&board, &zones);
         let full_deck = full.view().own_deck_len;
         full.act(ATTACK_0);
         assert_ne!(full.state.phase(), Phase::AwaitChance);
@@ -830,9 +708,9 @@ mod tests {
 
         // Lunge Out.
         board[1..=5].fill(SettledBoardSlot::default());
-        let mut g = Game::new(&board, &Zones::default());
+        let mut g = new_game(&board, &Zones::default());
         g.act(ATTACK_1);
-        assert_eq!(g.damage(OPP_ACTIVE), 10);
+        assert_eq!(g.damage(OPP), 10);
     }
 
     #[test]
@@ -845,18 +723,21 @@ mod tests {
             ..slot(swinub())
         };
         board[1] = slot(honedge());
-        board[OPP_ACTIVE] = slot(genesect());
+        board[OPP] = slot(genesect());
         let zones = Zones {
             hand: [&hand, &[]],
             ..Zones::default()
         };
-        let g = Game::new(&board, &zones);
-        assert!(!g.can(Action::Evolve {
-            def_id: piloswine(),
-            slot: 1
-        }));
+        let g = new_game(&board, &zones);
+        assert!(!can(
+            &g,
+            Action::Evolve {
+                def_id: piloswine(),
+                slot: 1
+            }
+        ));
         for (idx, expected) in [(0, 20), (1, 50)] {
-            let mut g = g.fork();
+            let mut g = fork(&g);
             g.act(Action::Evolve {
                 def_id: piloswine(),
                 slot: 0,
@@ -865,7 +746,7 @@ mod tests {
             assert_eq!(active.root_def, Some(piloswine()));
             assert_eq!(active.under_evolutions, [swinub()]);
             g.act(Action::Attack { attack_idx: idx });
-            assert_eq!(g.damage(OPP_ACTIVE), expected);
+            assert_eq!(g.damage(OPP), expected);
         }
     }
 
@@ -889,18 +770,18 @@ mod tests {
             under_evolutions: &stack,
             ..slot(mamoswine_ex())
         };
-        board[OPP_ACTIVE] = slot(genesect());
+        board[OPP] = slot(genesect());
         let zones = Zones {
             deck_top: [&top, &[]],
             ..Zones::default()
         };
-        let mut g = Game::new(&board, &zones);
+        let mut g = new_game(&board, &zones);
         let deck = g.view().own_deck_len;
         let first = Action::UseAbility { slot: 1 };
         let second = Action::UseAbility { slot: 2 };
-        assert!(g.can(first) && g.can(second));
+        assert!(can(&g, first) && can(&g, second));
         g.act(first);
-        let legal = g.legal();
+        let legal = legal(&g);
         assert_eq!(legal.len(), 4);
         assert!(legal.contains(&Action::Done));
         for creature in [honedge(), swinub(), piloswine()] {
@@ -908,23 +789,23 @@ mod tests {
         }
         assert!(!legal.contains(&choose(metal())));
 
-        let mut declined = g.fork();
+        let mut declined = fork(&g);
         declined.act(Action::Done);
-        declined.chance();
+        declined.shuffle();
         assert_eq!(declined.view().phase, Phase::Main);
         assert_eq!(declined.view().own_deck_len, deck);
         assert!(declined.view().own_hand.is_empty());
-        assert!(!declined.can(first));
+        assert!(!can(&declined, first));
 
         g.act(choose(swinub()));
-        g.chance();
+        g.shuffle();
         let view = g.view();
         assert_eq!(view.phase, Phase::Main);
         assert_eq!(view.own_deck_len, deck - 1);
         assert_eq!(view.own_hand, [swinub()]);
         assert_eq!(g.opp_view().opp_revealed_hand, [swinub()]);
-        assert!(!g.can(first));
-        assert!(g.can(second));
+        assert!(!can(&g, first));
+        assert!(can(&g, second));
     }
 
     #[test]
@@ -939,18 +820,18 @@ mod tests {
             under_evolutions: &stack,
             ..slot(mamoswine_ex())
         };
-        board[OPP_ACTIVE] = SettledBoardSlot {
+        board[OPP] = SettledBoardSlot {
             under_evolutions: &drill_under,
             ..slot(excadrill())
         };
         // Opposing Stage 2s on the opponent's Bench never count.
-        board[OPP_ACTIVE + 1] = SettledBoardSlot {
+        board[OPP + 1] = SettledBoardSlot {
             under_evolutions: &stack,
             ..slot(mamoswine_ex())
         };
-        let mut g = Game::new(&board, &Zones::default());
+        let mut g = new_game(&board, &Zones::default());
         g.act(ATTACK_0);
-        assert_eq!(g.damage(OPP_ACTIVE), 180);
+        assert_eq!(g.damage(OPP), 180);
 
         // A benched Stage 1 does not count; each benched Stage 2 adds 40.
         board[1] = SettledBoardSlot {
@@ -961,17 +842,17 @@ mod tests {
             under_evolutions: &stack,
             ..slot(mamoswine_ex())
         };
-        let mut g = Game::new(&board, &Zones::default());
+        let mut g = new_game(&board, &Zones::default());
         g.act(ATTACK_0);
-        assert_eq!(g.damage(OPP_ACTIVE), 220);
+        assert_eq!(g.damage(OPP), 220);
 
         board[3] = SettledBoardSlot {
             under_evolutions: &stack,
             ..slot(mamoswine_ex())
         };
-        let mut g = Game::new(&board, &Zones::default());
+        let mut g = new_game(&board, &Zones::default());
         g.act(ATTACK_0);
-        assert_eq!(g.damage(OPP_ACTIVE), 260);
+        assert_eq!(g.damage(OPP), 260);
     }
 
     #[test]
@@ -979,7 +860,7 @@ mod tests {
         let drill_under = [c(drilbur())];
         let metal_c = [c(metal()), c(psychic())];
         let mut board = empty_board();
-        board[OPP_ACTIVE] = SettledBoardSlot {
+        board[OPP] = SettledBoardSlot {
             under_evolutions: &drill_under,
             ..slot(excadrill())
         };
@@ -993,9 +874,9 @@ mod tests {
                 attached_energy: &metal_c,
                 ..slot(attacker)
             };
-            let mut g = Game::new(&board, &Zones::default());
+            let mut g = new_game(&board, &Zones::default());
             g.act(Action::Attack { attack_idx: idx });
-            assert_eq!(g.damage(OPP_ACTIVE), expected, "{attacker:?} {idx}");
+            assert_eq!(g.damage(OPP), expected, "{attacker:?} {idx}");
             assert_eq!(g.damage(0), recoil, "{attacker:?} {idx}");
         }
         // Beldum's first attack needs Metal specifically.
@@ -1004,8 +885,8 @@ mod tests {
             attached_energy: &psychic_only,
             ..slot(beldum())
         };
-        let g = Game::new(&board, &Zones::default());
-        assert!(!g.can(ATTACK_0) && !g.can(ATTACK_1));
+        let g = new_game(&board, &Zones::default());
+        assert!(!can(&g, ATTACK_0) && !can(&g, ATTACK_1));
     }
 
     #[test]
@@ -1016,29 +897,29 @@ mod tests {
             attached_energy: &energy,
             ..slot(wooloo())
         };
-        board[OPP_ACTIVE] = slot(genesect());
+        board[OPP] = slot(genesect());
 
         // No Stadium: no choice is offered.
-        let mut g = Game::new(&board, &Zones::default());
+        let mut g = new_game(&board, &Zones::default());
         g.act(ATTACK_0);
-        assert_eq!(g.damage(OPP_ACTIVE), 30);
+        assert_eq!(g.damage(OPP), 30);
         assert_eq!(g.view().active_seat, Seat::P1);
 
         let zones = Zones {
             stadium: Some(ruins()),
             ..Zones::default()
         };
-        let mut g = Game::new(&board, &zones);
+        let mut g = new_game(&board, &zones);
         g.act(ATTACK_0);
-        assert_eq!(g.damage(OPP_ACTIVE), 30);
+        assert_eq!(g.damage(OPP), 30);
         assert_eq!(
-            g.legal(),
+            legal(&g),
             [
                 Action::ChooseCount { count: 0 },
                 Action::ChooseCount { count: 1 }
             ]
         );
-        let mut kept = g.fork();
+        let mut kept = fork(&g);
         kept.act(Action::ChooseCount { count: 0 });
         assert_eq!(kept.view().stadium, Some((ruins(), Seat::P0)));
         assert_eq!(kept.view().active_seat, Seat::P1);

@@ -306,155 +306,21 @@ fn build(entry: &StandardCardEntry) -> Result<Option<CardDraft>, BuildError> {
 mod tests {
     use super::*;
     use crate::CardVerificationStatus;
-    use crate::{
-        PrintingId, compile_standard_card_pool, resolve_printing, worlds_2026::card_def_id,
-    };
-    use prizeline_core::{
-        Action, CardDefId, FormatConfig, MAX_BOARD_SLOTS, MatchSpec, MatchState, Phase, PlayerView,
-        Seat, SettledBoardSlot, SettledMainSnapshot, active_slot,
-    };
+    use crate::test_harness::*;
+    use crate::{PrintingId, compile_standard_card_pool, resolve_printing};
+    use prizeline_core::{Action, Seat, SettledBoardSlot};
 
-    const OPP: usize = active_slot(Seat::P1);
-    const STADIUM_ACTION: Action = Action::UseAbility { slot: u8::MAX };
-    type Card = (CardDefId, i32);
-
-    fn card(name: &str) -> Card {
-        (
-            card_def_id(name).unwrap_or_else(|| panic!("missing fixture card {name}")),
-            0,
-        )
-    }
-    fn slot<'a>(name: &str, energies: &'a [Card]) -> SettledBoardSlot<'a> {
-        SettledBoardSlot {
-            root: Some(card(name)),
-            attached_energy: energies,
-            turn_entered: 1,
-            ..Default::default()
-        }
-    }
-    fn play(name: &str) -> Action {
-        Action::PlayTrainer {
-            def_id: card(name).0,
-        }
-    }
-    fn choose(name: &str) -> Action {
-        Action::ChooseCardDef {
-            def_id: card(name).0,
-        }
-    }
-
-    struct Position<'a> {
-        board: [SettledBoardSlot<'a>; MAX_BOARD_SLOTS],
-        hand: Vec<Card>,
-        deck: Vec<Card>,
-        discard: Vec<Card>,
-        prizes: Vec<Card>,
-        stadium: Option<Card>,
-        turn: u16,
-    }
-
-    impl<'a> Position<'a> {
-        fn new(active: &str, opponent: &str) -> Self {
-            let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
-            board[0] = slot(active, &[]);
-            board[OPP] = slot(opponent, &[]);
-            Self {
-                board,
-                turn: 3,
-                stadium: None,
-                hand: vec![],
-                discard: vec![],
-                deck: vec![
-                    card("Water Energy"),
-                    card("Grass Energy"),
-                    card("Psychic Energy"),
-                ],
-                prizes: vec![card("Grookey"), card("Smoliv")],
-            }
-        }
-
-        fn game(&self) -> Game {
-            let pool = compile_standard_card_pool().unwrap();
-            let format = FormatConfig::STANDARD_2026_02;
-            let filler = card("Psychic Energy");
-            let opp_deck = [filler; 5];
-            let mut discard = [self.discard.clone(), vec![]];
-            let decks: [Vec<CardDefId>; 2] = std::array::from_fn(|i| {
-                let slots = &self.board[i * OPP..(i + 1) * OPP];
-                let mut cards: Vec<Card> = slots
-                    .iter()
-                    .flat_map(|s| s.root.iter().chain(s.attached_energy))
-                    .copied()
-                    .collect();
-                if i == 0 {
-                    cards.extend(&self.hand);
-                    cards.extend(&self.deck);
-                } else {
-                    cards.extend(opp_deck);
-                    cards.extend(self.stadium);
-                }
-                cards.extend(&self.prizes);
-                // Keep the supplied deck order and length exact, including short decks.
-                discard[i].resize(format.deck_size_per_seat as usize - cards.len(), filler);
-                cards.extend(&discard[i]);
-                cards.into_iter().map(|c| c.0).collect()
-            });
-            let spec = MatchSpec::with_programs(
-                format,
-                pool.card_defs,
-                pool.programs,
-                &decks[0],
-                &decks[1],
-            )
-            .unwrap();
-            let snapshot = SettledMainSnapshot {
-                run_seed: 19,
-                episode_id: 0,
-                turn: self.turn,
-                first_seat: Seat::P0,
-                active_seat: Seat::P0,
-                flags: [0; 2],
-                bench_limit: [5; 2],
-                ability_group_used: [0; 2],
-                effects: &[],
-                stadium: self.stadium.map(|c| (c.0, c.1, Seat::P1)),
-                stadium_partner: None,
-                second_attack_only: false,
-                board_slots: &self.board,
-                hand: [&self.hand, &[]],
-                discard: [&discard[0], &discard[1]],
-                lost: [&[]; 2],
-                deck: [&self.deck, &opp_deck],
-                prizes: [&self.prizes; 2],
-            };
-            let (state, _) = MatchState::from_settled_main_snapshot(&spec, &snapshot).unwrap();
-            Game { state, spec }
-        }
-    }
-
-    struct Game {
-        state: MatchState,
-        spec: MatchSpec,
-    }
-    impl Game {
-        fn act(&mut self, action: Action) {
-            self.state.apply_action(&self.spec, action).unwrap();
-            self.state.verify_invariants().unwrap();
-        }
-        fn view(&self) -> PlayerView {
-            self.state.player_view(&self.spec, Seat::P0)
-        }
-        fn legal(&self, action: Action) -> bool {
-            self.state.legal_actions(&self.spec).contains(&action)
-        }
-        fn shuffle(&mut self) {
-            assert_eq!(self.state.phase(), Phase::AwaitChance);
-            self.state.apply_chance(&self.spec, 0).unwrap();
-            self.state.verify_invariants().unwrap();
-        }
-        fn damage(&self, index: usize) -> u16 {
-            self.view().board[index].as_ref().unwrap().damage
-        }
+    /// Turn-3 P0 Main with a three-card deck and two shared non-filler prizes; the
+    /// opponent's Stadium (if any) is set as `Some((card, Seat::P1))`.
+    fn position(active: &str, opponent: &str) -> Position<'static> {
+        let mut pos = Position::new(card(active), card(opponent));
+        pos.deck[0] = vec![
+            card("Water Energy"),
+            card("Grass Energy"),
+            card("Psychic Energy"),
+        ];
+        pos.prizes = [0, 1].map(|_| vec![card("Grookey"), card("Smoliv")]);
+        pos
     }
 
     #[test]
@@ -495,10 +361,10 @@ mod tests {
     #[test]
     fn rocket_energy_restricts_attachment_and_shares_two_units() {
         use Element::{Darkness, Psychic, Water};
-        let mut pos = Position::new("Team Rocket's Chingling", "Grookey");
+        let mut pos = position("Team Rocket's Chingling", "Grookey");
         pos.board[1] = slot("Frillish", &[]);
         let energy = card("Team Rocket's Energy");
-        pos.hand.push(energy);
+        pos.hand[0].push(energy);
         let attach = |slot| Action::AttachEnergy {
             def_id: energy.0,
             slot,
@@ -526,7 +392,7 @@ mod tests {
 
     #[test]
     fn thwackey_tutor_requires_a_working_festival_active_and_is_once_per_copy() {
-        let mut pos = Position::new("Grookey", "Grookey");
+        let mut pos = position("Grookey", "Grookey");
         pos.board[1] = slot("Thwackey", &[]);
         pos.board[2] = slot("Thwackey", &[]);
         pos.board[3] = slot("Dipplin", &[]);
@@ -551,15 +417,15 @@ mod tests {
         );
         assert!(!game.legal(first));
         assert!(game.legal(second));
-        pos.deck.clear();
+        pos.deck[0].clear();
         assert!(!pos.game().legal(first));
     }
 
     #[test]
     fn lumiose_benches_only_a_basic_and_ends_the_searchers_turn_even_on_a_miss() {
-        let mut pos = Position::new("Grookey", "Frillish");
-        pos.stadium = Some(card("Lumiose City"));
-        pos.deck = vec![card("Smoliv"), card("Thwackey")];
+        let mut pos = position("Grookey", "Frillish");
+        pos.stadium = Some((card("Lumiose City"), Seat::P1));
+        pos.deck[0] = vec![card("Smoliv"), card("Thwackey")];
         for recruit in [false, true] {
             let mut game = pos.game();
             game.act(STADIUM_ACTION);
@@ -586,15 +452,15 @@ mod tests {
     #[test]
     fn rice_ball_counts_only_prior_copies_and_never_heals_the_bench() {
         let rice = card("Tasty Rice Ball");
-        let mut pos = Position::new("Mamoswine", "Grookey");
+        let mut pos = position("Mamoswine", "Grookey");
         pos.board[1] = slot("Thwackey", &[]);
         pos.board[1].damage = 40;
-        pos.hand = vec![rice; 2];
+        pos.hand[0] = vec![rice; 2];
         assert!(!pos.game().legal(play("Tasty Rice Ball")));
         pos.board[0].damage = 100;
         for (prior, remaining) in [(0, 70), (1, 40), (2, 10), (3, 0)] {
-            pos.discard = vec![rice; prior];
-            pos.hand = vec![rice; (4 - prior).min(2)];
+            pos.discard[0] = vec![rice; prior];
+            pos.hand[0] = vec![rice; (4 - prior).min(2)];
             let mut game = pos.game();
             game.act(play("Tasty Rice Ball"));
             assert_eq!(game.damage(0), remaining);
@@ -612,11 +478,11 @@ mod tests {
 
     #[test]
     fn grand_tree_searches_one_eligible_lineage_and_allows_stopping_at_either_stage() {
-        let mut pos = Position::new("Swinub", "Grookey");
+        let mut pos = position("Swinub", "Grookey");
         pos.board[1] = slot("Swinub", &[]);
         pos.board[1].turn_entered = 3;
-        pos.stadium = Some(card("Grand Tree"));
-        pos.deck = vec![card("Piloswine"), card("Mamoswine"), card("Thwackey")];
+        pos.stadium = Some((card("Grand Tree"), Seat::P1));
+        pos.deck[0] = vec![card("Piloswine"), card("Mamoswine"), card("Thwackey")];
         for depth in 0..=2 {
             let mut game = pos.game();
             game.act(STADIUM_ACTION);
@@ -658,9 +524,9 @@ mod tests {
 
     #[test]
     fn ticket_splits_known_old_prizes_between_short_deck_and_new_prizes_privately() {
-        let mut pos = Position::new("Seaking", "Grookey");
+        let mut pos = position("Seaking", "Grookey");
         pos.board[1] = slot("Thwackey", &[]);
-        pos.deck = vec![card("Redeemable Ticket"), card("Water Energy")];
+        pos.deck[0] = vec![card("Redeemable Ticket"), card("Water Energy")];
         let mut game = pos.game();
         game.act(Action::UseAbility { slot: 1 });
         game.act(choose("Redeemable Ticket"));
@@ -677,7 +543,7 @@ mod tests {
         let groups = &view.mixed_prize_groups[0];
         assert_eq!(groups.len(), 1);
         assert_eq!((groups[0].deck, groups[0].prizes), ((0, 1), (1, 1)));
-        let mut old_prizes = pos.prizes.iter().map(|c| c.0).collect::<Vec<_>>();
+        let mut old_prizes = pos.prizes[0].iter().map(|c| c.0).collect::<Vec<_>>();
         old_prizes.sort();
         assert_eq!(groups[0].members, old_prizes);
         assert!(view.own_deck_known_multiset.is_empty());
@@ -687,8 +553,8 @@ mod tests {
 
     #[test]
     fn jellicent_lock_follows_the_active_and_power_press_counts_surplus_units() {
-        let mut pos = Position::new("Grookey", "Jellicent ex");
-        pos.hand = vec![
+        let mut pos = position("Grookey", "Jellicent ex");
+        pos.hand[0] = vec![
             card("Redeemable Ticket"),
             card("Hero's Cape"),
             card("Grand Tree"),
@@ -711,7 +577,7 @@ mod tests {
             (vec![psychic; 3], 80),
             (vec![psychic, card("Ignition Energy")], 160),
         ] {
-            let mut pos = Position::new("Jellicent ex", "Mamoswine");
+            let mut pos = position("Jellicent ex", "Mamoswine");
             pos.board[0].attached_energy = &energy;
             let mut game = pos.game();
             game.act(Action::Attack { attack_idx: 0 });
@@ -722,10 +588,10 @@ mod tests {
     #[test]
     fn mamoswine_wreck_checks_the_stadium_before_discarding_it() {
         let energy = [card("Ignition Energy")];
-        let mut pos = Position::new("Mamoswine", "Jellicent ex");
+        let mut pos = position("Mamoswine", "Jellicent ex");
         pos.board[0].attached_energy = &energy;
         for stadium in [None, Some(card("Grand Tree"))] {
-            pos.stadium = stadium;
+            pos.stadium = stadium.map(|c| (c, Seat::P1));
             let mut game = pos.game();
             game.act(Action::Attack { attack_idx: 0 });
             assert_eq!(game.damage(OPP), if stadium.is_some() { 240 } else { 120 });
@@ -745,7 +611,7 @@ mod tests {
             (vec![water, ignition], vec![ignition], vec![water.0]),
             (vec![water; 4], vec![water; 2], vec![water.0; 2]),
         ] {
-            let mut pos = Position::new("Mamoswine", "Jellicent ex");
+            let mut pos = position("Mamoswine", "Jellicent ex");
             pos.board[0].attached_energy = &energy;
             let mut game = pos.game();
             game.act(Action::Attack { attack_idx: 1 });
@@ -769,9 +635,9 @@ mod tests {
         let transceiver = card("Team Rocket's Transceiver");
         let petrel = card("Team Rocket's Petrel");
         let boss = card("Boss's Orders");
-        let mut pos = Position::new("Grookey", "Grookey");
-        pos.hand = vec![transceiver];
-        pos.deck = vec![petrel, boss];
+        let mut pos = position("Grookey", "Grookey");
+        pos.hand[0] = vec![transceiver];
+        pos.deck[0] = vec![petrel, boss];
         let mut game = pos.game();
         game.act(Action::PlayTrainer { def_id: transceiver.0 });
         assert!(game.legal(Action::ChooseCardDef { def_id: petrel.0 }));

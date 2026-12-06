@@ -286,27 +286,9 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 mod tests {
     use super::*;
     use crate::CardVerificationStatus;
-    use crate::{
-        PrintingId, compile_standard_card_pool, resolve_printing, worlds_2026::card_def_id,
-    };
-    use prizeline_core::{
-        Action, CardDefId, FormatConfig, MAX_BOARD_SLOTS, MatchSpec, MatchState, Phase, PlayerView,
-        Seat, SettledBoardSlot, SettledMainSnapshot, Stage, active_slot,
-    };
-
-    type Card = (CardDefId, i32);
-    const OPP: usize = active_slot(Seat::P1);
-
-    fn printing(set: &str, number: &str) -> Card {
-        (
-            CardDefId(resolve_printing(&PrintingId::new(set, number)).unwrap() as u16),
-            0,
-        )
-    }
-
-    fn card(name: &str) -> Card {
-        (card_def_id(name).unwrap(), 0)
-    }
+    use crate::compile_standard_card_pool;
+    use crate::test_harness::{by_printing as printing, *};
+    use prizeline_core::{Action, Phase, Seat, SettledBoardSlot, Stage};
 
     #[derive(Default)]
     struct Setup<'a> {
@@ -318,98 +300,41 @@ mod tests {
         stadium: Option<Card>,
     }
 
-    struct Game {
-        spec: MatchSpec,
-        state: MatchState,
+    /// Turn-3 P0 Main with a benched Dratini against Mega Kangaskhan ex; each seat holds six
+    /// Water Energy prizes and its unlisted cards in the Lost Zone.
+    fn new_game(active: Card, setup: Setup<'_>) -> Game {
+        let mut board = empty_board();
+        board[0] = SettledBoardSlot {
+            root: Some(active),
+            attached_energy: setup.energy,
+            under_evolutions: setup.base,
+            turn_entered: 1,
+            ..Default::default()
+        };
+        board[1].root = Some(card("Dratini"));
+        board[1].attached_energy = setup.bench_energy;
+        board[OPP].root = Some(card("Mega Kangaskhan ex"));
+        let water = card("Water Energy");
+        let mut pos = Position::on(board);
+        pos.filler = water;
+        pos.pad = Pad::Lost;
+        pos.prizes = [vec![water; 6], vec![water; 6]];
+        pos.deck = setup.deck.map(<[Card]>::to_vec);
+        pos.discard = setup.discard.map(<[Card]>::to_vec);
+        pos.stadium = setup.stadium.map(|c| (c, Seat::P0));
+        pos.game()
     }
 
-    impl Game {
-        fn new(active: Card, setup: Setup<'_>) -> Self {
-            let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
-            board[0] = SettledBoardSlot {
-                root: Some(active),
-                attached_energy: setup.energy,
-                under_evolutions: setup.base,
-                turn_entered: 1,
-                ..Default::default()
-            };
-            board[1].root = Some(card("Dratini"));
-            board[1].attached_energy = setup.bench_energy;
-            board[OPP].root = Some(card("Mega Kangaskhan ex"));
-            let pool = compile_standard_card_pool().unwrap();
-            let filler = card("Water Energy");
-            let prizes = [filler; 6];
-            let mut decks = [Vec::new(), Vec::new()];
-            let mut lost = [Vec::new(), Vec::new()];
-            for (seat, side) in board.chunks(OPP).enumerate() {
-                let in_play = side.iter().flat_map(|s| {
-                    s.root
-                        .iter()
-                        .chain(s.attached_energy)
-                        .chain(s.under_evolutions)
-                });
-                decks[seat].extend(
-                    in_play
-                        .chain(&prizes)
-                        .chain(setup.deck[seat])
-                        .chain(setup.discard[seat])
-                        .map(|c| c.0),
-                );
-                if seat == 0
-                    && let Some((id, _)) = setup.stadium
-                {
-                    decks[seat].push(id);
-                }
-                lost[seat].resize(60 - decks[seat].len(), filler);
-                decks[seat].resize(60, filler.0);
-            }
-            let spec = MatchSpec::with_programs(
-                FormatConfig::STANDARD_2026_02,
-                pool.card_defs,
-                pool.programs,
-                &decks[0],
-                &decks[1],
-            )
-            .unwrap();
-            let snapshot = SettledMainSnapshot {
-                turn: 3,
-                run_seed: 0,
-                episode_id: 0,
-                first_seat: Seat::P0,
-                active_seat: Seat::P0,
-                flags: [0; 2],
-                ability_group_used: [0; 2],
-                bench_limit: [5; 2],
-                effects: &[],
-                stadium: setup.stadium.map(|(id, ext)| (id, ext, Seat::P0)),
-                stadium_partner: None,
-                second_attack_only: false,
-                board_slots: &board,
-                hand: [&[]; 2],
-                prizes: [&prizes; 2],
-                lost: [&lost[0], &lost[1]],
-                deck: setup.deck,
-                discard: setup.discard,
-            };
-            let (state, _) = MatchState::from_settled_main_snapshot(&spec, &snapshot).unwrap();
-            Self { spec, state }
-        }
-
-        fn act(&mut self, action: Action) {
-            assert!(
-                self.state
-                    .player_view(&self.spec, self.state.active_seat())
-                    .legal_actions
-                    .contains(&action),
-                "{action:?}"
-            );
-            self.state.apply_action(&self.spec, action).unwrap();
-            self.state.verify_invariants().unwrap();
-        }
-
-        fn view(&self) -> PlayerView {
-            self.state.player_view(&self.spec, Seat::P0)
-        }
+    /// Applies `action` only after asserting the acting seat may legally take it.
+    fn act(game: &mut Game, action: Action) {
+        assert!(
+            game.state
+                .player_view(&game.spec, game.state.active_seat())
+                .legal_actions
+                .contains(&action),
+            "{action:?}"
+        );
+        game.act(action);
     }
 
     #[test]
@@ -597,7 +522,7 @@ mod tests {
             ("MEG", "35", None, vec![water, water], 1, 30),
             ("PBL", "23", None, vec![lightning, lightning], 1, 30),
         ] {
-            let mut game = Game::new(
+            let mut game = new_game(
                 printing(set, num),
                 Setup {
                     base: base.map(card).as_slice(),
@@ -607,7 +532,7 @@ mod tests {
                     ..Setup::default()
                 },
             );
-            game.act(Action::Attack { attack_idx });
+            act(&mut game, Action::Attack { attack_idx });
             assert_eq!(
                 game.view().board[OPP].as_ref().unwrap().damage,
                 damage,
@@ -622,7 +547,7 @@ mod tests {
         let lightning = card("Lightning Energy");
         let dark = card("Darkness Energy");
         let cards = [card("Snover"), card("Dratini"), card("Zekrom"), dark];
-        let mut game = Game::new(
+        let mut game = new_game(
             printing("PBL", "23"),
             Setup {
                 energy: &[lightning],
@@ -630,13 +555,13 @@ mod tests {
                 ..Setup::default()
             },
         );
-        game.act(Action::Attack { attack_idx: 0 });
+        act(&mut game, Action::Attack { attack_idx: 0 });
         assert_eq!(game.view().own_hand, [cards[0].0]);
         assert_eq!(game.view().own_deck_len, 3);
 
         for (name, base, mill) in [("Deino", None, 1), ("Zweilous", Some("Deino"), 2)] {
             for len in 0..=cards.len() {
-                let mut game = Game::new(
+                let mut game = new_game(
                     card(name),
                     Setup {
                         base: base.map(card).as_slice(),
@@ -645,7 +570,7 @@ mod tests {
                         ..Setup::default()
                     },
                 );
-                game.act(Action::Attack { attack_idx: 0 });
+                act(&mut game, Action::Attack { attack_idx: 0 });
                 let mut expected: Vec<_> = cards[..len.min(mill)].iter().map(|c| c.0).collect();
                 expected.sort();
                 let mut actual = game.view().opp_discard;
@@ -670,7 +595,7 @@ mod tests {
             ..Setup::default()
         };
         for (host, pile) in [(&[][..], &deck[..]), (&energy, &[][..])] {
-            let game = Game::new(
+            let game = new_game(
                 card("Dragonair"),
                 Setup {
                     bench_energy: &energy,
@@ -680,13 +605,13 @@ mod tests {
             assert!(!game.view().legal_actions.contains(&activate));
         }
         for take in [true, false] {
-            let mut game = Game::new(card("Dragonair"), setup(&energy, &deck));
-            game.act(activate);
+            let mut game = new_game(card("Dragonair"), setup(&energy, &deck));
+            act(&mut game, activate);
             let get = Action::ChooseCardDef { def_id: deck[0].0 };
             let legal = game.view().legal_actions;
             assert_eq!(legal.len(), 2);
             assert!(legal.contains(&Action::Done) && legal.contains(&get));
-            game.act(if take { get } else { Action::Done });
+            act(&mut game, if take { get } else { Action::Done });
             assert_eq!(game.state.phase(), Phase::AwaitChance);
             game.state.apply_chance(&game.spec, 0).unwrap();
             game.state.verify_invariants().unwrap();
@@ -712,7 +637,7 @@ mod tests {
         let activate = Action::USE_STADIUM_ABILITY;
         let get = Action::ChooseCardDef { def_id: l.0 };
         let make_game = |own| {
-            Game::new(
+            new_game(
                 card("Dratini"),
                 Setup {
                     stadium: Some(card("Levincia")),
@@ -725,18 +650,18 @@ mod tests {
         assert!(!make_game(&other).view().legal_actions.contains(&activate));
         let mut game = make_game(&discarded);
         for (seat, take) in [(Seat::P0, 1), (Seat::P1, 2)] {
-            game.act(activate);
+            act(&mut game, activate);
             assert_eq!(
                 game.state.player_view(&game.spec, seat).legal_actions,
                 [get]
             );
-            game.act(get);
-            game.act(if take == 1 { Action::Done } else { get });
+            act(&mut game, get);
+            act(&mut game, if take == 1 { Action::Done } else { get });
             let view = game.state.player_view(&game.spec, seat);
             assert_eq!(view.own_hand.iter().filter(|&&c| c == l.0).count(), take);
             assert_eq!(view.own_discard.len(), 5 - take);
             assert!(!view.legal_actions.contains(&activate));
-            game.act(Action::EndTurn);
+            act(&mut game, Action::EndTurn);
         }
     }
 }

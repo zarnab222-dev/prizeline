@@ -313,138 +313,41 @@ fn build(entry: &StandardCardEntry) -> Result<Option<CardDraft>, BuildError> {
 mod tests {
     use super::*;
     use crate::CardVerificationStatus;
-    use crate::{
-        PrintingId, compile_standard_card_pool, resolve_printing, worlds_2026::card_def_id,
-    };
-    use prizeline_core::{
-        Action, CardDefId, FormatConfig, MAX_BOARD_SLOTS, MatchSpec, MatchState, PlayerView, Seat,
-        SettledBoardSlot, SettledMainSnapshot, Stage, active_slot,
-    };
+    use crate::test_harness::*;
+    use crate::{PrintingId, compile_standard_card_pool, resolve_printing};
+    use prizeline_core::{Action, Seat, SettledBoardSlot, Stage, active_slot};
 
-    const OPP: usize = active_slot(Seat::P1);
     const TANK: &str = "Mega Kangaskhan ex";
     const GRASS: &str = "Grass Energy";
     const LIGHTNING: &str = "Lightning Energy";
     const WATER: &str = "Water Energy";
-    type Card = (CardDefId, i32);
 
-    fn id(name: &str) -> CardDefId {
-        card_def_id(name).unwrap_or_else(|| panic!("unregistered fixture card {name}"))
-    }
-
-    fn cards(names: &[&str]) -> Vec<Card> {
-        names.iter().map(|name| (id(name), 0)).collect()
-    }
-
-    struct Game {
-        spec: MatchSpec,
-        state: MatchState,
-    }
-
-    impl Game {
-        // Each side has a second copy of its Active on the Bench without attachments.
-        fn new(active: [&str; 2], attached: [&[&str]; 2], hands: [&[&str]; 2]) -> Self {
-            let format = FormatConfig::STANDARD_2026_02;
-            let hands = hands.map(cards);
-            let energy = attached.map(cards);
-            let under = active.map(|name| match name {
-                "Dartrix" => cards(&["Rowlet"]),
-                "Spewpa" => cards(&["Scatterbug"]),
-                "Vivillon" => cards(&["Spewpa", "Scatterbug"]),
-                "Flaaffy" => cards(&["Mareep"]),
-                _ => Vec::new(),
-            });
-            let filler = (id("Psychic Energy"), 0);
-            let prizes = [filler; 6];
-            let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
-            let mut draws = [Vec::new(), Vec::new()];
-            let mut lists = [Vec::new(), Vec::new()];
-            for (i, seat) in [Seat::P0, Seat::P1].into_iter().enumerate() {
-                let slot = active_slot(seat);
-                let root = id(active[i]);
-                board[slot] = SettledBoardSlot {
-                    root: Some((root, 0)),
-                    under_evolutions: &under[i],
-                    turn_entered: 1,
-                    ..Default::default()
-                };
-                board[slot + 1] = board[slot];
-                board[slot].attached_energy = &energy[i];
-                lists[i].extend([root; 2]);
-                lists[i].extend(
-                    under[i]
-                        .iter()
-                        .cycle()
-                        .take(2 * under[i].len())
-                        .map(|c| c.0),
-                );
-                lists[i].extend(
-                    energy[i]
-                        .iter()
-                        .chain(&hands[i])
-                        .chain(&prizes)
-                        .map(|c| c.0),
-                );
-                draws[i].resize(
-                    usize::from(format.deck_size_per_seat) - lists[i].len(),
-                    filler,
-                );
-                lists[i].extend(draws[i].iter().map(|c| c.0));
-            }
-            let pool = compile_standard_card_pool().unwrap();
-            let spec = MatchSpec::with_programs(
-                format,
-                pool.card_defs,
-                pool.programs,
-                &lists[0],
-                &lists[1],
-            )
-            .unwrap();
-            let snap = SettledMainSnapshot {
-                run_seed: 1,
-                episode_id: 0,
-                turn: 3,
-                first_seat: Seat::P0,
-                active_seat: Seat::P0,
-                flags: [0; 2],
-                bench_limit: [5; 2],
-                ability_group_used: [0; 2],
-                effects: &[],
-                stadium: None,
-                stadium_partner: None,
-                second_attack_only: false,
-                board_slots: &board,
-                hand: [&hands[0], &hands[1]],
-                discard: [&[]; 2],
-                lost: [&[]; 2],
-                deck: [&draws[0], &draws[1]],
-                prizes: [&prizes; 2],
+    // Each side has a second copy of its Active on the Bench without attachments.
+    fn new_game(active: [&str; 2], attached: [&[&str]; 2], hands: [&[&str]; 2]) -> Game {
+        let energy = attached.map(cards);
+        let under = active.map(|name| match name {
+            "Dartrix" => cards(&["Rowlet"]),
+            "Spewpa" => cards(&["Scatterbug"]),
+            "Vivillon" => cards(&["Spewpa", "Scatterbug"]),
+            "Flaaffy" => cards(&["Mareep"]),
+            _ => Vec::new(),
+        });
+        let mut board = empty_board();
+        for (i, seat) in [Seat::P0, Seat::P1].into_iter().enumerate() {
+            let slot = active_slot(seat);
+            board[slot] = SettledBoardSlot {
+                root: Some(card(active[i])),
+                under_evolutions: &under[i],
+                turn_entered: 1,
+                ..Default::default()
             };
-            let (state, _) = MatchState::from_settled_main_snapshot(&spec, &snap).unwrap();
-            Self { spec, state }
+            board[slot + 1] = board[slot];
+            board[slot].attached_energy = &energy[i];
         }
-
-        fn act(&mut self, action: Action) {
-            self.state.apply_action(&self.spec, action).unwrap();
-            self.state.verify_invariants().unwrap();
-        }
-
-        fn chance(&mut self, outcome: u16) {
-            self.state.apply_chance(&self.spec, outcome).unwrap();
-            self.state.verify_invariants().unwrap();
-        }
-
-        fn legal(&self, action: Action) -> bool {
-            self.state.legal_actions(&self.spec).contains(&action)
-        }
-
-        fn view(&self) -> PlayerView {
-            self.state.player_view(&self.spec, Seat::P0)
-        }
-
-        fn damage(&self, slot: usize) -> u16 {
-            self.view().board[slot].as_ref().unwrap().damage
-        }
+        let mut pos = Position::on(board);
+        pos.run_seed = 1;
+        pos.hand = hands.map(cards);
+        pos.game()
     }
 
     #[test]
@@ -618,14 +521,14 @@ mod tests {
 
     #[test]
     fn draw_and_plain_attacks_use_the_printed_attack_slots() {
-        let mut game = Game::new(["Rowlet", TANK], [&[WATER], &[]], [&[]; 2]);
+        let mut game = new_game(["Rowlet", TANK], [&[WATER], &[]], [&[]; 2]);
         assert!(!game.legal(Action::Attack { attack_idx: 1 }));
         game.act(Action::Attack { attack_idx: 0 });
         assert_eq!(game.view().own_hand, vec![id("Psychic Energy")]);
         assert_eq!(game.damage(OPP), 0);
         for (name, index, damage) in [("Rowlet", 1, 10), ("Dartrix", 0, 20), ("Scatterbug", 0, 20)]
         {
-            let mut game = Game::new([name, TANK], [&[GRASS], &[]], [&[]; 2]);
+            let mut game = new_game([name, TANK], [&[GRASS], &[]], [&[]; 2]);
             game.act(Action::Attack { attack_idx: index });
             assert_eq!(game.damage(OPP), damage, "{name}");
         }
@@ -638,7 +541,7 @@ mod tests {
             ("Cornerstone Mask Ogerpon ex", OPP + 1, 0),
             (TANK, OPP + 1, 90),
         ] {
-            let mut game = Game::new(
+            let mut game = new_game(
                 ["Dartrix", defender],
                 [&[GRASS, WATER, "Neo Upper Energy"], &[]],
                 [&[]; 2],
@@ -662,7 +565,7 @@ mod tests {
     #[test]
     fn hide_blocks_both_attack_damage_and_paralysis_only_on_heads() {
         for heads in [false, true] {
-            let mut game = Game::new(
+            let mut game = new_game(
                 ["Spewpa", "Mareep"],
                 [&[GRASS], &[LIGHTNING, WATER]],
                 [&[]; 2],
@@ -684,9 +587,9 @@ mod tests {
     fn grand_wing_requires_a_hand_and_each_copy_may_use_it_once() {
         let use_active = Action::UseAbility { slot: 0 };
         let use_bench = Action::UseAbility { slot: 1 };
-        let empty = Game::new(["Vivillon", TANK], [&[]; 2], [&[]; 2]);
+        let empty = new_game(["Vivillon", TANK], [&[]; 2], [&[]; 2]);
         assert!(!empty.legal(use_active));
-        let mut game = Game::new(["Vivillon", TANK], [&[]; 2], [&[], &["Switch", GRASS]]);
+        let mut game = new_game(["Vivillon", TANK], [&[]; 2], [&[], &["Switch", GRASS]]);
         game.act(use_active);
         game.chance(0);
         let opponent = game.state.player_view(&game.spec, Seat::P1);
@@ -706,7 +609,7 @@ mod tests {
     #[test]
     fn blow_through_checks_the_stadium_and_knock_away_flips_for_one_hit() {
         for stadium in [false, true] {
-            let mut game = Game::new(
+            let mut game = new_game(
                 ["Vivillon", TANK],
                 [&[GRASS], &[]],
                 [&["Forest of Vitality"], &[]],
@@ -720,7 +623,7 @@ mod tests {
             assert_eq!(game.damage(OPP), if stadium { 120 } else { 60 });
         }
         for (outcome, damage) in [(0, 10), (1, 20)] {
-            let mut game = Game::new(["Cacnea", TANK], [&[WATER], &[]], [&[]; 2]);
+            let mut game = new_game(["Cacnea", TANK], [&[WATER], &[]], [&[]; 2]);
             game.act(Action::Attack { attack_idx: 0 });
             assert_eq!(game.damage(OPP), 0);
             game.chance(outcome);
@@ -731,7 +634,7 @@ mod tests {
     #[test]
     fn thunder_wave_flips_after_damage_and_only_heads_paralyzes() {
         for (outcome, condition) in [(0, 0), (1, COND_PARALYZED)] {
-            let mut game = Game::new(["Mareep", TANK], [&[LIGHTNING, WATER], &[]], [&[]; 2]);
+            let mut game = new_game(["Mareep", TANK], [&[LIGHTNING, WATER], &[]], [&[]; 2]);
             game.act(Action::Attack { attack_idx: 0 });
             assert_eq!(game.damage(OPP), 20);
             assert_eq!(
@@ -749,7 +652,7 @@ mod tests {
     #[test]
     fn aqua_slash_and_disconnect_expire_on_the_printed_turns() {
         let attack = Action::Attack { attack_idx: 0 };
-        let mut game = Game::new(["Finizen", TANK], [&[WATER], &[]], [&[]; 2]);
+        let mut game = new_game(["Finizen", TANK], [&[WATER], &[]], [&[]; 2]);
         game.act(attack);
         assert_eq!(game.damage(OPP), 30);
         game.act(Action::EndTurn);
@@ -758,7 +661,7 @@ mod tests {
         game.act(Action::EndTurn);
         assert!(game.legal(attack));
 
-        let mut game = Game::new(
+        let mut game = new_game(
             ["Flaaffy", TANK],
             [&[LIGHTNING, GRASS], &[]],
             [&[], &["Switch", WATER]],

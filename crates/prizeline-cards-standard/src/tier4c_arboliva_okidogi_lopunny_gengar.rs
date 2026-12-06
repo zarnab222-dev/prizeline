@@ -269,28 +269,9 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 mod tests {
     use super::*;
     use crate::CardVerificationStatus;
-    use crate::{
-        PrintingId, compile_standard_card_pool, resolve_printing, worlds_2026::card_def_id,
-    };
-    use prizeline_core::{
-        Action, CardDefId, FormatConfig, MAX_BOARD_SLOTS, MatchSpec, MatchState, PlayerView, Seat,
-        SettledBoardSlot, SettledMainSnapshot, Stage, active_slot,
-    };
-
-    type Card = (CardDefId, i32);
-    const DEFENDER: usize = active_slot(Seat::P1);
-    const FIRST: Action = Action::Attack { attack_idx: 0 };
-
-    fn named(name: &str) -> Card {
-        (card_def_id(name).unwrap(), 0)
-    }
-
-    fn printing(set: &str, number: &str) -> Card {
-        (
-            CardDefId(resolve_printing(&PrintingId::new(set, number)).unwrap() as u16),
-            0,
-        )
-    }
+    use crate::compile_standard_card_pool;
+    use crate::test_harness::{by_printing as printing, card as named, *};
+    use prizeline_core::{Action, Seat, SettledBoardSlot, Stage};
 
     fn slot<'a>(root: Card, under: &'a [Card], energy: &'a [Card]) -> SettledBoardSlot<'a> {
         SettledBoardSlot {
@@ -302,82 +283,16 @@ mod tests {
         }
     }
 
-    struct Game {
-        spec: MatchSpec,
-        state: MatchState,
-    }
-    impl Game {
-        fn new(own: &[SettledBoardSlot<'_>], hand: &[Card], discard: &[Card]) -> Self {
-            let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
-            board[..own.len()].copy_from_slice(own);
-            board[DEFENDER] = slot(named("Latias ex"), &[], &[]);
-            let filler = named("Psychic Energy");
-            let prizes = [filler; 6];
-            let deck = |slots: &[SettledBoardSlot<'_>], hand: &[Card], discard: &[Card]| {
-                let mut defs: Vec<_> = slots
-                    .iter()
-                    .flat_map(|s| {
-                        s.root
-                            .iter()
-                            .chain(s.under_evolutions)
-                            .chain(s.attached_energy)
-                    })
-                    .chain(hand)
-                    .chain(discard)
-                    .chain(&prizes)
-                    .map(|c| c.0)
-                    .collect();
-                let pile = vec![filler; 60 - defs.len()];
-                defs.extend(pile.iter().map(|c| c.0));
-                (defs, pile)
-            };
-            let (own_defs, own_pile) = deck(own, hand, discard);
-            let (opp_defs, opp_pile) = deck(&board[DEFENDER..], &[], &[]);
-            let pool = compile_standard_card_pool().unwrap();
-            let spec = MatchSpec::with_programs(
-                FormatConfig::STANDARD_2026_02,
-                pool.card_defs,
-                pool.programs,
-                &own_defs,
-                &opp_defs,
-            )
-            .unwrap();
-            let snapshot = SettledMainSnapshot {
-                run_seed: 4,
-                episode_id: 0,
-                turn: 3,
-                first_seat: Seat::P0,
-                active_seat: Seat::P0,
-                flags: [0; 2],
-                bench_limit: [5; 2],
-                ability_group_used: [0; 2],
-                effects: &[],
-                stadium: None,
-                stadium_partner: None,
-                second_attack_only: false,
-                board_slots: &board,
-                hand: [hand, &[]],
-                discard: [discard, &[]],
-                lost: [&[]; 2],
-                deck: [&own_pile, &opp_pile],
-                prizes: [&prizes; 2],
-            };
-            let (state, _) = MatchState::from_settled_main_snapshot(&spec, &snapshot).unwrap();
-            Self { spec, state }
-        }
-        fn act(&mut self, action: Action) {
-            self.state.apply_action(&self.spec, action).unwrap();
-            self.state.verify_invariants().unwrap();
-        }
-        fn legal(&self, action: Action) -> bool {
-            self.state.legal_actions(&self.spec).contains(&action)
-        }
-        fn view(&self) -> PlayerView {
-            self.state.player_view(&self.spec, Seat::P0)
-        }
-        fn damage(&self) -> u16 {
-            self.view().board[DEFENDER].as_ref().unwrap().damage
-        }
+    /// Turn-3 P0 Main against a bare Latias ex; decks are padded with Psychic Energy.
+    fn new_game(own: &[SettledBoardSlot<'_>], hand: &[Card], discard: &[Card]) -> Game {
+        let mut board = empty_board();
+        board[..own.len()].copy_from_slice(own);
+        board[OPP] = slot(named("Latias ex"), &[], &[]);
+        let mut pos = Position::on(board);
+        pos.run_seed = 4;
+        pos.hand[0] = hand.to_vec();
+        pos.discard[0] = discard.to_vec();
+        pos.game()
     }
 
     #[test]
@@ -524,16 +439,16 @@ mod tests {
             (slot(printing("POR", "49"), &gastly, &dark), 0, 30),
             (slot(printing("PFL", "55"), &gastly, &dark), 0, 80),
         ] {
-            let mut g = Game::new(&[source], &[], &[]);
+            let mut g = new_game(&[source], &[], &[]);
             g.act(Action::Attack { attack_idx });
-            assert_eq!(g.damage(), expected);
+            assert_eq!(g.damage(OPP), expected);
         }
         for (coin, expected) in [(0, 0), (1, 60)] {
-            let mut g = Game::new(&[slot(gastly[0], &[], &dark)], &[], &[]);
-            g.act(FIRST);
+            let mut g = new_game(&[slot(gastly[0], &[], &dark)], &[], &[]);
+            g.act(ATTACK_0);
             g.state.apply_chance(&g.spec, coin).unwrap();
             g.state.verify_invariants().unwrap();
-            assert_eq!(g.damage(), expected);
+            assert_eq!(g.damage(OPP), expected);
         }
     }
 
@@ -542,20 +457,20 @@ mod tests {
         let energy = [named("Fighting Energy")];
         let binacle = slot(printing("POR", "42"), &[], &energy);
         let buneary = slot(printing("PFL", "83"), &[], &energy);
-        let mut draw = Game::new(&[binacle], &[], &[]);
+        let mut draw = new_game(&[binacle], &[], &[]);
         let before = draw.view().own_deck_len;
-        draw.act(FIRST);
+        draw.act(ATTACK_0);
         assert_eq!(draw.view().own_deck_len, before - 2);
         assert_eq!(draw.view().own_hand, [named("Psychic Energy").0; 2]);
-        let mut switch = Game::new(&[buneary, binacle], &[], &[]);
-        switch.act(FIRST);
+        let mut switch = new_game(&[buneary, binacle], &[], &[]);
+        switch.act(ATTACK_0);
         switch.act(Action::ChooseSlot { slot: 1 });
         assert_eq!(
             switch.view().board[0].as_ref().unwrap().root_def,
             Some(printing("POR", "42").0)
         );
-        let mut alone = Game::new(&[buneary], &[], &[]);
-        alone.act(FIRST);
+        let mut alone = new_game(&[buneary], &[], &[]);
+        alone.act(ATTACK_0);
         assert_eq!(
             alone.view().board[0].as_ref().unwrap().root_def,
             Some(printing("PFL", "83").0)
@@ -575,9 +490,9 @@ mod tests {
         let use_at = |slot| Action::UseAbility { slot };
         let fight = named("Fighting Energy");
         let other = named("Darkness Energy");
-        let missing = Game::new(&board, &[other], &[]);
+        let missing = new_game(&board, &[other], &[]);
         assert!(!missing.legal(use_at(0)));
-        let mut g = Game::new(&board, &[fight, fight, other], &[]);
+        let mut g = new_game(&board, &[fight, fight, other], &[]);
         for source in [0, 2] {
             g.act(use_at(source));
             assert!(!g.legal(Action::ChooseCardDef { def_id: other.0 }));
@@ -603,7 +518,7 @@ mod tests {
         let play = Action::PlayTrainer {
             def_id: supporter.0,
         };
-        assert!(!Game::new(&board, &[supporter], &[wrong]).legal(play));
+        assert!(!new_game(&board, &[supporter], &[wrong]).legal(play));
         let choices = [
             printing("POR", "43"),
             fight,
@@ -614,7 +529,7 @@ mod tests {
         for count in 1..=4 {
             let mut discard = choices.to_vec();
             discard.push(wrong);
-            let mut g = Game::new(&board, &[supporter], &discard);
+            let mut g = new_game(&board, &[supporter], &discard);
             g.act(play);
             assert!(!g.legal(Action::Done));
             assert!(!g.legal(Action::ChooseCardDef { def_id: wrong.0 }));

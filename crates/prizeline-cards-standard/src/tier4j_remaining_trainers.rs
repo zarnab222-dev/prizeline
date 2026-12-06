@@ -200,53 +200,16 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 mod tests {
     use super::*;
     use crate::CardVerificationStatus;
+    use crate::test_harness::*;
     use crate::{
         PrintingId, compile_standard_card_pool, parse_and_validate_standard_deck, resolve_printing,
-        worlds_2026::{card_def_id, render_card_text, resolved_deck_def_ids},
+        worlds_2026::{render_card_text, resolved_deck_def_ids},
     };
     use prizeline_core::{
-        Action, CardDefId, FormatConfig, Instr, MatchSpec, MatchState, Phase, PlayerView,
-        Seat, SettledBoardSlot, SettledMainSnapshot, Supertype,
-        TrainerKind as CoreTrainerKind, active_slot,
+        Action, CardDefId, FormatConfig, Instr, MatchSpec, Phase, Supertype,
+        TrainerKind as CoreTrainerKind,
     };
     use prizeline_dsl::{render_program_text, verify_program, verify_ruling_ref};
-
-    const OWN_BENCH: usize = active_slot(Seat::P0) + 1;
-    const OPP_ACTIVE: usize = active_slot(Seat::P1);
-    const OPP_BENCH: usize = OPP_ACTIVE + 1;
-
-    fn id(name: &str) -> CardDefId {
-        card_def_id(name).unwrap()
-    }
-
-    fn card(name: &str) -> (CardDefId, i32) {
-        (id(name), 0)
-    }
-
-    fn cards(names: &[&str]) -> Vec<(CardDefId, i32)> {
-        names.iter().map(|n| card(n)).collect()
-    }
-
-    fn basic(name: &str) -> SettledBoardSlot<'static> {
-        SettledBoardSlot {
-            root: Some(card(name)),
-            turn_entered: 1,
-            ..SettledBoardSlot::default()
-        }
-    }
-
-    fn play(name: &str) -> Action {
-        Action::PlayTrainer { def_id: id(name) }
-    }
-
-    fn choose(name: &str) -> Action {
-        Action::ChooseCardDef { def_id: id(name) }
-    }
-
-    fn sorted(mut v: Vec<CardDefId>) -> Vec<CardDefId> {
-        v.sort();
-        v
-    }
 
     fn ids(names: &[&str]) -> Vec<CardDefId> {
         sorted(names.iter().map(|n| id(n)).collect())
@@ -259,125 +222,29 @@ mod tests {
         discard: &'a [&'a str],
     }
 
-    struct Game {
-        spec: MatchSpec,
-        state: MatchState,
+    /// Settled turn-3 Main phase for P0 with explicit board and zones; decks are padded
+    /// with Psychic Energy below the listed top cards.
+    fn new_game(board: &Board<'_>, zones: &Zones<'_>) -> Game {
+        let mut pos = Position::on(*board);
+        pos.run_seed = 17;
+        pos.deck[0] = cards(zones.deck_top);
+        pos.hand[0] = cards(zones.hand);
+        pos.discard[0] = cards(zones.discard);
+        pos.game()
     }
 
-    impl Game {
-        /// Settled turn-3 Main phase for P0 with explicit board and zones; decks are padded
-        /// with Psychic Energy below the listed top cards.
-        fn new(board: &[SettledBoardSlot<'_>; MAX_BOARD_SLOTS], zones: &Zones<'_>) -> Self {
-            let filler = card("Psychic Energy");
-            let prizes = [filler; 6];
-            let hands = [cards(zones.hand), Vec::new()];
-            let discards = [cards(zones.discard), Vec::new()];
-            let tops = [cards(zones.deck_top), Vec::new()];
-            let build = |seat: usize, slots: &[SettledBoardSlot<'_>]| {
-                let in_play = slots
-                    .iter()
-                    .flat_map(|slot| {
-                        slot.root
-                            .iter()
-                            .chain(slot.under_evolutions)
-                            .chain(slot.attached_energy)
-                            .chain(slot.attached_tools)
-                    })
-                    .copied()
-                    .collect::<Vec<_>>();
-                let mut pile = tops[seat].clone();
-                pile.resize(
-                    60 - in_play.len() - prizes.len() - hands[seat].len() - discards[seat].len(),
-                    filler,
-                );
-                let defs = in_play
-                    .iter()
-                    .chain(&prizes)
-                    .chain(&hands[seat])
-                    .chain(&discards[seat])
-                    .chain(&pile)
-                    .map(|&(def, _)| def)
-                    .collect::<Vec<_>>();
-                (defs, pile)
-            };
-            let (p0, pile0) = build(0, &board[..OPP_ACTIVE]);
-            let (p1, pile1) = build(1, &board[OPP_ACTIVE..]);
-            let pool = compile_standard_card_pool().unwrap();
-            let spec = MatchSpec::with_programs(
-                FormatConfig::STANDARD_2026_02,
-                pool.card_defs,
-                pool.programs,
-                &p0,
-                &p1,
-            )
-            .unwrap();
-            let snapshot = SettledMainSnapshot {
-                run_seed: 17,
-                episode_id: 0,
-                turn: 3,
-                first_seat: Seat::P0,
-                active_seat: Seat::P0,
-                flags: [0; 2],
-                bench_limit: [5; 2],
-                ability_group_used: [0; 2],
-                effects: &[],
-                stadium: None,
-                stadium_partner: None,
-                second_attack_only: false,
-                board_slots: board,
-                hand: [&hands[0], &hands[1]],
-                discard: [&discards[0], &discards[1]],
-                lost: [&[]; 2],
-                deck: [&pile0, &pile1],
-                prizes: [&prizes, &prizes],
-            };
-            let (state, _) = MatchState::from_settled_main_snapshot(&spec, &snapshot).unwrap();
-            Self { spec, state }
+    /// Resolve every pending single-outcome chance node (deck shuffles); returns how many.
+    fn resolve_shuffles(game: &mut Game) -> usize {
+        let mut n = 0;
+        while game.state.phase() == Phase::AwaitChance {
+            game.chance(0);
+            n += 1;
         }
-
-        fn view(&self) -> PlayerView {
-            self.state.player_view(&self.spec, Seat::P0)
-        }
-
-        fn opp_view(&self) -> PlayerView {
-            self.state.player_view(&self.spec, Seat::P1)
-        }
-
-        fn legal(&self, action: Action) -> bool {
-            self.state.legal_actions(&self.spec).contains(&action)
-        }
-
-        fn act(&mut self, action: Action) {
-            self.state
-                .apply_action(&self.spec, action)
-                .unwrap_or_else(|err| panic!("{action:?}: {err:?}"));
-            self.state.verify_invariants().unwrap();
-        }
-
-        /// Resolve every pending single-outcome chance node (deck shuffles); returns how many.
-        fn resolve_shuffles(&mut self) -> usize {
-            let mut n = 0;
-            while self.state.phase() == Phase::AwaitChance {
-                self.state.apply_chance(&self.spec, 0).unwrap();
-                self.state.verify_invariants().unwrap();
-                n += 1;
-            }
-            n
-        }
-
-        fn active_root(&self, slot: usize) -> Option<CardDefId> {
-            self.view().board[slot].as_ref().and_then(|s| s.root_def)
-        }
+        n
     }
 
-    fn board_with(
-        active: &'static str,
-        opp_active: &'static str,
-    ) -> [SettledBoardSlot<'static>; MAX_BOARD_SLOTS] {
-        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
-        board[0] = basic(active);
-        board[OPP_ACTIVE] = basic(opp_active);
-        board
+    fn active_root(game: &Game, slot: usize) -> Option<CardDefId> {
+        game.view().board[slot].as_ref().and_then(|s| s.root_def)
     }
 
     #[test]
@@ -482,12 +349,12 @@ mod tests {
             ],
             ..Zones::default()
         };
-        assert!(!Game::new(&board, &zones).legal(play("Surfer")));
+        assert!(!new_game(&board, &zones).legal(play("Surfer")));
 
         let mut board = board;
         board[OWN_BENCH] = basic("Chien-Pao");
         board[OWN_BENCH + 1] = basic("Yveltal");
-        let mut g = Game::new(&board, &zones);
+        let mut g = new_game(&board, &zones);
         let deck_before = g.view().own_deck_len;
         g.act(play("Surfer"));
         assert_eq!(
@@ -506,8 +373,8 @@ mod tests {
         });
         let v = g.view();
         assert_eq!(v.phase, Phase::Main);
-        assert_eq!(g.active_root(0), Some(id("Yveltal")));
-        assert_eq!(g.active_root(OWN_BENCH + 1), Some(id("Rellor")));
+        assert_eq!(active_root(&g, 0), Some(id("Yveltal")));
+        assert_eq!(active_root(&g, OWN_BENCH + 1), Some(id("Rellor")));
         assert_eq!(v.own_hand.len(), 5);
         assert_eq!(
             sorted(v.own_hand.clone()),
@@ -525,7 +392,7 @@ mod tests {
             "Grass Energy",
             "Mega Signal",
         ];
-        let mut g = Game::new(
+        let mut g = new_game(
             &board,
             &Zones {
                 hand: &full,
@@ -539,7 +406,7 @@ mod tests {
         });
         let v = g.view();
         assert_eq!(v.phase, Phase::Main);
-        assert_eq!(g.active_root(0), Some(id("Chien-Pao")));
+        assert_eq!(active_root(&g, 0), Some(id("Chien-Pao")));
         assert_eq!(v.own_hand.len(), 5);
         assert_eq!(v.own_deck_len, deck_before);
     }
@@ -554,7 +421,7 @@ mod tests {
             ..Zones::default()
         };
         // No opposing Bench: zero cards would be drawn.
-        assert!(!Game::new(&board, &zones).legal(play("Morty's Conviction")));
+        assert!(!new_game(&board, &zones).legal(play("Morty's Conviction")));
 
         board[OPP_BENCH] = basic("Yveltal");
         board[OPP_BENCH + 1] = basic("Rellor");
@@ -564,9 +431,9 @@ mod tests {
             hand: &["Morty's Conviction"],
             ..Zones::default()
         };
-        assert!(!Game::new(&board, &alone).legal(play("Morty's Conviction")));
+        assert!(!new_game(&board, &alone).legal(play("Morty's Conviction")));
 
-        let mut g = Game::new(&board, &zones);
+        let mut g = new_game(&board, &zones);
         let deck_before = g.view().own_deck_len;
         g.act(play("Morty's Conviction"));
         assert!(!g.legal(Action::Done), "the discard cost is mandatory");
@@ -590,7 +457,7 @@ mod tests {
     fn mortys_conviction_draws_one_for_a_single_benched_creature() {
         let mut board = board_with("Rellor", "Dhelmise");
         board[OPP_BENCH] = basic("Yveltal");
-        let mut g = Game::new(
+        let mut g = new_game(
             &board,
             &Zones {
                 hand: &["Morty's Conviction", "Hassel"],
@@ -606,7 +473,7 @@ mod tests {
     #[test]
     fn great_haul_net_needs_a_water_target_in_the_discard() {
         let board = board_with("Rellor", "Dhelmise");
-        let g = Game::new(
+        let g = new_game(
             &board,
             &Zones {
                 hand: &["Great Haul Net"],
@@ -632,7 +499,7 @@ mod tests {
             "Rellor",
             "Grass Energy",
         ];
-        let mut g = Game::new(
+        let mut g = new_game(
             &board,
             &Zones {
                 hand: &["Great Haul Net"],
@@ -652,7 +519,7 @@ mod tests {
         for _ in 0..3 {
             g.act(choose("Water Energy"));
         }
-        assert_eq!(g.resolve_shuffles(), 1);
+        assert_eq!(resolve_shuffles(&mut g), 1);
         let v = g.view();
         assert_eq!(v.phase, Phase::Main);
         assert_eq!(v.own_deck_len, deck_before + 6);
@@ -671,7 +538,7 @@ mod tests {
     #[test]
     fn great_haul_net_energy_only_mode_requires_at_least_one_card() {
         let board = board_with("Rellor", "Dhelmise");
-        let mut g = Game::new(
+        let mut g = new_game(
             &board,
             &Zones {
                 hand: &["Great Haul Net"],
@@ -688,7 +555,7 @@ mod tests {
         g.act(choose("Water Energy"));
         assert!(g.legal(Action::Done));
         g.act(Action::Done);
-        assert_eq!(g.resolve_shuffles(), 1);
+        assert_eq!(resolve_shuffles(&mut g), 1);
         let v = g.view();
         assert_eq!(v.own_deck_len, deck_before + 1);
         assert_eq!(
@@ -701,7 +568,7 @@ mod tests {
     fn great_haul_net_with_only_one_kind_present_forces_that_kind() {
         let board = board_with("Rellor", "Dhelmise");
         // Only Water creatures: at least one creature must be chosen.
-        let mut g = Game::new(
+        let mut g = new_game(
             &board,
             &Zones {
                 hand: &["Great Haul Net"],
@@ -712,14 +579,14 @@ mod tests {
         g.act(play("Great Haul Net"));
         assert!(!g.legal(Action::Done));
         g.act(choose("Chien-Pao"));
-        assert_eq!(g.resolve_shuffles(), 1);
+        assert_eq!(resolve_shuffles(&mut g), 1);
         assert_eq!(
             sorted(g.view().own_discard.clone()),
             ids(&["Grass Energy", "Great Haul Net"])
         );
 
         // Only Basic Water Energy: the empty creature step is skipped and one Energy is forced.
-        let mut g = Game::new(
+        let mut g = new_game(
             &board,
             &Zones {
                 hand: &["Great Haul Net"],
@@ -730,7 +597,7 @@ mod tests {
         g.act(play("Great Haul Net"));
         assert!(!g.legal(Action::Done));
         g.act(choose("Water Energy"));
-        assert_eq!(g.resolve_shuffles(), 1);
+        assert_eq!(resolve_shuffles(&mut g), 1);
         assert_eq!(
             sorted(g.view().own_discard.clone()),
             ids(&["Rellor", "Great Haul Net"])

@@ -160,137 +160,33 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 mod tests {
     use super::*;
     use crate::CardVerificationStatus;
+    use crate::test_harness::*;
     use crate::{
         PrintingId, compile_standard_card_pool, parse_and_validate_standard_deck, resolve_printing,
-        worlds_2026::card_def_id,
     };
     use prizeline_core::{
-        Action, COND_CONFUSED, CardDefId, FormatConfig, MAX_BOARD_SLOTS, MatchSpec, MatchState,
-        Phase, PlayerView, Seat, SettledBoardSlot, SettledMainSnapshot, Supertype,
-        TrainerKind as CoreTrainerKind, active_slot,
+        Action, COND_CONFUSED, Phase, Seat, Supertype, TrainerKind as CoreTrainerKind,
     };
     use prizeline_dsl::{verify_program, verify_ruling_ref};
 
-    const OPP: usize = active_slot(Seat::P1);
-    const FIRST: Action = Action::Attack { attack_idx: 0 };
-    const SECOND: Action = Action::Attack { attack_idx: 1 };
-    type Card = (CardDefId, i32);
-    type Board<'a> = [SettledBoardSlot<'a>; MAX_BOARD_SLOTS];
-
-    fn card(name: &str) -> Card {
-        (card_def_id(name).unwrap(), 0)
-    }
-    fn id(name: &str) -> CardDefId {
-        card(name).0
-    }
-    fn slot<'a>(name: &str, energy: &'a [Card]) -> SettledBoardSlot<'a> {
-        SettledBoardSlot {
-            root: Some(card(name)),
-            attached_energy: energy,
-            turn_entered: 1,
-            ..Default::default()
-        }
-    }
     fn board<'a>(name: &str, energy: &'a [Card]) -> Board<'a> {
-        let mut slots = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        let mut slots = empty_board();
         slots[0] = slot(name, energy);
         slots[OPP] = slot("Mega Kangaskhan ex", &[]);
         slots
     }
 
-    struct Game {
-        spec: MatchSpec,
-        state: MatchState,
-    }
-
-    impl Game {
-        fn new(
-            slots: &Board<'_>,
-            hand: &[Card],
-            discard: &[Card],
-            stadium: Option<(&str, Seat)>,
-        ) -> Self {
-            let filler = card("Psychic Energy");
-            let prizes = [filler; 6];
-            let hands = [hand, &[]];
-            let discards = [discard, &[]];
-            let stadium_card = stadium.map(|(name, owner)| (card(name), owner));
-            let mut decks = [Vec::new(), Vec::new()];
-            let mut piles = [Vec::new(), Vec::new()];
-            for (seat, side) in slots.chunks(OPP).enumerate() {
-                let in_play = side.iter().flat_map(|s| {
-                    s.root
-                        .iter()
-                        .chain(s.under_evolutions)
-                        .chain(s.attached_energy)
-                });
-                let owned_stadium = stadium_card
-                    .filter(|&(_, owner)| owner as usize == seat)
-                    .map(|(c, _)| c);
-                decks[seat].extend(
-                    in_play
-                        .chain(hands[seat])
-                        .chain(&prizes)
-                        .chain(discards[seat])
-                        .chain(owned_stadium.iter())
-                        .map(|c| c.0),
-                );
-                piles[seat].resize(60 - decks[seat].len(), filler);
-                decks[seat].resize(60, filler.0);
-            }
-            let pool = compile_standard_card_pool().unwrap();
-            let spec = MatchSpec::with_programs(
-                FormatConfig::STANDARD_2026_02,
-                pool.card_defs,
-                pool.programs,
-                &decks[0],
-                &decks[1],
-            )
-            .unwrap();
-            let snapshot = SettledMainSnapshot {
-                turn: 3,
-                run_seed: 0,
-                episode_id: 0,
-                first_seat: Seat::P0,
-                active_seat: Seat::P0,
-                flags: [0; 2],
-                ability_group_used: [0; 2],
-                bench_limit: [5; 2],
-                effects: &[],
-                stadium: stadium_card.map(|(c, owner)| (c.0, c.1, owner)),
-                stadium_partner: None,
-                second_attack_only: false,
-                board_slots: slots,
-                hand: hands,
-                discard: discards,
-                prizes: [&prizes[..], &prizes[..]],
-                lost: [&[]; 2],
-                deck: [&piles[0], &piles[1]],
-            };
-            let (state, _) = MatchState::from_settled_main_snapshot(&spec, &snapshot).unwrap();
-            Self { spec, state }
-        }
-
-        fn act(&mut self, action: Action) {
-            self.state.apply_action(&self.spec, action).unwrap();
-            self.state.verify_invariants().unwrap();
-        }
-        fn flip(&mut self, heads: bool) {
-            assert_eq!(self.state.phase(), Phase::AwaitChance);
-            self.state
-                .apply_chance(&self.spec, u16::from(heads))
-                .unwrap();
-            self.state.verify_invariants().unwrap();
-        }
-        fn view_of(&self, seat: Seat) -> PlayerView {
-            self.state.player_view(&self.spec, seat)
-        }
-        fn view(&self) -> PlayerView {
-            self.view_of(Seat::P0)
-        }
-        fn damage(&self, at: usize) -> u16 {
-            self.view().board[at].as_ref().unwrap().damage
-        }
+    fn new_game(
+        slots: &Board<'_>,
+        hand: &[Card],
+        discard: &[Card],
+        stadium: Option<(&str, Seat)>,
+    ) -> Game {
+        let mut pos = Position::on(*slots);
+        pos.hand[0] = hand.to_vec();
+        pos.discard[0] = discard.to_vec();
+        pos.stadium = stadium.map(|(name, owner)| (card(name), owner));
+        pos.game()
     }
 
     #[test]
@@ -410,12 +306,12 @@ mod tests {
         let mut slots = board("Marill", &energy[..1]);
         slots[OPP] = slot("Munkidori", &energy);
         for heads in [false, true] {
-            let mut game = Game::new(&slots, &[], &[], None);
-            game.act(FIRST);
-            game.flip(heads);
+            let mut game = new_game(&slots, &[], &[], None);
+            game.act(ATTACK_0);
+            game.chance(u16::from(heads));
             assert_eq!(game.damage(OPP), 0);
             assert_eq!(game.state.active_seat(), Seat::P1);
-            game.act(FIRST);
+            game.act(ATTACK_0);
             assert_eq!(game.damage(0), if heads { 0 } else { 60 });
             assert_eq!(
                 game.view().board[0].as_ref().unwrap().special_conditions,
@@ -423,7 +319,7 @@ mod tests {
             );
             if heads {
                 game.act(Action::EndTurn);
-                game.act(FIRST);
+                game.act(ATTACK_0);
                 assert_eq!(game.damage(0), 60);
                 assert_eq!(
                     game.view().board[0].as_ref().unwrap().special_conditions,
@@ -437,11 +333,11 @@ mod tests {
     fn marill_flop_needs_psychic_and_hits_for_twenty() {
         let mixed = [card("Psychic Energy"), card("Fire Energy")];
         let fires = [card("Fire Energy"); 2];
-        let off_type = Game::new(&board("Marill", &fires), &[], &[], None);
+        let off_type = new_game(&board("Marill", &fires), &[], &[], None);
         let legal = off_type.view().legal_actions;
-        assert!(legal.contains(&FIRST) && !legal.contains(&SECOND));
-        let mut game = Game::new(&board("Marill", &mixed), &[], &[], None);
-        game.act(SECOND);
+        assert!(legal.contains(&ATTACK_0) && !legal.contains(&ATTACK_1));
+        let mut game = new_game(&board("Marill", &mixed), &[], &[], None);
+        game.act(ATTACK_1);
         assert_eq!(game.damage(OPP), 20);
         assert_eq!(game.state.active_seat(), Seat::P1);
     }
@@ -451,8 +347,8 @@ mod tests {
         let energy = [card("Psychic Energy")];
         let slots = board("Slowpoke", &energy);
         let discard = [card("Fire Energy"), card("Marill"), card("Slowpoke")];
-        let mut game = Game::new(&slots, &[], &discard, None);
-        game.act(FIRST);
+        let mut game = new_game(&slots, &[], &discard, None);
+        game.act(ATTACK_0);
         let mut legal = game.view().legal_actions;
         legal.sort_by_key(|a| format!("{a:?}"));
         let mut expected = vec![
@@ -478,8 +374,8 @@ mod tests {
         want.sort();
         assert_eq!(left, want);
 
-        let mut empty = Game::new(&slots, &[], &discard[..1], None);
-        empty.act(FIRST);
+        let mut empty = new_game(&slots, &[], &discard[..1], None);
+        empty.act(ATTACK_0);
         assert_eq!(empty.state.active_seat(), Seat::P1);
         assert!(empty.view().own_hand.is_empty());
         assert_eq!(empty.view().own_discard, [id("Fire Energy")]);
@@ -488,8 +384,8 @@ mod tests {
     #[test]
     fn slowpoke_tackle_hits_for_thirty() {
         let energy = [card("Psychic Energy"), card("Fire Energy")];
-        let mut game = Game::new(&board("Slowpoke", &energy), &[], &[], None);
-        game.act(SECOND);
+        let mut game = new_game(&board("Slowpoke", &energy), &[], &[], None);
+        game.act(ATTACK_1);
         assert_eq!(game.damage(OPP), 30);
     }
 
@@ -499,11 +395,11 @@ mod tests {
         let slots = board("Slowpoke", &energy);
         let use_it = Action::USE_STADIUM_ABILITY;
 
-        let no_hand = Game::new(&slots, &[], &[], Some(("Academy at Night", Seat::P1)));
+        let no_hand = new_game(&slots, &[], &[], Some(("Academy at Night", Seat::P1)));
         assert!(!no_hand.view().legal_actions.contains(&use_it));
 
         let hand = [card("Marill"), card("Fire Energy")];
-        let mut game = Game::new(&slots, &hand, &[], Some(("Academy at Night", Seat::P1)));
+        let mut game = new_game(&slots, &hand, &[], Some(("Academy at Night", Seat::P1)));
         let deck_before = game.view().own_deck_len;
         assert!(game.view().legal_actions.contains(&use_it));
         game.act(use_it);
@@ -529,18 +425,18 @@ mod tests {
         assert_eq!(view.own_deck_known_top, [id("Marill")]);
         assert!(!view.legal_actions.contains(&use_it));
         // The opponent cannot see which card went on top.
-        assert!(game.view_of(Seat::P1).opp_deck_known_top.is_empty());
+        assert!(game.opp_view().opp_deck_known_top.is_empty());
 
         // The opponent may use it once during their own turn as well.
         game.act(Action::EndTurn);
         assert_eq!(game.state.active_seat(), Seat::P1);
-        let opp = game.view_of(Seat::P1);
+        let opp = game.opp_view();
         assert_eq!(opp.own_hand.len(), 1);
         assert!(opp.legal_actions.contains(&use_it));
         game.act(use_it);
-        let opp_card = game.view_of(Seat::P1).own_hand[0];
+        let opp_card = game.opp_view().own_hand[0];
         game.act(Action::ChooseCardDef { def_id: opp_card });
-        let opp = game.view_of(Seat::P1);
+        let opp = game.opp_view();
         assert!(opp.own_hand.is_empty());
         assert_eq!(opp.own_deck_known_top, [opp_card]);
         assert!(!opp.legal_actions.contains(&use_it));
