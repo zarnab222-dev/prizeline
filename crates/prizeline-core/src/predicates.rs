@@ -26,6 +26,7 @@ pub struct SlotPred {
     pub live_ability: Option<bool>,
     pub has_tool: Option<bool>,
     pub has_special_energy: Option<bool>,
+    pub missing_condition_mask: u8,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]

@@ -34,6 +34,15 @@ pub mod tier4g_decidueye_palafin_eelektross_sinistcha;
 pub mod tier4h_azumarill_slaking_slowking;
 pub mod tier4i_misc_basics_and_evos;
 pub mod tier4j_remaining_trainers;
+pub mod tier5a_top_trainers_and_stadiums;
+pub mod tier5b_remaining_trainers_tools_stadiums;
+pub mod tier5c_tail_trainers_and_tyme;
+mod tier5d_grass_megas_and_sinistcha;
+pub mod tier5e_eevee_box_and_megas;
+mod tier5f_metal_rocket_and_fighting;
+pub mod tier5g_ghost_fire_psychic;
+pub mod tier5h_lightning_water_dragon;
+mod tier5i_colorless_water_tail;
 pub mod worlds_2026;
 
 pub use author::compile_standard_card_pool;
@@ -331,6 +340,47 @@ const SHARDS: &[CardShard] = &[
         entries: tier4j_remaining_trainers::ENTRIES,
         aliases: tier4j_remaining_trainers::PRINTING_ALIASES,
         author_card: tier4j_remaining_trainers::author_card,
+    },
+    CardShard {
+        entries: tier5a_top_trainers_and_stadiums::ENTRIES,
+        aliases: tier5a_top_trainers_and_stadiums::PRINTING_ALIASES,
+        author_card: tier5a_top_trainers_and_stadiums::author_card,
+    },
+    CardShard {
+        entries: tier5b_remaining_trainers_tools_stadiums::ENTRIES,
+        aliases: tier5b_remaining_trainers_tools_stadiums::PRINTING_ALIASES,
+        author_card: tier5b_remaining_trainers_tools_stadiums::author_card,
+    },
+    CardShard {
+        entries: tier5c_tail_trainers_and_tyme::ENTRIES,
+        aliases: tier5c_tail_trainers_and_tyme::PRINTING_ALIASES,
+        author_card: tier5c_tail_trainers_and_tyme::author_card,
+    },
+    tier5d_grass_megas_and_sinistcha::SHARD,
+    CardShard {
+        entries: tier5e_eevee_box_and_megas::ENTRIES,
+        aliases: tier5e_eevee_box_and_megas::PRINTING_ALIASES,
+        author_card: tier5e_eevee_box_and_megas::author_card,
+    },
+    CardShard {
+        entries: tier5f_metal_rocket_and_fighting::ENTRIES,
+        aliases: tier5f_metal_rocket_and_fighting::PRINTING_ALIASES,
+        author_card: tier5f_metal_rocket_and_fighting::author_card,
+    },
+    CardShard {
+        entries: tier5g_ghost_fire_psychic::ENTRIES,
+        aliases: tier5g_ghost_fire_psychic::PRINTING_ALIASES,
+        author_card: tier5g_ghost_fire_psychic::author_card,
+    },
+    CardShard {
+        entries: tier5h_lightning_water_dragon::ENTRIES,
+        aliases: tier5h_lightning_water_dragon::PRINTING_ALIASES,
+        author_card: tier5h_lightning_water_dragon::author_card,
+    },
+    CardShard {
+        entries: tier5i_colorless_water_tail::ENTRIES,
+        aliases: tier5i_colorless_water_tail::PRINTING_ALIASES,
+        author_card: tier5i_colorless_water_tail::author_card,
     },
 ];
 

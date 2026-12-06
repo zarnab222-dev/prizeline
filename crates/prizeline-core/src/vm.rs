@@ -517,6 +517,7 @@ impl MatchState {
                     && p.has_tool.is_none_or(|b| b == self.slot_has_tool(slot))
                     && p.has_special_energy.is_none_or(|b| b == self.slot_has_attached_energy(spec,slot,true))
                     && p.live_ability.is_none_or(|b| b == self.has_ability(spec,slot))
+                    && (p.missing_condition_mask == 0 || (self.board[slot].special_conditions & p.missing_condition_mask) == 0)
             }),
             BoardFilter::RuleBox => def.has_rule_box,
             BoardFilter::HasSpecies(id) => def.species_id == id,
