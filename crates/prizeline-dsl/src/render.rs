@@ -1,0 +1,582 @@
+//! Auto-rendered human-readable card text derived purely from compiled bytecode IR.
+//!
+//! Strictly IP-free: generates deterministic English prose directly from generic
+//! `CompiledProgram` instructions and preconditions with zero hardcoded or copied card text.
+
+use prizeline_core::{
+    BoardFilter, COND_ASLEEP, COND_BURNED, COND_CONFUSED, COND_PARALYZED, COND_POISONED,
+    CardFilter, CompiledProgram, Condition, EffectKind, Element, Instr, PickDest, PickZone,
+    RelSeat, Stage,
+};
+
+/// Render a human-readable description of `prog` purely from its bytecode IR.
+pub fn render_program_text(prog: &CompiledProgram) -> String {
+    let mut parts: Vec<String> = Vec::new();
+
+    if !prog.preconditions.is_empty() {
+        let conds: Vec<String> = prog
+            .preconditions
+            .iter()
+            .map(|c| render_condition(*c))
+            .collect();
+        parts.push(format!("Requires: {}.", conds.join("; ")));
+    }
+
+    let body = render_slice(&prog.instrs, 0, prog.instrs.len());
+    if !body.is_empty() {
+        parts.push(body);
+    }
+
+    if parts.is_empty() {
+        "No effect.".to_string()
+    } else {
+        parts.join(" ")
+    }
+}
+
+/// Render a `Condition` predicate into plain English.
+pub fn render_condition(cond: Condition) -> String {
+    match cond {
+        Condition::OppKoLastTurn => {
+            "opponent knocked out 1 of your creatures on their last turn".to_string()
+        }
+        Condition::MorePrizesThanOpp => "you have more Prize cards remaining than opponent".to_string(),
+        Condition::OppPrizesAtMost(n) => {
+            format!("opponent has at most {n} {}", plural(n as usize, "Prize card", "Prize cards"))
+        }
+        Condition::OwnPrizesEqual(n) => {
+            format!("you have exactly {n} {}", plural(n as usize, "Prize card", "Prize cards"))
+        }
+        Condition::HostHasEnergy(elem) => {
+            format!("this creature has {} Energy attached", render_element(elem))
+        }
+        Condition::HostHasElement(elem) => {
+            format!("this creature is {} type", render_element(elem))
+        }
+        Condition::HasHandDiscardable(n) => {
+            format!("you have at least {n} other {} in hand", plural(n as usize, "card", "cards"))
+        }
+        Condition::HandNonEmpty(seat) => format!("{} hand is not empty", seat_possessive(seat)),
+        Condition::HasBenchSpace(seat) => format!("{} open Bench space", seat_has(seat)),
+        Condition::HasBenchCreature(seat) => {
+            format!("{} at least 1 Benched creature", seat_has(seat))
+        }
+        Condition::HasZoneMatching {
+            seat,
+            zone,
+            filter,
+            min,
+        } => format!(
+            "{} has at least {min} {} matching {}",
+            seat_zone(seat, zone),
+            plural(min as usize, "card", "cards"),
+            render_card_filter(filter)
+        ),
+        Condition::HasBoardMatching { seat, filter } => format!(
+            "{} a {} in play",
+            seat_has(seat),
+            render_board_filter(filter)
+        ),
+        Condition::CanEvolutionSkip => {
+            "you can evolve a Basic creature directly into a matching Stage 2 creature from your hand"
+                .to_string()
+        }
+        Condition::DeckNonEmpty(seat) => format!("{} deck is not empty", seat_possessive(seat)),
+        Condition::LastCountPositive => "the previous draw or shuffle moved at least 1 card".to_string(),
+    }
+}
+
+/// Render a `CardFilter` into plain English.
+pub fn render_card_filter(filter: CardFilter) -> String {
+    match filter {
+        CardFilter::Any => "card".to_string(),
+        CardFilter::AnyCreature => "creature".to_string(),
+        CardFilter::BasicCreature { max_hp: None } => "Basic creature".to_string(),
+        CardFilter::BasicCreature { max_hp: Some(hp) } => {
+            format!("Basic creature with {hp} HP or less")
+        }
+        CardFilter::BasicCreatureOfElement { element } => {
+            format!("Basic {} creature", render_element(element))
+        }
+        CardFilter::StageCreature { stage } => {
+            format!("{} creature", render_stage(stage))
+        }
+        CardFilter::EvolutionCreature => "Evolution creature".to_string(),
+        CardFilter::NonRuleBoxCreature => "non-Rule-Box creature".to_string(),
+        CardFilter::NonRuleBoxOrBasicEnergy => "non-Rule-Box creature or Basic Energy".to_string(),
+        CardFilter::CreatureOrBasicEnergy => "creature or Basic Energy".to_string(),
+        CardFilter::AnyTrainer => "Trainer card".to_string(),
+        CardFilter::Item => "Item card".to_string(),
+        CardFilter::Supporter => "Supporter card".to_string(),
+        CardFilter::BasicEnergy => "Basic Energy card".to_string(),
+        CardFilter::AnyEnergy => "Energy card".to_string(),
+    }
+}
+
+/// Render a `BoardFilter` into plain English.
+pub fn render_board_filter(filter: BoardFilter) -> String {
+    match filter {
+        BoardFilter::Any => "creature".to_string(),
+        BoardFilter::ActiveOnly => "Active creature".to_string(),
+        BoardFilter::BenchOnly => "Benched creature".to_string(),
+        BoardFilter::Basic => "Basic creature".to_string(),
+        BoardFilter::Stage1 => "Stage 1 creature".to_string(),
+        BoardFilter::Stage2 => "Stage 2 creature".to_string(),
+        BoardFilter::Damaged => "damaged creature".to_string(),
+        BoardFilter::HasElement(elem) => format!("{} creature", render_element(elem)),
+        BoardFilter::HasAttachedEnergy {
+            special_only: false,
+        } => "creature with Energy attached".to_string(),
+        BoardFilter::HasAttachedEnergy { special_only: true } => {
+            "creature with Special Energy attached".to_string()
+        }
+    }
+}
+
+fn render_slice(instrs: &[Instr], start: usize, end: usize) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut pc = start;
+
+    while pc < end {
+        match instrs[pc] {
+            Instr::Noop => {
+                pc += 1;
+            }
+            Instr::Halt => {
+                if pc + 1 != instrs.len() {
+                    parts.push("Stop.".to_string());
+                }
+                pc += 1;
+            }
+            Instr::FlipCoinJump { on_tails_pc } => {
+                let tails = on_tails_pc as usize;
+                if tails > pc && tails <= end {
+                    // Check for two-branch coin flip: [FlipCoinJump -> tails] [heads] [Jump -> join] [tails]
+                    if tails > pc + 1
+                        && let Instr::Jump { target_pc } = instrs[tails - 1]
+                    {
+                        let join = target_pc as usize;
+                        if join > tails
+                            && join <= end
+                            && is_self_contained(instrs, pc + 1, tails - 1)
+                            && is_self_contained(instrs, tails, join)
+                        {
+                            let heads_text = render_slice(instrs, pc + 1, tails - 1);
+                            let tails_text = render_slice(instrs, tails, join);
+                            match (heads_text.is_empty(), tails_text.is_empty()) {
+                                (false, false) => parts.push(format!(
+                                    "Flip a coin. If heads: {heads_text} If tails: {tails_text}"
+                                )),
+                                (false, true) => {
+                                    parts.push(format!("Flip a coin. If heads: {heads_text}"));
+                                }
+                                (true, false) => {
+                                    parts.push(format!("Flip a coin. If tails: {tails_text}"));
+                                }
+                                (true, true) => parts.push("Flip a coin.".to_string()),
+                            }
+                            pc = join;
+                            continue;
+                        }
+                    }
+
+                    // Single heads-only branch: [FlipCoinJump -> tails] [heads]
+                    if is_self_contained(instrs, pc + 1, tails) {
+                        let heads_text = render_slice(instrs, pc + 1, tails);
+                        if heads_text.is_empty() {
+                            parts.push("Flip a coin.".to_string());
+                        } else {
+                            parts.push(format!("Flip a coin. If heads: {heads_text}"));
+                        }
+                        pc = tails;
+                        continue;
+                    }
+                }
+                parts.push(format!("Flip a coin; if tails, skip to step {on_tails_pc}."));
+                pc += 1;
+            }
+            Instr::JumpIf { cond, target_pc } => {
+                let target = target_pc as usize;
+                if target > pc && target <= end {
+                    // Pattern A (`when`): JumpIf -> pc+2, Jump -> join, [then_body]
+                    if target == pc + 2
+                        && let Instr::Jump { target_pc: join_u16 } = instrs[pc + 1]
+                    {
+                        let join = join_u16 as usize;
+                        if join >= target
+                            && join <= end
+                            && is_self_contained(instrs, target, join)
+                        {
+                            let then_text = render_slice(instrs, target, join);
+                            if !then_text.is_empty() {
+                                parts.push(format!("If {}: {then_text}", render_condition(cond)));
+                            }
+                            pc = join;
+                            continue;
+                        }
+                    }
+
+                    // Pattern B (`if_else`): JumpIf -> target, [else_body], Jump -> join, [then_body]
+                    if target > pc + 1
+                        && let Instr::Jump { target_pc: join_u16 } = instrs[target - 1]
+                    {
+                        let join = join_u16 as usize;
+                        if join >= target
+                            && join <= end
+                            && is_self_contained(instrs, pc + 1, target - 1)
+                            && is_self_contained(instrs, target, join)
+                        {
+                            let then_text = render_slice(instrs, target, join);
+                            let else_text = render_slice(instrs, pc + 1, target - 1);
+                            match (then_text.is_empty(), else_text.is_empty()) {
+                                (false, false) => parts.push(format!(
+                                    "If {}: {then_text} Otherwise: {else_text}",
+                                    render_condition(cond)
+                                )),
+                                (false, true) => {
+                                    parts.push(format!("If {}: {then_text}", render_condition(cond)));
+                                }
+                                (true, false) => parts.push(format!(
+                                    "Unless {}: {else_text}",
+                                    render_condition(cond)
+                                )),
+                                (true, true) => {}
+                            }
+                            pc = join;
+                            continue;
+                        }
+                    }
+
+                    // Pattern C (`unless`): JumpIf -> target, [body]
+                    if is_self_contained(instrs, pc + 1, target) {
+                        let body_text = render_slice(instrs, pc + 1, target);
+                        if !body_text.is_empty() {
+                            parts.push(format!("Unless {}: {body_text}", render_condition(cond)));
+                        }
+                        pc = target;
+                        continue;
+                    }
+                }
+                parts.push(format!(
+                    "If {}, skip to step {target_pc}.",
+                    render_condition(cond)
+                ));
+                pc += 1;
+            }
+            Instr::Jump { target_pc } => {
+                parts.push(format!("Skip to step {target_pc}."));
+                pc += 1;
+            }
+            other => {
+                if let Some(line) = render_leaf_instr(other) {
+                    parts.push(line);
+                }
+                pc += 1;
+            }
+        }
+    }
+
+    parts.join(" ")
+}
+
+/// Returns true iff every forward jump inside `start..end` stays strictly within `start..=end`.
+fn is_self_contained(instrs: &[Instr], start: usize, end: usize) -> bool {
+    if start > end || end > instrs.len() {
+        return false;
+    }
+    for (pc, &instr) in instrs.iter().enumerate().take(end).skip(start) {
+        let target = match instr {
+            Instr::Jump { target_pc }
+            | Instr::JumpIf { target_pc, .. }
+            | Instr::FlipCoinJump {
+                on_tails_pc: target_pc,
+            } => target_pc as usize,
+            _ => continue,
+        };
+        if target <= pc || target > end {
+            return false;
+        }
+    }
+    true
+}
+
+fn render_leaf_instr(instr: Instr) -> Option<String> {
+    let text = match instr {
+        Instr::Noop
+        | Instr::Halt
+        | Instr::Jump { .. }
+        | Instr::JumpIf { .. }
+        | Instr::FlipCoinJump { .. } => return None,
+        Instr::Draw { seat, count } => match seat {
+            RelSeat::Actor => format!("Draw {count} {}.", plural(count as usize, "card", "cards")),
+            RelSeat::Opponent => format!(
+                "Opponent draws {count} {}.",
+                plural(count as usize, "card", "cards")
+            ),
+        },
+        Instr::ShuffleHandIntoDeck { seat } => match seat {
+            RelSeat::Actor => "Shuffle your hand into your deck.".to_string(),
+            RelSeat::Opponent => "Opponent shuffles their hand into their deck.".to_string(),
+        },
+        Instr::ShuffleHandToBottomDeck { seat } => match seat {
+            RelSeat::Actor => {
+                "Shuffle your hand and put it on the bottom of your deck.".to_string()
+            }
+            RelSeat::Opponent => {
+                "Opponent shuffles their hand and puts it on the bottom of their deck.".to_string()
+            }
+        },
+        Instr::ShuffleDeck { seat } => match seat {
+            RelSeat::Actor => "Shuffle your deck.".to_string(),
+            RelSeat::Opponent => "Opponent shuffles their deck.".to_string(),
+        },
+        Instr::TopDeckSplit { look } => {
+            if look == 1 {
+                "Look at the top card of your deck and put it into your hand.".to_string()
+            } else {
+                format!(
+                    "Look at the top {look} cards of your deck, put 1 into your hand, and put the rest on the bottom of your deck."
+                )
+            }
+        }
+        Instr::RevealOppHand { active: true } => "Reveal opponent's hand.".to_string(),
+        Instr::RevealOppHand { active: false } => "End reveal of opponent's hand.".to_string(),
+        Instr::ChooseBoardSlot { seat, filter } => format!(
+            "Choose 1 {} on {} board.",
+            render_board_filter(filter),
+            seat_possessive(seat)
+        ),
+        Instr::PickFromZone {
+            zone_owner,
+            src,
+            filter,
+            min,
+            max,
+            distinct_elements,
+            dest,
+            reveal_public,
+        } => render_pick_from_zone(
+            zone_owner,
+            src,
+            filter,
+            min,
+            max,
+            distinct_elements,
+            dest,
+            reveal_public,
+        ),
+        Instr::DealActiveDamage { base } => {
+            format!("Deal {base} damage to opponent's Active creature.")
+        }
+        Instr::BenchSnipeDamage { damage } => {
+            format!("Deal {damage} damage to 1 of opponent's creatures.")
+        }
+        Instr::PlaceActiveCountersPerHand { counters_per_card } => format!(
+            "Place {counters_per_card} {} on opponent's Active creature for each card in your hand.",
+            plural(
+                counters_per_card as usize,
+                "damage counter",
+                "damage counters"
+            )
+        ),
+        Instr::DistributeBenchCounters { counters } => format!(
+            "Place {counters} {} on opponent's Benched creatures in any way you like.",
+            plural(counters as usize, "damage counter", "damage counters")
+        ),
+        Instr::MoveDamageCounters { max_counters } => format!(
+            "Move up to {max_counters} {} from 1 of your creatures to 1 of opponent's creatures.",
+            plural(max_counters as usize, "damage counter", "damage counters")
+        ),
+        Instr::PlaceCountersOnSelectedSlot { counters } => format!(
+            "Place {counters} {} on the chosen creature.",
+            plural(counters as usize, "damage counter", "damage counters")
+        ),
+        Instr::SwitchActive { seat } => match seat {
+            RelSeat::Actor => {
+                "Switch your Active creature with 1 of your Benched creatures.".to_string()
+            }
+            RelSeat::Opponent => {
+                "Switch opponent's Active creature with 1 of opponent's Benched creatures."
+                    .to_string()
+            }
+        },
+        Instr::BounceOrShuffleHost { to_deck: false } => {
+            "Return this creature and all attached cards to your hand.".to_string()
+        }
+        Instr::BounceOrShuffleHost { to_deck: true } => {
+            "Shuffle this creature and all attached cards into your deck.".to_string()
+        }
+        Instr::EvolutionSkipBasicToStage2 => {
+            "Evolve 1 of your Basic creatures directly into a matching Stage 2 creature from your hand."
+                .to_string()
+        }
+        Instr::DiscardOppEnergy {
+            special_only: false,
+        } => "Discard 1 Energy from 1 of opponent's creatures.".to_string(),
+        Instr::DiscardOppEnergy { special_only: true } => {
+            "Discard 1 Special Energy from 1 of opponent's creatures.".to_string()
+        }
+        Instr::ApplyCondition { seat, cond } => {
+            let cond_str = render_special_conditions(cond);
+            format!(
+                "{} Active creature is now {cond_str}.",
+                capitalize(seat_possessive(seat))
+            )
+        }
+        Instr::AddSeatLock { kind, turns_ahead } => match kind {
+            EffectKind::ItemLock => format!(
+                "Opponent cannot play Item cards (duration +{turns_ahead} {}).",
+                plural(turns_ahead as usize, "turn", "turns")
+            ),
+            EffectKind::AceSpecLock => format!(
+                "Opponent cannot play ACE SPEC cards (duration +{turns_ahead} {}).",
+                plural(turns_ahead as usize, "turn", "turns")
+            ),
+            EffectKind::None => "Apply no seat lock.".to_string(),
+        },
+        Instr::HealActive { amount } => {
+            format!("Heal {amount} damage from your Active creature.")
+        }
+    };
+    Some(text)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_pick_from_zone(
+    zone_owner: RelSeat,
+    src: PickZone,
+    filter: CardFilter,
+    min: u8,
+    max: u8,
+    distinct_elements: bool,
+    dest: PickDest,
+    reveal_public: bool,
+) -> String {
+    let verb = match src {
+        PickZone::Deck => "Search",
+        PickZone::Hand | PickZone::Discard => "Choose",
+    };
+    let count_phrase = if min == max {
+        format!("{max}")
+    } else if min == 0 {
+        format!("up to {max}")
+    } else {
+        format!("{min} to {max}")
+    };
+    let filter_phrase = render_card_filter(filter);
+    let distinct_clause = if distinct_elements {
+        " of different elements"
+    } else {
+        ""
+    };
+    let pronoun = plural(max as usize, "it", "them");
+    let reveal_clause = if reveal_public {
+        format!(", reveal {pronoun},")
+    } else {
+        String::new()
+    };
+    let dest_clause = match dest {
+        PickDest::ActorHand => format!("and put {pronoun} into your hand"),
+        PickDest::ActorBench => format!("and put {pronoun} onto your Bench"),
+        PickDest::ActorDeck => format!("and put {pronoun} into your deck"),
+        PickDest::ActorDiscard => format!("and discard {pronoun}"),
+        PickDest::ZoneOwnerDiscard => format!("and discard {pronoun} from that player's zone"),
+        PickDest::AttachToSelectedSlot => format!("and attach {pronoun} to the chosen creature"),
+        PickDest::SplitHandAndAttach => {
+            "put 1 into your hand and attach 1 to the chosen creature".to_string()
+        }
+    };
+
+    match src {
+        PickZone::Deck => format!(
+            "{verb} {} for {count_phrase} {filter_phrase}{distinct_clause}{reveal_clause} {dest_clause}.",
+            seat_zone(zone_owner, src)
+        ),
+        PickZone::Hand | PickZone::Discard => format!(
+            "{verb} {count_phrase} {filter_phrase}{distinct_clause} from {}{reveal_clause} {dest_clause}.",
+            seat_zone(zone_owner, src)
+        ),
+    }
+}
+
+fn render_special_conditions(mask: u8) -> String {
+    let mut names = Vec::new();
+    if (mask & COND_ASLEEP) != 0 {
+        names.push("Asleep");
+    }
+    if (mask & COND_BURNED) != 0 {
+        names.push("Burned");
+    }
+    if (mask & COND_CONFUSED) != 0 {
+        names.push("Confused");
+    }
+    if (mask & COND_PARALYZED) != 0 {
+        names.push("Paralyzed");
+    }
+    if (mask & COND_POISONED) != 0 {
+        names.push("Poisoned");
+    }
+    if names.is_empty() {
+        format!("affected by condition mask 0x{mask:02x}")
+    } else {
+        names.join(" and ")
+    }
+}
+
+fn render_element(elem: Element) -> &'static str {
+    match elem {
+        Element::Colorless => "Colorless",
+        Element::Grass => "Grass",
+        Element::Fire => "Fire",
+        Element::Water => "Water",
+        Element::Lightning => "Lightning",
+        Element::Psychic => "Psychic",
+        Element::Fighting => "Fighting",
+        Element::Darkness => "Darkness",
+        Element::Metal => "Metal",
+        Element::Dragon => "Dragon",
+    }
+}
+
+fn render_stage(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Basic => "Basic",
+        Stage::Stage1 => "Stage 1",
+        Stage::Stage2 => "Stage 2",
+    }
+}
+
+fn seat_possessive(seat: RelSeat) -> &'static str {
+    match seat {
+        RelSeat::Actor => "your",
+        RelSeat::Opponent => "opponent's",
+    }
+}
+
+fn seat_has(seat: RelSeat) -> &'static str {
+    match seat {
+        RelSeat::Actor => "you have",
+        RelSeat::Opponent => "opponent has",
+    }
+}
+
+fn seat_zone(seat: RelSeat, zone: PickZone) -> String {
+    let z = match zone {
+        PickZone::Deck => "deck",
+        PickZone::Hand => "hand",
+        PickZone::Discard => "discard pile",
+    };
+    format!("{} {z}", seat_possessive(seat))
+}
+
+fn plural<'a>(n: usize, singular: &'a str, plural: &'a str) -> &'a str {
+    if n == 1 { singular } else { plural }
+}
+
+fn capitalize(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        None => String::new(),
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+    }
+}

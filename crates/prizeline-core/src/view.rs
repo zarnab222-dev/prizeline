@@ -184,6 +184,8 @@ pub struct PlayerView {
     pub turn: u16,
     pub phase: Phase,
     pub prompt_kind: PromptKind,
+    /// Current substage and publicly announced source and destination slots.
+    pub prompt_context: Option<[u8; 3]>,
     pub outcome: Option<MatchOutcome>,
     pub viewer_flags: u8,
     pub stadium: Option<(CardDefId, Seat)>,
@@ -219,6 +221,12 @@ impl PlayerView {
         h.write_u16(self.turn);
         h.write_u8(self.phase as u8);
         h.write_u8(self.prompt_kind as u8);
+        if let Some(context) = self.prompt_context {
+            h.write_u8(1);
+            h.write_bytes(&context);
+        } else {
+            h.write_u8(0);
+        }
         h.write_u8(self.viewer_flags);
         h.write_u8(self.own_deck_len);
         h.write_u8(self.own_prizes_len);
@@ -307,11 +315,8 @@ impl MatchState {
         let own_hand = self.pile_defs_sorted(spec, hand_pile(viewer));
         let own_discard = self.pile_defs_sorted(spec, discard_pile(viewer));
         let own_lost = self.pile_defs_sorted(spec, lost_pile(viewer));
-        let own_revealed = if self.phase() == Phase::AwaitPrompt
-            && PromptKind::from_u8(self.header.prompt_kind) == PromptKind::ChooseDeckSearchCard
-            && self.chooser() == viewer
-        {
-            self.pile_defs_sorted(spec, deck_pile(viewer))
+        let own_revealed = if let Some(deck_owner) = self.active_deck_search_owner(spec, viewer) {
+            self.pile_defs_sorted(spec, deck_pile(deck_owner))
         } else {
             self.pile_defs_sorted(spec, reveal_pile(viewer))
         };
@@ -438,6 +443,7 @@ impl MatchState {
             turn: self.turn(),
             phase: self.phase(),
             prompt_kind: PromptKind::from_u8(self.header.prompt_kind),
+            prompt_context: self.vm_prompt_context(spec),
             outcome: self.outcome(),
             viewer_flags: self.header.flags[viewer as usize],
             stadium,

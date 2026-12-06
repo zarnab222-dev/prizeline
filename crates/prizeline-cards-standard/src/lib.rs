@@ -3,6 +3,8 @@
 //!
 //! See `docs/PROVENANCE.md` for independent authoring and `ruling_ref` gates.
 
+pub mod worlds_2026;
+
 use std::collections::HashMap;
 use std::fmt;
 
@@ -101,7 +103,10 @@ impl fmt::Display for DecklistError {
                 printing.set_code, printing.collector_number
             ),
             Self::WrongCardCount { total } => {
-                write!(f, "standard deck must contain exactly 60 cards, got {total}")
+                write!(
+                    f,
+                    "standard deck must contain exactly 60 cards, got {total}"
+                )
             }
             Self::NoBasicPokemon => write!(f, "deck must include at least 1 Basic Pokemon"),
             Self::TooManyCopies { card_name, count } => {
@@ -207,8 +212,10 @@ fn is_section_header(line: &str) -> bool {
 pub fn resolve_card_index(line: &DecklistLine) -> Option<usize> {
     // 1. Exact printing match against canonical registry.
     if let Some(pos) = V01_WORLDS_2026_CARDS.iter().position(|c| {
-        c.canonical_set.eq_ignore_ascii_case(&line.printing.set_code)
-            && c.canonical_number.eq_ignore_ascii_case(&line.printing.collector_number)
+        c.canonical_set
+            .eq_ignore_ascii_case(&line.printing.set_code)
+            && c.canonical_number
+                .eq_ignore_ascii_case(&line.printing.collector_number)
     }) {
         return Some(pos);
     }
@@ -344,7 +351,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         is_ace_spec: false,
         is_tera: false,
         categories: &[EffectCategory::ActiveAttackDamage],
-        provenance: card_ref("limitless:TWM/128; official-rulebook-2026-02", "Basic Dragon Pokemon; two vanilla attacks"),
+        provenance: card_ref(
+            "limitless:TWM/128; official-rulebook-2026-02",
+            "Basic Dragon Pokemon; two vanilla attacks",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Drakloak",
@@ -363,7 +373,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
             EffectCategory::TopDeckSplit,
             EffectCategory::ActiveAttackDamage,
         ],
-        provenance: card_ref("limitless:TWM/129; official-rulebook-2026-02", "Once-per-turn top-2 peek: 1 to hand, 1 to bottom of deck"),
+        provenance: card_ref(
+            "limitless:TWM/129; official-rulebook-2026-02",
+            "Once-per-turn top-2 peek: 1 to hand, 1 to bottom of deck",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Dragapult ex",
@@ -383,7 +396,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
             EffectCategory::ActiveAttackDamage,
             EffectCategory::PlaceDamageCounters,
         ],
-        provenance: card_ref("limitless:TWM/130; official-rulebook-2026-02", "Tera bench attack-damage prevention + 200 active + 6 bench counters"),
+        provenance: card_ref(
+            "limitless:TWM/130; official-rulebook-2026-02",
+            "Tera bench attack-damage prevention + 200 active + 6 bench counters",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Munkidori",
@@ -403,7 +419,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
             EffectCategory::ActiveAttackDamage,
             EffectCategory::ApplySpecialCondition,
         ],
-        provenance: card_ref("limitless:TWM/95; official-rulebook-2026-02", "Darkness-gated once-per-turn move up to 3 counters + Confused attack"),
+        provenance: card_ref(
+            "limitless:TWM/95; official-rulebook-2026-02",
+            "Darkness-gated once-per-turn move up to 3 counters + Confused attack",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Budew",
@@ -422,7 +441,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
             EffectCategory::ActiveAttackDamage,
             EffectCategory::PlayRestrictionLock,
         ],
-        provenance: card_ref("limitless:ASC/16; official-rulebook-2026-02", "Zero-energy attack applying next-turn opponent Item lock"),
+        provenance: card_ref(
+            "limitless:ASC/16; official-rulebook-2026-02",
+            "Zero-energy attack applying next-turn opponent Item lock",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Dunsparce",
@@ -441,7 +463,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
             EffectCategory::SwitchActive,
             EffectCategory::ActiveAttackDamage,
         ],
-        provenance: card_ref("limitless:JTG/120; official-rulebook-2026-02", "Self-switch attack and vanilla attack"),
+        provenance: card_ref(
+            "limitless:JTG/120; official-rulebook-2026-02",
+            "Self-switch attack and vanilla attack",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Dudunsparce",
@@ -461,7 +486,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
             EffectCategory::SelfBounceOrShuffle,
             EffectCategory::ActiveAttackDamage,
         ],
-        provenance: card_ref("limitless:TEF/129; official-rulebook-2026-02", "Draw 3 then shuffle self + attached into deck (incarnation reset)"),
+        provenance: card_ref(
+            "limitless:TEF/129; official-rulebook-2026-02",
+            "Draw 3 then shuffle self + attached into deck (incarnation reset)",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Meowth ex",
@@ -482,7 +510,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
             EffectCategory::ActiveAttackDamage,
             EffectCategory::SelfBounceOrShuffle,
         ],
-        provenance: card_ref("limitless:POR/62; official-rulebook-2026-02", "On-bench named-group-limited Supporter search + self-bounce attack"),
+        provenance: card_ref(
+            "limitless:POR/62; official-rulebook-2026-02",
+            "On-bench named-group-limited Supporter search + self-bounce attack",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Fezandipiti ex",
@@ -497,11 +528,11 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         has_rule_box: true,
         is_ace_spec: false,
         is_tera: false,
-        categories: &[
-            EffectCategory::DrawCards,
-            EffectCategory::BenchSnipeDamage,
-        ],
-        provenance: card_ref("limitless:ASC/142; official-rulebook-2026-02", "Last-turn-KO gated named-group draw 3 + 100 snipe to any opp slot"),
+        categories: &[EffectCategory::DrawCards, EffectCategory::BenchSnipeDamage],
+        provenance: card_ref(
+            "limitless:ASC/142; official-rulebook-2026-02",
+            "Last-turn-KO gated named-group draw 3 + 100 snipe to any opp slot",
+        ),
     },
     // --- Cassiraga (Alakazam / Dudunsparce) Pokemon ---
     StandardCardEntry {
@@ -521,7 +552,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
             EffectCategory::ActiveAttackDamage,
             EffectCategory::SwitchActive,
         ],
-        provenance: card_ref("limitless:MEG/54; official-rulebook-2026-02", "10 active damage plus mandatory switch with own bench if available"),
+        provenance: card_ref(
+            "limitless:MEG/54; official-rulebook-2026-02",
+            "10 active damage plus mandatory switch with own bench if available",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Kadabra",
@@ -541,7 +575,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
             EffectCategory::DrawCards,
             EffectCategory::ActiveAttackDamage,
         ],
-        provenance: card_ref("limitless:MEG/55; official-rulebook-2026-02", "On-evolve-from-hand optional draw 2 + 30 damage"),
+        provenance: card_ref(
+            "limitless:MEG/55; official-rulebook-2026-02",
+            "On-evolve-from-hand optional draw 2 + 30 damage",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Alakazam",
@@ -561,7 +598,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
             EffectCategory::DrawCards,
             EffectCategory::PlaceDamageCounters,
         ],
-        provenance: card_ref("limitless:MEG/56; official-rulebook-2026-02", "On-evolve-from-hand draw 3 (triggers on Rare Candy) + 2 counters/hand card"),
+        provenance: card_ref(
+            "limitless:MEG/56; official-rulebook-2026-02",
+            "On-evolve-from-hand draw 3 (triggers on Rare Candy) + 2 counters/hand card",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Genesect",
@@ -580,7 +620,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
             EffectCategory::PlayRestrictionLock,
             EffectCategory::ActiveAttackDamage,
         ],
-        provenance: card_ref("limitless:SFA/40; official-rulebook-2026-02", "Continuous ACE SPEC hand-play lock while Tool attached"),
+        provenance: card_ref(
+            "limitless:SFA/40; official-rulebook-2026-02",
+            "Continuous ACE SPEC hand-play lock while Tool attached",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Dedenne",
@@ -599,7 +642,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
             EffectCategory::DiscardRecovery,
             EffectCategory::ActiveAttackDamage,
         ],
-        provenance: card_ref("limitless:SSP/87; official-rulebook-2026-02", "Attack recovering 1 Trainer from discard to hand + vanilla attack"),
+        provenance: card_ref(
+            "limitless:SSP/87; official-rulebook-2026-02",
+            "Attack recovering 1 Trainer from discard to hand + vanilla attack",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Shaymin",
@@ -618,7 +664,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
             EffectCategory::PreventBenchAttackDamage,
             EffectCategory::ActiveAttackDamage,
         ],
-        provenance: card_ref("limitless:DRI/10; official-rulebook-2026-02", "Prevents opp attack damage to non-Rule-Box bench (does not stop counters)"),
+        provenance: card_ref(
+            "limitless:DRI/10; official-rulebook-2026-02",
+            "Prevents opp attack damage to non-Rule-Box bench (does not stop counters)",
+        ),
     },
     // --- Trainers (Supporters, Items, Tools, Stadiums) ---
     StandardCardEntry {
@@ -635,7 +684,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         is_ace_spec: false,
         is_tera: false,
         categories: &[EffectCategory::HandShuffleDraw],
-        provenance: card_ref("limitless:MEG/119; official-rulebook-2026-02", "Shuffle hand into deck; draw 6 (or 8 if exactly 6 prizes remain)"),
+        provenance: card_ref(
+            "limitless:MEG/119; official-rulebook-2026-02",
+            "Shuffle hand into deck; draw 6 (or 8 if exactly 6 prizes remain)",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Boss's Orders",
@@ -651,7 +703,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         is_ace_spec: false,
         is_tera: false,
         categories: &[EffectCategory::SwitchActive],
-        provenance: card_ref("limitless:MEG/114; official-rulebook-2026-02", "Caster chooses 1 opponent Benched Pokemon to switch with Active"),
+        provenance: card_ref(
+            "limitless:MEG/114; official-rulebook-2026-02",
+            "Caster chooses 1 opponent Benched Pokemon to switch with Active",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Crispin",
@@ -667,7 +722,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         is_ace_spec: false,
         is_tera: false,
         categories: &[EffectCategory::DeckSearchAndShuffle],
-        provenance: card_ref("limitless:SCR/133; official-rulebook-2026-02", "Search up to 2 different-type Basic Energy: 1 to hand, 1 attach"),
+        provenance: card_ref(
+            "limitless:SCR/133; official-rulebook-2026-02",
+            "Search up to 2 different-type Basic Energy: 1 to hand, 1 attach",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Rosa's Encouragement",
@@ -683,7 +741,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         is_ace_spec: false,
         is_tera: false,
         categories: &[EffectCategory::DiscardRecovery],
-        provenance: card_ref("limitless:POR/84; official-rulebook-2026-02", "Playable only if more prizes than opp; attach up to 2 Basic Energy from discard to 1 Stage 2"),
+        provenance: card_ref(
+            "limitless:POR/84; official-rulebook-2026-02",
+            "Playable only if more prizes than opp; attach up to 2 Basic Energy from discard to 1 Stage 2",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Dawn",
@@ -699,7 +760,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         is_ace_spec: false,
         is_tera: false,
         categories: &[EffectCategory::DeckSearchAndShuffle],
-        provenance: card_ref("limitless:PFL/87; official-rulebook-2026-02", "Search deck for up to 1 Basic, 1 Stage 1, and 1 Stage 2 Pokemon to hand"),
+        provenance: card_ref(
+            "limitless:PFL/87; official-rulebook-2026-02",
+            "Search deck for up to 1 Basic, 1 Stage 1, and 1 Stage 2 Pokemon to hand",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Hilda",
@@ -715,7 +779,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         is_ace_spec: false,
         is_tera: false,
         categories: &[EffectCategory::DeckSearchAndShuffle],
-        provenance: card_ref("limitless:WHT/84; official-rulebook-2026-02", "Search deck for 1 Evolution Pokemon and 1 Energy card to hand"),
+        provenance: card_ref(
+            "limitless:WHT/84; official-rulebook-2026-02",
+            "Search deck for 1 Evolution Pokemon and 1 Energy card to hand",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Lana's Aid",
@@ -731,7 +798,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         is_ace_spec: false,
         is_tera: false,
         categories: &[EffectCategory::DiscardRecovery],
-        provenance: card_ref("limitless:TWM/155; official-rulebook-2026-02", "Recover up to 3 non-Rule-Box Pokemon and/or Basic Energy from discard to hand"),
+        provenance: card_ref(
+            "limitless:TWM/155; official-rulebook-2026-02",
+            "Recover up to 3 non-Rule-Box Pokemon and/or Basic Energy from discard to hand",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Eri",
@@ -747,7 +817,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         is_ace_spec: false,
         is_tera: false,
         categories: &[EffectCategory::OpponentHandRevealDiscard],
-        provenance: card_ref("limitless:TEF/146; official-rulebook-2026-02", "Opponent reveals hand; caster discards up to 2 Item cards found"),
+        provenance: card_ref(
+            "limitless:TEF/146; official-rulebook-2026-02",
+            "Opponent reveals hand; caster discards up to 2 Item cards found",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Poké Pad",
@@ -763,7 +836,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         is_ace_spec: false,
         is_tera: false,
         categories: &[EffectCategory::DeckSearchAndShuffle],
-        provenance: card_ref("limitless:POR/81; official-rulebook-2026-02", "Search deck for 1 non-Rule-Box Pokemon to hand and shuffle"),
+        provenance: card_ref(
+            "limitless:POR/81; official-rulebook-2026-02",
+            "Search deck for 1 non-Rule-Box Pokemon to hand and shuffle",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Crushing Hammer",
@@ -778,8 +854,14 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
-        categories: &[EffectCategory::CoinFlipChance, EffectCategory::EnergyRemoval],
-        provenance: card_ref("limitless:POR/71; official-rulebook-2026-02", "Flip coin; on heads discard 1 Energy from 1 opponent Pokemon"),
+        categories: &[
+            EffectCategory::CoinFlipChance,
+            EffectCategory::EnergyRemoval,
+        ],
+        provenance: card_ref(
+            "limitless:POR/71; official-rulebook-2026-02",
+            "Flip coin; on heads discard 1 Energy from 1 opponent Pokemon",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Buddy-Buddy Poffin",
@@ -795,7 +877,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         is_ace_spec: false,
         is_tera: false,
         categories: &[EffectCategory::DeckSearchAndShuffle],
-        provenance: card_ref("limitless:TEF/144; official-rulebook-2026-02", "Search deck for up to 2 Basic Pokemon with <=70 HP onto Bench; triggers Risky Ruins"),
+        provenance: card_ref(
+            "limitless:TEF/144; official-rulebook-2026-02",
+            "Search deck for up to 2 Basic Pokemon with <=70 HP onto Bench; triggers Risky Ruins",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Night Stretcher",
@@ -811,7 +896,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         is_ace_spec: false,
         is_tera: false,
         categories: &[EffectCategory::DiscardRecovery],
-        provenance: card_ref("limitless:ASC/196; official-rulebook-2026-02", "Recover 1 Pokemon or Basic Energy from discard to hand"),
+        provenance: card_ref(
+            "limitless:ASC/196; official-rulebook-2026-02",
+            "Recover 1 Pokemon or Basic Energy from discard to hand",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Ultra Ball",
@@ -827,7 +915,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         is_ace_spec: false,
         is_tera: false,
         categories: &[EffectCategory::DeckSearchAndShuffle],
-        provenance: card_ref("limitless:MEG/131; official-rulebook-2026-02", "Requires discarding 2 other hand cards; search deck for any 1 Pokemon"),
+        provenance: card_ref(
+            "limitless:MEG/131; official-rulebook-2026-02",
+            "Requires discarding 2 other hand cards; search deck for any 1 Pokemon",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Unfair Stamp",
@@ -843,7 +934,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         is_ace_spec: true,
         is_tera: false,
         categories: &[EffectCategory::HandShuffleDraw],
-        provenance: card_ref("limitless:TWM/165; official-rulebook-2026-02", "ACE SPEC; gated on opp KO last turn; both shuffle hand, draw 5 / 2"),
+        provenance: card_ref(
+            "limitless:TWM/165; official-rulebook-2026-02",
+            "ACE SPEC; gated on opp KO last turn; both shuffle hand, draw 5 / 2",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Special Red Card",
@@ -859,7 +953,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         is_ace_spec: false,
         is_tera: false,
         categories: &[EffectCategory::HandShuffleDraw],
-        provenance: card_ref("limitless:CRI/82; official-rulebook-2026-02", "Non-ACE-SPEC Item; gated on opp <=3 prizes; opp shuffles hand to deck bottom, if >=1 draws 3"),
+        provenance: card_ref(
+            "limitless:CRI/82; official-rulebook-2026-02",
+            "Non-ACE-SPEC Item; gated on opp <=3 prizes; opp shuffles hand to deck bottom, if >=1 draws 3",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Rare Candy",
@@ -875,7 +972,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         is_ace_spec: false,
         is_tera: false,
         categories: &[EffectCategory::EvolutionSkip],
-        provenance: card_ref("limitless:MEG/125; official-rulebook-2026-02", "Evolve Basic directly to Stage 2 (not turn 1, not played this turn); triggers on-evolve"),
+        provenance: card_ref(
+            "limitless:MEG/125; official-rulebook-2026-02",
+            "Evolve Basic directly to Stage 2 (not turn 1, not played this turn); triggers on-evolve",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Enhanced Hammer",
@@ -891,7 +991,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         is_ace_spec: false,
         is_tera: false,
         categories: &[EffectCategory::EnergyRemoval],
-        provenance: card_ref("limitless:TWM/148; official-rulebook-2026-02", "Discard 1 Special Energy attached to 1 opponent Pokemon"),
+        provenance: card_ref(
+            "limitless:TWM/148; official-rulebook-2026-02",
+            "Discard 1 Special Energy attached to 1 opponent Pokemon",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Sacred Ash",
@@ -907,7 +1010,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         is_ace_spec: false,
         is_tera: false,
         categories: &[EffectCategory::DiscardRecovery],
-        provenance: card_ref("limitless:DRI/168; official-rulebook-2026-02", "Shuffle exact 5 Pokemon (or all if <5) from discard pile into deck"),
+        provenance: card_ref(
+            "limitless:DRI/168; official-errata-2026-01",
+            "Shuffle 1 to 5 Pokemon of the player's choice from discard pile into deck (2026-01 erratum)",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Air Balloon",
@@ -923,7 +1029,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         is_ace_spec: false,
         is_tera: false,
         categories: &[EffectCategory::ContinuousStatModifier],
-        provenance: card_ref("limitless:ASC/181; official-rulebook-2026-02", "Tool reducing attached Pokemon Retreat Cost by 2"),
+        provenance: card_ref(
+            "limitless:ASC/181; official-rulebook-2026-02",
+            "Tool reducing attached Pokemon Retreat Cost by 2",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Lucky Helmet",
@@ -939,7 +1048,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         is_ace_spec: false,
         is_tera: false,
         categories: &[EffectCategory::ReactiveTrigger, EffectCategory::DrawCards],
-        provenance: card_ref("limitless:TWM/158; official-rulebook-2026-02", "Tool: when Active host is damaged by opp attack (even if KO'd), draw 2"),
+        provenance: card_ref(
+            "limitless:TWM/158; official-rulebook-2026-02",
+            "Tool: when Active host is damaged by opp attack (even if KO'd), draw 2",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Risky Ruins",
@@ -958,7 +1070,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
             EffectCategory::ReactiveTrigger,
             EffectCategory::PlaceDamageCounters,
         ],
-        provenance: card_ref("limitless:MEG/127; official-rulebook-2026-02", "Stadium: placing Basic non-Darkness Pokemon onto bench during turn puts 2 counters on it"),
+        provenance: card_ref(
+            "limitless:MEG/127; official-rulebook-2026-02",
+            "Stadium: placing Basic non-Darkness Pokemon onto bench during turn puts 2 counters on it",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Battle Cage",
@@ -974,7 +1089,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         is_ace_spec: false,
         is_tera: false,
         categories: &[EffectCategory::PreventBenchCounters],
-        provenance: card_ref("limitless:PFL/85; official-rulebook-2026-02", "Stadium: prevents opp attack/ability damage counters on either bench"),
+        provenance: card_ref(
+            "limitless:PFL/85; official-rulebook-2026-02",
+            "Stadium: prevents opp attack/ability damage counters on either bench",
+        ),
     },
     // --- Energy ---
     StandardCardEntry {
@@ -991,7 +1109,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         is_ace_spec: false,
         is_tera: false,
         categories: &[],
-        provenance: card_ref("limitless:MEE/10; official-rulebook-2026-02", "Basic Fire Energy"),
+        provenance: card_ref(
+            "limitless:MEE/10; official-rulebook-2026-02",
+            "Basic Fire Energy",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Darkness Energy",
@@ -1007,7 +1128,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         is_ace_spec: false,
         is_tera: false,
         categories: &[],
-        provenance: card_ref("limitless:MEE/15; official-rulebook-2026-02", "Basic Darkness Energy"),
+        provenance: card_ref(
+            "limitless:MEE/15; official-rulebook-2026-02",
+            "Basic Darkness Energy",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Psychic Energy",
@@ -1023,7 +1147,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         is_ace_spec: false,
         is_tera: false,
         categories: &[],
-        provenance: card_ref("limitless:MEE/13; official-rulebook-2026-02", "Basic Psychic Energy"),
+        provenance: card_ref(
+            "limitless:MEE/13; official-rulebook-2026-02",
+            "Basic Psychic Energy",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Telepathic Psychic Energy",
@@ -1042,7 +1169,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
             EffectCategory::SpecialEnergyAttachTrigger,
             EffectCategory::DeckSearchAndShuffle,
         ],
-        provenance: card_ref("limitless:POR/88; official-rulebook-2026-02", "Provides [P]; on attach from hand to [P] Pokemon, bench up to 2 Basic [P] from deck"),
+        provenance: card_ref(
+            "limitless:POR/88; official-rulebook-2026-02",
+            "Provides [P]; on attach from hand to [P] Pokemon, bench up to 2 Basic [P] from deck",
+        ),
     },
     StandardCardEntry {
         canonical_name: "Enriching Energy",
@@ -1061,7 +1191,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
             EffectCategory::SpecialEnergyAttachTrigger,
             EffectCategory::DrawCards,
         ],
-        provenance: card_ref("limitless:SSP/191; official-rulebook-2026-02", "ACE SPEC Special Energy; provides [C]; on attach from hand draw 4"),
+        provenance: card_ref(
+            "limitless:SSP/191; official-rulebook-2026-02",
+            "ACE SPEC Special Energy; provides [C]; on attach from hand draw 4",
+        ),
     },
 ];
 

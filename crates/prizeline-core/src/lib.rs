@@ -3,12 +3,18 @@
 //! This crate is strictly IP-free: it contains no franchise names, artwork, or
 //! real-card definitions.
 
+pub mod bytecode;
 pub mod engine;
 pub mod rng;
 pub mod spec;
 pub mod state;
 pub mod view;
+pub mod vm;
 
+pub use bytecode::{
+    BoardFilter, CompiledProgram, Condition, Instr, PickDest, PickZone, ProgramId, RelSeat,
+    TriggerDef, TriggerKind,
+};
 pub use engine::StepError;
 pub use rng::{RngDomain, deterministic_shuffle, keyed_bounded, keyed_u64};
 pub use spec::{

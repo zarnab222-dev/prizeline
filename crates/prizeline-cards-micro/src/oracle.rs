@@ -212,8 +212,34 @@ impl ReferenceOracle {
                     && def.stage == Some(Stage::Basic)
                     && max_hp.is_none_or(|cap| def.hp <= cap)
             }
+            CardFilter::BasicCreatureOfElement { element } => {
+                def.supertype == Supertype::Creature
+                    && def.stage == Some(Stage::Basic)
+                    && def.element == element
+            }
+            CardFilter::StageCreature { stage } => {
+                def.supertype == Supertype::Creature && def.stage == Some(stage)
+            }
+            CardFilter::EvolutionCreature => {
+                def.supertype == Supertype::Creature
+                    && matches!(def.stage, Some(Stage::Stage1 | Stage::Stage2))
+            }
             CardFilter::NonRuleBoxCreature => {
                 def.supertype == Supertype::Creature && !def.has_rule_box
+            }
+            CardFilter::NonRuleBoxOrBasicEnergy => {
+                (def.supertype == Supertype::Creature && !def.has_rule_box)
+                    || (def.supertype == Supertype::Energy
+                        && def.energy_kind == Some(EnergyKind::Basic))
+            }
+            CardFilter::CreatureOrBasicEnergy => {
+                def.supertype == Supertype::Creature
+                    || (def.supertype == Supertype::Energy
+                        && def.energy_kind == Some(EnergyKind::Basic))
+            }
+            CardFilter::AnyTrainer => def.supertype == Supertype::Trainer,
+            CardFilter::Item => {
+                def.supertype == Supertype::Trainer && def.trainer_kind == Some(TrainerKind::Item)
             }
             CardFilter::Supporter => {
                 def.supertype == Supertype::Trainer
@@ -570,6 +596,7 @@ impl ReferenceOracle {
             turn: self.turn,
             phase: self.phase,
             prompt_kind: self.prompt_kind,
+            prompt_context: None,
             outcome: self.outcome,
             viewer_flags: self.flags[viewer as usize],
             stadium: self.stadium,

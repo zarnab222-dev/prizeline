@@ -3,6 +3,7 @@
 //! Shared by both Tier 0a synthetic Micro-TCG and Standard cards. Zero heap
 //! allocation happens inside the step loop once `MatchSpec` is constructed.
 
+use crate::bytecode::{CompiledProgram, Condition, Instr, PickDest, PickZone, ProgramId, RelSeat, TriggerDef};
 use crate::{CardId, MAX_CARDS, RulesetVersion};
 
 /// Dense identifier for a unique card definition within a `MatchSpec`.
@@ -68,7 +69,14 @@ pub enum CardFilter {
     Any,
     AnyCreature,
     BasicCreature { max_hp: Option<u16> },
+    BasicCreatureOfElement { element: Element },
+    StageCreature { stage: Stage },
+    EvolutionCreature,
     NonRuleBoxCreature,
+    NonRuleBoxOrBasicEnergy,
+    CreatureOrBasicEnergy,
+    AnyTrainer,
+    Item,
     Supporter,
     BasicEnergy,
     AnyEnergy,
@@ -156,6 +164,8 @@ pub struct AttackDef {
     pub cost: EnergyCost,
     pub base_damage: u16,
     pub effect: AttackEffect,
+    /// Optional compiled bytecode program overriding/extending `effect`.
+    pub program: Option<ProgramId>,
 }
 
 /// Reusable Trainer / Ability effect primitives.
@@ -199,6 +209,8 @@ pub enum PassiveEffect {
     PreventBenchCountersStadium,
     /// Reduce attached host's retreat cost by `amount`.
     RetreatCostReduction { amount: u8 },
+    /// While this creature has a Tool attached, opponent cannot play ACE SPEC cards from hand.
+    LockOpponentAceSpecWhileToolAttached,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -207,6 +219,8 @@ pub struct AbilityDef {
     pub named_group_bit: Option<u8>,
     pub requires_opp_ko_last_turn: bool,
     pub effect: SimpleEffect,
+    /// Optional compiled bytecode program overriding `effect`.
+    pub program: Option<ProgramId>,
 }
 
 /// Complete IP-free definition of one card species in a `MatchSpec`.
@@ -234,6 +248,10 @@ pub struct CardDef {
     pub attacks: [Option<AttackDef>; 2],
     pub ability: Option<AbilityDef>,
     pub trainer_effect: Option<SimpleEffect>,
+    /// Optional compiled bytecode program for Trainer cards.
+    pub trainer_program: Option<ProgramId>,
+    /// Optional reactive trigger hook (on-bench, on-evolve, on-attach, stadium, tool).
+    pub trigger: Option<TriggerDef>,
     pub passive: PassiveEffect,
 }
 
@@ -261,6 +279,8 @@ impl CardDef {
             attacks: [None, None],
             ability: None,
             trainer_effect: None,
+            trainer_program: None,
+            trigger: None,
             passive: PassiveEffect::None,
         }
     }
@@ -276,8 +296,32 @@ impl CardDef {
             CardFilter::BasicCreature { max_hp } => {
                 self.is_basic_creature() && max_hp.is_none_or(|cap| self.hp <= cap)
             }
+            CardFilter::BasicCreatureOfElement { element } => {
+                self.is_basic_creature() && self.element == element
+            }
+            CardFilter::StageCreature { stage } => {
+                self.supertype == Supertype::Creature && self.stage == Some(stage)
+            }
+            CardFilter::EvolutionCreature => {
+                self.supertype == Supertype::Creature
+                    && matches!(self.stage, Some(Stage::Stage1 | Stage::Stage2))
+            }
             CardFilter::NonRuleBoxCreature => {
                 self.supertype == Supertype::Creature && !self.has_rule_box
+            }
+            CardFilter::NonRuleBoxOrBasicEnergy => {
+                (self.supertype == Supertype::Creature && !self.has_rule_box)
+                    || (self.supertype == Supertype::Energy
+                        && self.energy_kind == Some(EnergyKind::Basic))
+            }
+            CardFilter::CreatureOrBasicEnergy => {
+                self.supertype == Supertype::Creature
+                    || (self.supertype == Supertype::Energy
+                        && self.energy_kind == Some(EnergyKind::Basic))
+            }
+            CardFilter::AnyTrainer => self.supertype == Supertype::Trainer,
+            CardFilter::Item => {
+                self.supertype == Supertype::Trainer && self.trainer_kind == Some(TrainerKind::Item)
             }
             CardFilter::Supporter => {
                 self.supertype == Supertype::Trainer
@@ -334,6 +378,8 @@ impl FormatConfig {
 pub struct MatchSpec {
     pub format: FormatConfig,
     pub card_defs: Vec<CardDef>,
+    /// Compiled flat bytecode programs referenced by `ProgramId`.
+    pub(crate) programs: Vec<CompiledProgram>,
     /// Physical `CardId(0..card_count)` -> `CardDefId`.
     pub card_to_def: [CardDefId; MAX_CARDS],
     /// Total physical cards in this match (`2 * deck_size_per_seat`).
@@ -341,10 +387,21 @@ pub struct MatchSpec {
 }
 
 impl MatchSpec {
-    /// Construct and validate an immutable `MatchSpec` from two exact decklists.
+    /// Construct and validate an immutable `MatchSpec` with no external bytecode programs.
     pub fn new(
         format: FormatConfig,
         card_defs: Vec<CardDef>,
+        p0_deck: &[CardDefId],
+        p1_deck: &[CardDefId],
+    ) -> Result<Self, &'static str> {
+        Self::with_programs(format, card_defs, Vec::new(), p0_deck, p1_deck)
+    }
+
+    /// Construct and validate an immutable `MatchSpec` with compiled bytecode `programs`.
+    pub fn with_programs(
+        format: FormatConfig,
+        card_defs: Vec<CardDef>,
+        programs: Vec<CompiledProgram>,
         p0_deck: &[CardDefId],
         p1_deck: &[CardDefId],
     ) -> Result<Self, &'static str> {
@@ -365,6 +422,10 @@ impl MatchSpec {
             return Err("bench_limit exceeds MAX_BOARD_SLOTS per side (8)");
         }
 
+        for program in &programs {
+            validate_program(program)?;
+        }
+
         // Validate every admitted CardDef upfront.
         for (idx, def) in card_defs.iter().enumerate() {
             if def.id.0 as usize != idx {
@@ -382,7 +443,34 @@ impl MatchSpec {
                 {
                     return Err("AbilityDef::named_group_bit must be < 16");
                 }
+                if let Some(pid) = ab.program
+                    && (pid.0 as usize) >= programs.len()
+                {
+                    return Err("AbilityDef references out-of-bounds ProgramId");
+                }
                 validate_simple_effect(ab.effect)?;
+            }
+            for atk in def.attacks.iter().flatten() {
+                if let Some(pid) = atk.program
+                    && (pid.0 as usize) >= programs.len()
+                {
+                    return Err("AttackDef references out-of-bounds ProgramId");
+                }
+            }
+            if let Some(pid) = def.trainer_program
+                && (pid.0 as usize) >= programs.len()
+            {
+                return Err("CardDef::trainer_program references out-of-bounds ProgramId");
+            }
+            if let Some(trig) = def.trigger {
+                if let Some(bit) = trig.named_group_bit
+                    && bit >= 16
+                {
+                    return Err("TriggerDef::named_group_bit must be < 16");
+                }
+                if (trig.program.0 as usize) >= programs.len() {
+                    return Err("TriggerDef references out-of-bounds ProgramId");
+                }
             }
             if let Some(eff) = def.trainer_effect {
                 validate_simple_effect(eff)?;
@@ -416,9 +504,19 @@ impl MatchSpec {
         Ok(Self {
             format,
             card_defs,
+            programs,
             card_to_def,
             card_count: (expected * 2) as u8,
         })
+    }
+
+    pub fn programs(&self) -> &[CompiledProgram] {
+        &self.programs
+    }
+
+    #[inline]
+    pub fn program(&self, pid: ProgramId) -> &CompiledProgram {
+        &self.programs[pid.0 as usize]
     }
 
     #[inline]
@@ -436,6 +534,137 @@ impl MatchSpec {
     pub fn def(&self, def_id: CardDefId) -> &CardDef {
         &self.card_defs[def_id.0 as usize]
     }
+}
+
+fn validate_condition(cond: Condition) -> Result<(), &'static str> {
+    if matches!(
+        cond,
+        Condition::HasZoneMatching {
+            seat: RelSeat::Opponent,
+            zone: PickZone::Hand | PickZone::Deck,
+            ..
+        }
+    ) {
+        return Err("condition inspects opponent hidden cards");
+    }
+    Ok(())
+}
+
+fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
+    let len = prog.instrs.len();
+    if prog.instrs.last() != Some(&Instr::Halt) {
+        return Err("program must end in Halt");
+    }
+    if usize::from(prog.max_fuel) < len {
+        return Err("program has insufficient fuel");
+    }
+    for &cond in &prog.preconditions {
+        validate_condition(cond)?;
+    }
+
+    // Union of reveal states reaching each PC. Forward edges make a single pass exact.
+    const CLOSED: u8 = 1;
+    const OPEN: u8 = 2;
+    let mut incoming = vec![0; len];
+    incoming[0] = CLOSED;
+    let mut mask = 0;
+    for (pc, &instr) in prog.instrs.iter().enumerate() {
+        mask |= 1 << instr.opcode_id();
+        let mut states = incoming[pc];
+        match instr {
+            Instr::Halt => {
+                if states & OPEN != 0 {
+                    return Err("opponent hand still revealed at Halt");
+                }
+                continue;
+            }
+            Instr::RevealOppHand { active } => {
+                let (before, after) = if active {
+                    (CLOSED, OPEN)
+                } else {
+                    (OPEN, CLOSED)
+                };
+                if states & after != 0 {
+                    return Err("unbalanced opponent hand reveal");
+                }
+                if states == before {
+                    states = after;
+                }
+            }
+            Instr::Jump { target_pc }
+            | Instr::JumpIf { target_pc, .. }
+            | Instr::FlipCoinJump {
+                on_tails_pc: target_pc,
+            } => {
+                let target = usize::from(target_pc);
+                if target <= pc || target >= len {
+                    return Err("jump must be strictly forward and in bounds");
+                }
+                incoming[target] |= states;
+                if let Instr::JumpIf { cond, .. } = instr {
+                    validate_condition(cond)?;
+                } else if matches!(instr, Instr::Jump { .. }) {
+                    continue;
+                }
+            }
+            Instr::PickFromZone {
+                zone_owner,
+                src,
+                filter,
+                min,
+                max,
+                dest,
+                ..
+            } => {
+                if max == 0 || min > max {
+                    return Err("invalid pick bounds");
+                }
+                if zone_owner == RelSeat::Opponent
+                    && (src == PickZone::Deck || (src == PickZone::Hand && states != OPEN))
+                {
+                    return Err("pick inspects opponent hidden cards");
+                }
+                if src == PickZone::Deck && dest == PickDest::ZoneOwnerDiscard {
+                    return Err("cannot pick deck cards for zone-owner discard");
+                }
+                match dest {
+                    PickDest::ActorBench
+                        if !matches!(
+                            filter,
+                            CardFilter::BasicCreature { .. }
+                                | CardFilter::BasicCreatureOfElement { .. }
+                                | CardFilter::StageCreature {
+                                    stage: Stage::Basic
+                                }
+                        ) =>
+                    {
+                        return Err("bench destination requires a basic creature filter");
+                    }
+                    PickDest::AttachToSelectedSlot | PickDest::SplitHandAndAttach
+                        if !matches!(filter, CardFilter::AnyEnergy | CardFilter::BasicEnergy) =>
+                    {
+                        return Err("attachment destination requires an energy filter");
+                    }
+                    _ => {}
+                }
+            }
+            Instr::Draw { count: 0, .. }
+            | Instr::TopDeckSplit { look: 0 }
+            | Instr::MoveDamageCounters { max_counters: 0 }
+            | Instr::PlaceCountersOnSelectedSlot { counters: 0 }
+            | Instr::DistributeBenchCounters { counters: 0 }
+            | Instr::PlaceActiveCountersPerHand {
+                counters_per_card: 0,
+            }
+            | Instr::HealActive { amount: 0 } => return Err("instruction count must be positive"),
+            _ => {}
+        }
+        incoming[pc + 1] |= states;
+    }
+    if mask != prog.op_mask {
+        return Err("program opcode mask mismatch");
+    }
+    Ok(())
 }
 
 fn validate_simple_effect(eff: SimpleEffect) -> Result<(), &'static str> {

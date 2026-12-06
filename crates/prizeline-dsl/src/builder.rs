@@ -1,0 +1,677 @@
+//! Ergonomic typed effect DSL (`EffectStmt`) and forward-jump-patching `ProgramBuilder`
+//! that compile directly into verified `prizeline_core::CompiledProgram` bytecode.
+
+use std::fmt;
+
+use prizeline_core::{
+    BoardFilter, CardFilter, CompiledProgram, Condition, EffectKind, Instr, PickDest, PickZone,
+    RelSeat,
+};
+
+use crate::verify::{VerifyError, verify_program};
+
+/// Forward-only label handle allocated by `ProgramBuilder::declare_label`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Label(usize);
+
+/// Errors emitted while assembling or verifying a program via `ProgramBuilder` / `compile_program`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BuildError {
+    UnknownLabel(Label),
+    DuplicateLabel(Label),
+    UnboundLabel(Label),
+    BackwardJump { pc: usize, target_pc: usize },
+    ProgramTooLarge { len: usize },
+    Verify(VerifyError),
+}
+
+impl fmt::Display for BuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownLabel(lbl) => write!(f, "unknown label id {}", lbl.0),
+            Self::DuplicateLabel(lbl) => write!(f, "label id {} bound more than once", lbl.0),
+            Self::UnboundLabel(lbl) => write!(f, "referenced label id {} was never bound", lbl.0),
+            Self::BackwardJump { pc, target_pc } => {
+                write!(
+                    f,
+                    "non-forward jump from pc {pc} to pc {target_pc} (forward-only control flow required)"
+                )
+            }
+            Self::ProgramTooLarge { len } => {
+                write!(f, "program length {len} exceeds u16::MAX")
+            }
+            Self::Verify(err) => write!(f, "static verification failed: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for BuildError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Verify(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<VerifyError> for BuildError {
+    fn from(value: VerifyError) -> Self {
+        Self::Verify(value)
+    }
+}
+
+/// Structured, declarative card-effect AST compiled by `compile_program` or `ProgramBuilder::stmt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EffectStmt {
+    Seq(Vec<EffectStmt>),
+    /// Execute `then_body` only when `cond` holds.
+    When {
+        cond: Condition,
+        then_body: Vec<EffectStmt>,
+    },
+    /// Execute `body` only when `cond` does NOT hold.
+    Unless {
+        cond: Condition,
+        body: Vec<EffectStmt>,
+    },
+    /// Execute `then_body` when `cond` holds, otherwise `else_body`.
+    IfElse {
+        cond: Condition,
+        then_body: Vec<EffectStmt>,
+        else_body: Vec<EffectStmt>,
+    },
+    /// Flip a fair coin: execute `heads` on heads, `tails` on tails.
+    CoinFlip {
+        heads: Vec<EffectStmt>,
+        tails: Vec<EffectStmt>,
+    },
+    /// Scoped balanced `RevealOppHand(true)` .. body .. `RevealOppHand(false)`.
+    WithRevealedOppHand(Vec<EffectStmt>),
+    Draw {
+        seat: RelSeat,
+        count: u8,
+    },
+    ShuffleHandIntoDeck {
+        seat: RelSeat,
+    },
+    ShuffleHandToBottomDeck {
+        seat: RelSeat,
+    },
+    ShuffleDeck {
+        seat: RelSeat,
+    },
+    TopDeckSplit {
+        look: u8,
+    },
+    ChooseBoardSlot {
+        seat: RelSeat,
+        filter: BoardFilter,
+    },
+    PickFromZone {
+        zone_owner: RelSeat,
+        src: PickZone,
+        filter: CardFilter,
+        min: u8,
+        max: u8,
+        distinct_elements: bool,
+        dest: PickDest,
+        reveal_public: bool,
+    },
+    DealActiveDamage {
+        base: u16,
+    },
+    BenchSnipeDamage {
+        damage: u16,
+    },
+    PlaceActiveCountersPerHand {
+        counters_per_card: u8,
+    },
+    DistributeBenchCounters {
+        counters: u8,
+    },
+    MoveDamageCounters {
+        max_counters: u8,
+    },
+    PlaceCountersOnSelectedSlot {
+        counters: u8,
+    },
+    SwitchActive {
+        seat: RelSeat,
+    },
+    BounceOrShuffleHost {
+        to_deck: bool,
+    },
+    EvolutionSkipBasicToStage2,
+    DiscardOppEnergy {
+        special_only: bool,
+    },
+    ApplyCondition {
+        seat: RelSeat,
+        cond: u8,
+    },
+    AddSeatLock {
+        kind: EffectKind,
+        turns_ahead: u8,
+    },
+    HealActive {
+        amount: u16,
+    },
+    Raw(Instr),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LabelSlot {
+    bound_pc: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum PatchKind {
+    Jump,
+    JumpIf,
+    FlipCoinJump,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PatchSite {
+    instr_idx: usize,
+    label: Label,
+    kind: PatchKind,
+}
+
+/// Fluent, forward-jump-patching builder for `CompiledProgram`.
+#[derive(Debug, Default)]
+pub struct ProgramBuilder {
+    preconditions: Vec<Condition>,
+    instrs: Vec<Instr>,
+    labels: Vec<LabelSlot>,
+    patches: Vec<PatchSite>,
+    error: Option<BuildError>,
+}
+
+impl ProgramBuilder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn precondition(&mut self, cond: Condition) -> &mut Self {
+        self.preconditions.push(cond);
+        self
+    }
+
+    pub fn preconditions(&mut self, conds: impl IntoIterator<Item = Condition>) -> &mut Self {
+        self.preconditions.extend(conds);
+        self
+    }
+
+    /// Allocate a fresh unbound forward label.
+    pub fn declare_label(&mut self) -> Label {
+        let id = self.labels.len();
+        self.labels.push(LabelSlot { bound_pc: None });
+        Label(id)
+    }
+
+    /// Bind `label` to the next instruction index to be emitted.
+    pub fn bind_label(&mut self, label: Label) -> &mut Self {
+        let pc = self.instrs.len();
+        match self.labels.get_mut(label.0) {
+            None => self.record_error(BuildError::UnknownLabel(label)),
+            Some(slot) if slot.bound_pc.is_some() => {
+                self.record_error(BuildError::DuplicateLabel(label));
+            }
+            Some(slot) => slot.bound_pc = Some(pc),
+        }
+        self
+    }
+
+    /// Emit an unconditional forward jump to `label`.
+    pub fn jump_to(&mut self, label: Label) -> &mut Self {
+        self.check_forward_label(label);
+        let instr_idx = self.instrs.len();
+        self.instrs.push(Instr::Jump { target_pc: 0 });
+        self.patches.push(PatchSite {
+            instr_idx,
+            label,
+            kind: PatchKind::Jump,
+        });
+        self
+    }
+
+    /// Emit a conditional forward jump to `label` when `cond` holds.
+    pub fn jump_if_to(&mut self, cond: Condition, label: Label) -> &mut Self {
+        self.check_forward_label(label);
+        let instr_idx = self.instrs.len();
+        self.instrs.push(Instr::JumpIf { cond, target_pc: 0 });
+        self.patches.push(PatchSite {
+            instr_idx,
+            label,
+            kind: PatchKind::JumpIf,
+        });
+        self
+    }
+
+    /// Emit a fair coin flip that falls through on heads and jumps to `on_tails` on tails.
+    pub fn flip_coin_jump_to(&mut self, on_tails: Label) -> &mut Self {
+        self.check_forward_label(on_tails);
+        let instr_idx = self.instrs.len();
+        self.instrs.push(Instr::FlipCoinJump { on_tails_pc: 0 });
+        self.patches.push(PatchSite {
+            instr_idx,
+            label: on_tails,
+            kind: PatchKind::FlipCoinJump,
+        });
+        self
+    }
+
+    /// Structured conditional: execute `then_branch` iff `cond` is true.
+    pub fn when<F>(&mut self, cond: Condition, then_branch: F) -> &mut Self
+    where
+        F: FnOnce(&mut Self),
+    {
+        let then_lbl = self.declare_label();
+        let end_lbl = self.declare_label();
+        self.jump_if_to(cond, then_lbl);
+        self.jump_to(end_lbl);
+        self.bind_label(then_lbl);
+        then_branch(self);
+        self.bind_label(end_lbl);
+        self
+    }
+
+    /// Structured negated conditional: execute `body` iff `cond` is false.
+    pub fn unless<F>(&mut self, cond: Condition, body: F) -> &mut Self
+    where
+        F: FnOnce(&mut Self),
+    {
+        let end_lbl = self.declare_label();
+        self.jump_if_to(cond, end_lbl);
+        body(self);
+        self.bind_label(end_lbl);
+        self
+    }
+
+    /// Structured two-branch conditional: execute `then_branch` if `cond`, else `else_branch`.
+    pub fn if_else<F, G>(&mut self, cond: Condition, then_branch: F, else_branch: G) -> &mut Self
+    where
+        F: FnOnce(&mut Self),
+        G: FnOnce(&mut Self),
+    {
+        let then_lbl = self.declare_label();
+        let end_lbl = self.declare_label();
+        self.jump_if_to(cond, then_lbl);
+        else_branch(self);
+        self.jump_to(end_lbl);
+        self.bind_label(then_lbl);
+        then_branch(self);
+        self.bind_label(end_lbl);
+        self
+    }
+
+    /// Structured coin flip: execute `heads_branch` on heads, `tails_branch` on tails.
+    pub fn coin_flip<F, G>(&mut self, heads_branch: F, tails_branch: G) -> &mut Self
+    where
+        F: FnOnce(&mut Self),
+        G: FnOnce(&mut Self),
+    {
+        let tails_lbl = self.declare_label();
+        let end_lbl = self.declare_label();
+        self.flip_coin_jump_to(tails_lbl);
+        heads_branch(self);
+        let jump_patch_pos = self.patches.len();
+        let jump_instr_pos = self.instrs.len();
+        self.jump_to(end_lbl);
+        self.bind_label(tails_lbl);
+        let tails_start = self.instrs.len();
+        tails_branch(self);
+        if self.instrs.len() == tails_start {
+            // Tails branch emitted no instructions: elide the trailing unconditional Jump.
+            self.instrs.truncate(jump_instr_pos);
+            self.patches.truncate(jump_patch_pos);
+            self.labels[tails_lbl.0].bound_pc = Some(jump_instr_pos);
+        }
+        self.bind_label(end_lbl);
+        self
+    }
+
+    /// Structured coin flip with only a heads branch.
+    pub fn on_heads<F>(&mut self, heads_branch: F) -> &mut Self
+    where
+        F: FnOnce(&mut Self),
+    {
+        let end_lbl = self.declare_label();
+        self.flip_coin_jump_to(end_lbl);
+        heads_branch(self);
+        self.bind_label(end_lbl);
+        self
+    }
+
+    /// Structured coin flip with only a tails branch.
+    pub fn on_tails<F>(&mut self, tails_branch: F) -> &mut Self
+    where
+        F: FnOnce(&mut Self),
+    {
+        self.coin_flip(|_| {}, tails_branch)
+    }
+
+    /// Scoped balanced opponent-hand reveal block (`RevealOppHand(true)` .. `body` .. `RevealOppHand(false)`).
+    pub fn with_revealed_opp_hand<F>(&mut self, body: F) -> &mut Self
+    where
+        F: FnOnce(&mut Self),
+    {
+        self.reveal_opp_hand(true);
+        body(self);
+        self.reveal_opp_hand(false);
+        self
+    }
+
+    /// Emit a single raw instruction.
+    pub fn emit(&mut self, instr: Instr) -> &mut Self {
+        self.instrs.push(instr);
+        self
+    }
+
+    pub fn noop(&mut self) -> &mut Self {
+        self.emit(Instr::Noop)
+    }
+
+    pub fn halt(&mut self) -> &mut Self {
+        self.emit(Instr::Halt)
+    }
+
+    pub fn draw(&mut self, seat: RelSeat, count: u8) -> &mut Self {
+        self.emit(Instr::Draw { seat, count })
+    }
+
+    pub fn shuffle_hand_into_deck(&mut self, seat: RelSeat) -> &mut Self {
+        self.emit(Instr::ShuffleHandIntoDeck { seat })
+    }
+
+    pub fn shuffle_hand_to_bottom_deck(&mut self, seat: RelSeat) -> &mut Self {
+        self.emit(Instr::ShuffleHandToBottomDeck { seat })
+    }
+
+    pub fn shuffle_deck(&mut self, seat: RelSeat) -> &mut Self {
+        self.emit(Instr::ShuffleDeck { seat })
+    }
+
+    pub fn top_deck_split(&mut self, look: u8) -> &mut Self {
+        self.emit(Instr::TopDeckSplit { look })
+    }
+
+    pub fn reveal_opp_hand(&mut self, active: bool) -> &mut Self {
+        self.emit(Instr::RevealOppHand { active })
+    }
+
+    pub fn choose_board_slot(&mut self, seat: RelSeat, filter: BoardFilter) -> &mut Self {
+        self.emit(Instr::ChooseBoardSlot { seat, filter })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn pick_from_zone(
+        &mut self,
+        zone_owner: RelSeat,
+        src: PickZone,
+        filter: CardFilter,
+        min: u8,
+        max: u8,
+        distinct_elements: bool,
+        dest: PickDest,
+        reveal_public: bool,
+    ) -> &mut Self {
+        self.emit(Instr::PickFromZone {
+            zone_owner,
+            src,
+            filter,
+            min,
+            max,
+            distinct_elements,
+            dest,
+            reveal_public,
+        })
+    }
+
+    pub fn deal_active_damage(&mut self, base: u16) -> &mut Self {
+        self.emit(Instr::DealActiveDamage { base })
+    }
+
+    pub fn bench_snipe_damage(&mut self, damage: u16) -> &mut Self {
+        self.emit(Instr::BenchSnipeDamage { damage })
+    }
+
+    pub fn place_active_counters_per_hand(&mut self, counters_per_card: u8) -> &mut Self {
+        self.emit(Instr::PlaceActiveCountersPerHand { counters_per_card })
+    }
+
+    pub fn distribute_bench_counters(&mut self, counters: u8) -> &mut Self {
+        self.emit(Instr::DistributeBenchCounters { counters })
+    }
+
+    pub fn move_damage_counters(&mut self, max_counters: u8) -> &mut Self {
+        self.emit(Instr::MoveDamageCounters { max_counters })
+    }
+
+    pub fn place_counters_on_selected_slot(&mut self, counters: u8) -> &mut Self {
+        self.emit(Instr::PlaceCountersOnSelectedSlot { counters })
+    }
+
+    pub fn switch_active(&mut self, seat: RelSeat) -> &mut Self {
+        self.emit(Instr::SwitchActive { seat })
+    }
+
+    pub fn bounce_or_shuffle_host(&mut self, to_deck: bool) -> &mut Self {
+        self.emit(Instr::BounceOrShuffleHost { to_deck })
+    }
+
+    pub fn evolution_skip_basic_to_stage2(&mut self) -> &mut Self {
+        self.emit(Instr::EvolutionSkipBasicToStage2)
+    }
+
+    pub fn discard_opp_energy(&mut self, special_only: bool) -> &mut Self {
+        self.emit(Instr::DiscardOppEnergy { special_only })
+    }
+
+    pub fn apply_condition(&mut self, seat: RelSeat, cond: u8) -> &mut Self {
+        self.emit(Instr::ApplyCondition { seat, cond })
+    }
+
+    pub fn add_seat_lock(&mut self, kind: EffectKind, turns_ahead: u8) -> &mut Self {
+        self.emit(Instr::AddSeatLock { kind, turns_ahead })
+    }
+
+    pub fn heal_active(&mut self, amount: u16) -> &mut Self {
+        self.emit(Instr::HealActive { amount })
+    }
+
+    /// Lower a single declarative `EffectStmt` into this builder.
+    pub fn stmt(&mut self, stmt: &EffectStmt) -> &mut Self {
+        match stmt {
+            EffectStmt::Seq(stmts) => self.stmts(stmts),
+            EffectStmt::When { cond, then_body } => self.when(*cond, |b| {
+                b.stmts(then_body);
+            }),
+            EffectStmt::Unless { cond, body } => self.unless(*cond, |b| {
+                b.stmts(body);
+            }),
+            EffectStmt::IfElse {
+                cond,
+                then_body,
+                else_body,
+            } => self.if_else(
+                *cond,
+                |b| {
+                    b.stmts(then_body);
+                },
+                |b| {
+                    b.stmts(else_body);
+                },
+            ),
+            EffectStmt::CoinFlip { heads, tails } => self.coin_flip(
+                |b| {
+                    b.stmts(heads);
+                },
+                |b| {
+                    b.stmts(tails);
+                },
+            ),
+            EffectStmt::WithRevealedOppHand(body) => self.with_revealed_opp_hand(|b| {
+                b.stmts(body);
+            }),
+            EffectStmt::Draw { seat, count } => self.draw(*seat, *count),
+            EffectStmt::ShuffleHandIntoDeck { seat } => self.shuffle_hand_into_deck(*seat),
+            EffectStmt::ShuffleHandToBottomDeck { seat } => self.shuffle_hand_to_bottom_deck(*seat),
+            EffectStmt::ShuffleDeck { seat } => self.shuffle_deck(*seat),
+            EffectStmt::TopDeckSplit { look } => self.top_deck_split(*look),
+            EffectStmt::ChooseBoardSlot { seat, filter } => self.choose_board_slot(*seat, *filter),
+            EffectStmt::PickFromZone {
+                zone_owner,
+                src,
+                filter,
+                min,
+                max,
+                distinct_elements,
+                dest,
+                reveal_public,
+            } => self.pick_from_zone(
+                *zone_owner,
+                *src,
+                *filter,
+                *min,
+                *max,
+                *distinct_elements,
+                *dest,
+                *reveal_public,
+            ),
+            EffectStmt::DealActiveDamage { base } => self.deal_active_damage(*base),
+            EffectStmt::BenchSnipeDamage { damage } => self.bench_snipe_damage(*damage),
+            EffectStmt::PlaceActiveCountersPerHand { counters_per_card } => {
+                self.place_active_counters_per_hand(*counters_per_card)
+            }
+            EffectStmt::DistributeBenchCounters { counters } => {
+                self.distribute_bench_counters(*counters)
+            }
+            EffectStmt::MoveDamageCounters { max_counters } => {
+                self.move_damage_counters(*max_counters)
+            }
+            EffectStmt::PlaceCountersOnSelectedSlot { counters } => {
+                self.place_counters_on_selected_slot(*counters)
+            }
+            EffectStmt::SwitchActive { seat } => self.switch_active(*seat),
+            EffectStmt::BounceOrShuffleHost { to_deck } => self.bounce_or_shuffle_host(*to_deck),
+            EffectStmt::EvolutionSkipBasicToStage2 => self.evolution_skip_basic_to_stage2(),
+            EffectStmt::DiscardOppEnergy { special_only } => self.discard_opp_energy(*special_only),
+            EffectStmt::ApplyCondition { seat, cond } => self.apply_condition(*seat, *cond),
+            EffectStmt::AddSeatLock { kind, turns_ahead } => {
+                self.add_seat_lock(*kind, *turns_ahead)
+            }
+            EffectStmt::HealActive { amount } => self.heal_active(*amount),
+            EffectStmt::Raw(instr) => self.emit(*instr),
+        }
+    }
+
+    /// Lower a slice of declarative `EffectStmt`s sequentially.
+    pub fn stmts(&mut self, stmts: &[EffectStmt]) -> &mut Self {
+        for stmt in stmts {
+            self.stmt(stmt);
+        }
+        self
+    }
+
+    /// Patch all forward jumps, append terminal `Instr::Halt` if needed, and return
+    /// the compiled program WITHOUT running `verify_program`.
+    ///
+    /// Drains the builder state back to empty so both one-line fluent chains
+    /// (`ProgramBuilder::new().draw(...).build_unverified()`) and multi-statement
+    /// builders work seamlessly.
+    pub fn build_unverified(&mut self) -> Result<CompiledProgram, BuildError> {
+        let mut this = std::mem::take(self);
+        if let Some(err) = this.error.take() {
+            return Err(err);
+        }
+
+        let end_pc = this.instrs.len();
+        let label_targets_end = this
+            .labels
+            .iter()
+            .any(|slot| slot.bound_pc == Some(end_pc));
+        if this.instrs.is_empty()
+            || this.instrs.last() != Some(&Instr::Halt)
+            || label_targets_end
+        {
+            this.instrs.push(Instr::Halt);
+        }
+
+        if this.instrs.len() > u16::MAX as usize {
+            return Err(BuildError::ProgramTooLarge {
+                len: this.instrs.len(),
+            });
+        }
+
+        for patch in &this.patches {
+            let slot = this
+                .labels
+                .get(patch.label.0)
+                .ok_or(BuildError::UnknownLabel(patch.label))?;
+            let target_pc = slot.bound_pc.ok_or(BuildError::UnboundLabel(patch.label))?;
+            if target_pc <= patch.instr_idx {
+                return Err(BuildError::BackwardJump {
+                    pc: patch.instr_idx,
+                    target_pc,
+                });
+            }
+            let target_u16 = target_pc as u16;
+            match (&mut this.instrs[patch.instr_idx], patch.kind) {
+                (Instr::Jump { target_pc: dst }, PatchKind::Jump) => *dst = target_u16,
+                (Instr::JumpIf { target_pc: dst, .. }, PatchKind::JumpIf) => *dst = target_u16,
+                (Instr::FlipCoinJump { on_tails_pc: dst }, PatchKind::FlipCoinJump) => {
+                    *dst = target_u16;
+                }
+                _ => unreachable!("patch site instruction kind mismatch"),
+            }
+        }
+
+        Ok(CompiledProgram::from_instrs(
+            this.preconditions,
+            this.instrs,
+        ))
+    }
+
+    /// Patch all forward jumps, finalize with `Instr::Halt`, and run strict static verification.
+    pub fn build(&mut self) -> Result<CompiledProgram, BuildError> {
+        let prog = self.build_unverified()?;
+        verify_program(&prog)?;
+        Ok(prog)
+    }
+
+    fn record_error(&mut self, err: BuildError) {
+        if self.error.is_none() {
+            self.error = Some(err);
+        }
+    }
+
+    fn check_forward_label(&mut self, label: Label) {
+        let current_pc = self.instrs.len();
+        match self.labels.get(label.0) {
+            None => self.record_error(BuildError::UnknownLabel(label)),
+            Some(slot) => {
+                if let Some(target_pc) = slot.bound_pc
+                    && target_pc <= current_pc
+                {
+                    self.record_error(BuildError::BackwardJump {
+                        pc: current_pc,
+                        target_pc,
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Compile a declarative list of `EffectStmt`s and preconditions into a verified `CompiledProgram`.
+pub fn compile_program(
+    preconditions: Vec<Condition>,
+    body: &[EffectStmt],
+) -> Result<CompiledProgram, BuildError> {
+    let mut builder = ProgramBuilder::new();
+    builder.preconditions(preconditions);
+    builder.stmts(body);
+    builder.build()
+}

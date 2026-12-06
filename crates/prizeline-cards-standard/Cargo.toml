@@ -7,6 +7,11 @@ repository.workspace = true
 
 [dependencies]
 prizeline-dsl = { path = "../prizeline-dsl" }
+prizeline-core = { path = "../prizeline-core" }
+
+[dev-dependencies]
+# Deck-order inspection (`debug_pile_card_defs`) for bottom-deck ruling tests only.
+prizeline-core = { path = "../prizeline-core", features = ["oracle-support"] }
 
 [lints]
 workspace = true
