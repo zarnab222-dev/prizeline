@@ -68,6 +68,15 @@ each track ran 3 independent randomized launch pairs (`seed=20261206`) comparing
 | `E6-compiled-learner-eager-opponent` (`N=1024`, `g=1`, `t=12`) | A | `3,054.1` | `14.54` / `7.94` | **keep (Track A winner -> `1.881×` paired)** |
 | `E4-N1024-g1-t16-compile-learner` (`N=1024`, `g=1`, `t=16`) | B | `3,665.6` | `10.29` / `7.60` | **Track B finalist (`2.069×` paired; parked as opt-in diagnostic flag per owner decision 2026-12-06)** |
 
+### workspace verification snapshot (2026-12-06 — **measurement**)
+receipts for the counts quoted in `README.md`. correctness and inventory only; the timings below are single launches and are not benchmark results.
+- **host & toolchain:** AMD Ryzen 7 5800X (8C/16T), Windows 11 Pro N `10.0.26300` (`x86_64-pc-windows-msvc`), `rustc 1.100.1 (20ddd0171 2026-11-25)`, engine sources at commit `55b402b`, `RulesetVersion::Standard2026_02`. Miri ran on `rustc 1.102.0-nightly (522d96a57 2026-12-05)`.
+- **tests:** `cargo test --workspace` (dev profile): **`415` passed, `0` failed, `0` ignored** across `17` test binaries, including `6/6` `ip_firewall`, `10` synthetic and `12` Worlds 2026 tactical-puzzle tests. `cargo clippy --workspace --all-targets`: `0` warnings.
+- **Miri:** `cargo +nightly miri test -p prizeline-ffi --lib`: `7/7` passed (`50.17s`).
+- **registry inventory:** `144` definitions (`139` distinct names), `305` catalog printings, provenance status `45` `Verified` / `99` `Draft`, `159` admitted programs using `49` of `Instr::OPCODE_COUNT = 60` opcodes. counted with an uncommitted throwaway integration test over `all_standard_cards()`, `printing_catalog()`, and `compile_standard_card_pool()`; the printing count matches `export-catalog`.
+- **soak smoke:** `soak --games 20000 --threads 4` (default `seed=20261206`, `--release`): `0` errors, `corpus_covered_defs=144`, `exercised_defs=142`, `198` noninterference checks, trace XOR `6114bf293eb7b3f8`. with `--noninterference-every 50`: `exercised_defs=144`, `3,927` noninterference checks, `0` errors.
+- **pool workload identity:** `bench-env --workload worlds2026 --slots 256 --threads 12 --groups 2 --api fused --obs-mode masked --seconds 1` printed the same 8-tick trace hash `41fe4e39897de30e` recorded above at `c9f07b9`. throughput was not re-measured.
+
 ## 1. correctness gates (non-negotiable, block every release)
 
 | gate | verification method | failure condition |

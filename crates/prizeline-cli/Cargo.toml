@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+description = "Soak, benchmark, and printing-catalog commands for the prizeline engine."
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 prizeline-env = { path = "../prizeline-env" }

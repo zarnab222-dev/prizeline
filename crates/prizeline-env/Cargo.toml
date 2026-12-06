@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Pure safe-Rust vectorized and search runtime over prizeline-core."
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 prizeline-core = { path = "../prizeline-core", features = ["ctde-privileged"] }

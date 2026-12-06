@@ -1,0 +1,77 @@
+name: bug report
+description: the engine did something wrong - a rules error, a crash, a failed invariant, or a broken command.
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        thanks for reporting. a reproduction someone else can run is worth more than a long description.
+
+        **stop here** if this is a memory-safety problem in the C ABI, a hidden-information leak, or content that should not be public. report those privately, following [SECURITY.md](https://github.com/zarnab222-dev/prizeline/security/policy).
+  - type: dropdown
+    id: kind
+    attributes:
+      label: what kind of bug is it?
+      options:
+        - rules - a card or mechanic behaves differently from the official rules
+        - crash, panic, or failed invariant
+        - decklist import or deck validation
+        - vectorized pool, observations, or search (prizeline-env)
+        - C ABI (prizeline-ffi)
+        - CLI, build, or tests
+        - documentation is wrong
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: what happened
+      description: what the engine did. paste the error or the JSON output line if there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: what should have happened
+      description: for a rules bug, cite the public rule or ruling that says so (rulebook section, official ruling, or a link). describe card behavior in your own words; please do not paste card text or images.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: how to reproduce
+      description: the exact command with its seed, a failing test, or the decklists and sequence of actions. the smaller the better.
+      placeholder: |
+        cargo run --release -p prizeline-cli -- soak --corpus standard-all --games 20000 --threads 4 --seed 20261206
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: cards
+    attributes:
+      label: printings involved
+      description: set code and collector number for each card involved, if any.
+      placeholder: "ABC 123, XYZ 45"
+  - type: input
+    id: commit
+    attributes:
+      label: commit
+      description: output of `git rev-parse --short HEAD`.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: environment
+      description: OS and the output of `rustc --version`.
+      placeholder: "Windows 11 x86_64, rustc 1.100.1"
+    validations:
+      required: true
+  - type: checkboxes
+    id: provenance
+    attributes:
+      label: provenance
+      options:
+        - label: this report contains no code, schemas, or data taken from a proprietary game client or another simulator, and no copied card text or images.
+          required: true

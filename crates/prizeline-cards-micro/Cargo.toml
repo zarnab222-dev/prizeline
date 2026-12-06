@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+description = "Synthetic, exhaustively checkable card set and independent reference oracle for testing prizeline."
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 prizeline-core = { path = "../prizeline-core", features = ["oracle-support"] }

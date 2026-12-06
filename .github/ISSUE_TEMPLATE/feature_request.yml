@@ -1,0 +1,68 @@
+name: feature or change proposal
+description: propose a mechanic, an API, an optimization, a benchmark, or a documentation change.
+title: "proposal: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        for a single card, use the **card request** form instead.
+
+        prizeline ranks rules fidelity above speed, and keeps an optimization only if it clears a gate written down before measuring. proposals that say how they would be checked are the easiest to accept.
+  - type: dropdown
+    id: area
+    attributes:
+      label: area
+      options:
+        - rules kernel or state (prizeline-core)
+        - effect builder or verifier (prizeline-dsl)
+        - vectorized pool, observations, or search (prizeline-env)
+        - C ABI (prizeline-ffi)
+        - CLI or benchmarks
+        - card registry or decklist import
+        - documentation or contributor experience
+        - something else
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: what problem does this solve?
+      description: who runs into it, and what they cannot do today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: what do you propose?
+      description: the change, as concretely as you can. for a new mechanic, cite the public rule or ruling that defines it.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: how would we know it is right?
+      description: the tests that would cover it. for an optimization - the baseline, the workload, the metric, and the threshold below which it should be dropped.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: alternatives considered
+  - type: dropdown
+    id: author
+    attributes:
+      label: do you plan to work on it?
+      options:
+        - no - proposing only
+        - yes - once the design is agreed
+        - maybe
+    validations:
+      required: true
+  - type: checkboxes
+    id: provenance
+    attributes:
+      label: provenance
+      options:
+        - label: this proposal is not derived from a proprietary game client or from another simulator's source.
+          required: true

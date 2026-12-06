@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+description = "Card-effect program builder, static admission verifier, and program registry for prizeline."
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 prizeline-core = { path = "../prizeline-core" }

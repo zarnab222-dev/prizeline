@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+description = "Independently authored Standard-format card definitions and decklist import for prizeline (the only prizeline crate that names real cards)."
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 prizeline-dsl = { path = "../prizeline-dsl" }

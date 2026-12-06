@@ -24,10 +24,16 @@ instead, `prizeline` enforces a strict **independent-authoring and zero-copy pro
 
 | crate | allowed content | license |
 |---|---|---|
-| `prizeline-core` | generic game-state engine, rules FSM, `PlayerView`, replay/rewind — **zero franchise names or real cards** | MIT / Apache-2.0 |
-| `prizeline-dsl` | typed effect IR, static validator, bytecode VM, text renderer — **zero real cards** | MIT / Apache-2.0 |
+| `prizeline-core` | generic game-state engine, rules FSM, bytecode interpreter, `PlayerView`, replay/rewind — **zero franchise names or real cards** | MIT / Apache-2.0 |
+| `prizeline-dsl` | typed effect IR, program builder, static validator, text renderer — **zero real cards** | MIT / Apache-2.0 |
 | `prizeline-cards-micro` | synthetic Tier 0a/0b card set (original invented names/mechanics) | MIT / Apache-2.0 |
-| `prizeline-cli` (and future `prizeline-env`, `infoset`, `prizeline-belief`, `prizeline-wasm`) | generic tooling, RL runtime, solvers, search, typographic viewer | MIT / Apache-2.0 |
+| `prizeline-env`, `prizeline-ffi`, `prizeline-cli` (and future `infoset`, `prizeline-belief`, `prizeline-wasm`) | generic tooling, RL runtime, C ABI, solvers, search, typographic viewer | MIT / Apache-2.0 |
 | `prizeline-cards-standard` | nominative card identifiers `(set, collector_number)` for Limitless/PTCGL decklist import + independently authored IR effects + `ruling_ref` citations | separable crate / repository |
 
 keeping real-card data isolated inside `prizeline-cards-standard` ensures the flagship engine, RL runtime, and imperfect-information solver crates remain completely self-contained and redistributable regardless of any future card-data policy changes.
+
+## 3. enforcement and reporting
+
+- **mechanical check:** `cargo test -p prizeline-cards-standard --test ip_firewall` scans the rust sources of every other crate for registered card names and a short list of franchise terms (under case, accent, camelCase, and snake_case normalization), and scans text files under `crates/` and `docs/` for private local filesystem paths. it runs as part of `cargo test --workspace`. it does not scan root-level documents, and it cannot catch a card name that is not in the registry, so it supplements review and does not replace it.
+- **contributors:** the sourcing rules above apply to every pull request; [CONTRIBUTING.md](../CONTRIBUTING.md) turns them into a checklist.
+- **reporting:** if you believe the repository contains material that breaks this contract, report it privately as described in [SECURITY.md](../SECURITY.md) so that a public issue does not spread the material further.

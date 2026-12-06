@@ -3,6 +3,11 @@ name = "prizeline-ffi"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Narrow C ABI over the prizeline card registry, vectorized pool, and search pool."
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]

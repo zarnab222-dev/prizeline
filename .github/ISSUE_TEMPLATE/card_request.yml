@@ -1,0 +1,94 @@
+name: card request
+description: ask for a Standard card to be supported, or say that you are going to author it.
+title: "card: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        before filing, check that the printing is not already registered: `cargo run -p prizeline-cli -- export-catalog` lists them.
+
+        one issue per card (functionally identical reprints belong in the same issue). identify cards by set code and collector number. **describe effects in your own words: do not paste card text and do not attach card images.**
+  - type: input
+    id: name
+    attributes:
+      label: card name
+      description: as printed.
+    validations:
+      required: true
+  - type: input
+    id: printing
+    attributes:
+      label: printing
+      description: set code and collector number, as written in a Limitless or PTCGL decklist line.
+      placeholder: "ABC 123"
+    validations:
+      required: true
+  - type: input
+    id: reprints
+    attributes:
+      label: functionally identical reprints
+      description: other printings that should import as the same card.
+      placeholder: "XYZ 45, XYZ 201"
+  - type: dropdown
+    id: kind
+    attributes:
+      label: card type
+      options:
+        - Basic
+        - Stage 1
+        - Stage 2
+        - Item
+        - Tool
+        - Supporter
+        - Stadium
+        - Special Energy
+    validations:
+      required: true
+  - type: textarea
+    id: mechanics
+    attributes:
+      label: what it does, in your own words
+      description: each attack, ability, or effect as a short plain description. note anything unusual - hidden information, who chooses, effects that last beyond the turn, interactions with a full bench or an empty deck.
+    validations:
+      required: true
+  - type: textarea
+    id: sources
+    attributes:
+      label: public sources
+      description: a link that identifies the printing, plus the public rule or ruling for any behavior the printed card alone does not settle.
+    validations:
+      required: true
+  - type: input
+    id: decklist
+    attributes:
+      label: where it sees play
+      description: optional. a link to a public tournament decklist that uses it. this helps prioritize.
+  - type: dropdown
+    id: builder
+    attributes:
+      label: can the current builder express it?
+      description: see the public methods of `ProgramBuilder` in `crates/prizeline-dsl/src/builder.rs`.
+      options:
+        - not sure
+        - yes - every effect maps to existing builder methods
+        - no - it needs a new mechanic (described above)
+    validations:
+      required: true
+  - type: dropdown
+    id: author
+    attributes:
+      label: do you plan to author it?
+      options:
+        - no - requesting only
+        - yes - i will open a pull request
+        - maybe - i would like guidance first
+    validations:
+      required: true
+  - type: checkboxes
+    id: provenance
+    attributes:
+      label: provenance
+      options:
+        - label: everything above comes from the printed card and public rules or rulings, and is written in my own words.
+          required: true

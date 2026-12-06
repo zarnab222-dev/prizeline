@@ -15,6 +15,9 @@ version = "0.1.0-dev"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/zarnab222-dev/prizeline"
+readme = "README.md"
+keywords = ["tcg", "card-game", "game-engine", "machine-learning", "simulation"]
+categories = ["game-engines", "simulation", "science"]
 
 [workspace.lints.rust]
 unsafe_code = "deny"
