@@ -3,9 +3,10 @@
 
 use std::fmt;
 
+use prizeline_core::bytecode::{DamageScale, HostLockKind, TopDeckRest};
 use prizeline_core::{
-    BoardFilter, CardFilter, CompiledProgram, Condition, EffectKind, Instr, PickDest, PickZone,
-    RelSeat,
+    BoardFilter, CardFilter, CompiledProgram, Condition, EffectKind, Element, Instr, PickDest,
+    PickZone, RelSeat,
 };
 
 use crate::verify::{VerifyError, verify_program};
@@ -156,6 +157,55 @@ pub enum EffectStmt {
     HealActive {
         amount: u16,
     },
+    DealScaledDamage {
+        base: u16,
+        per_unit: u16,
+        scale: DamageScale,
+        ignore_defender_effects: bool,
+    },
+    FlipCoinsUntilTails,
+    DrawPerLastCount {
+        per_card: u8,
+    },
+    HealActivePerLastCount {
+        per_card: u16,
+    },
+    SelfKoHost,
+    PlaceCountersOnChosenOppSlot {
+        counters: u8,
+    },
+    PlaceCountersOnSeatActive {
+        seat: RelSeat,
+        counters: u8,
+    },
+    TopDeckPick {
+        look: u8,
+        min: u8,
+        max: u8,
+        filter: CardFilter,
+        rest_dest: TopDeckRest,
+    },
+    MoveOppActiveEnergyToBench,
+    MoveAttachedEnergy {
+        basic_only: bool,
+    },
+    DiscardStadium,
+    DevolveOwnSlot {
+        element: Option<Element>,
+    },
+    ApplyHostLock {
+        kind: HostLockKind,
+        turns_ahead: u8,
+    },
+    AddTurnDamageBoost {
+        attacker_filter: BoardFilter,
+        defender_filter: BoardFilter,
+        amount: u16,
+    },
+    ChooseMode {
+        count: u8,
+        jump_targets: [u16; 3],
+    },
     Raw(Instr),
 }
 
@@ -169,6 +219,7 @@ enum PatchKind {
     Jump,
     JumpIf,
     FlipCoinJump,
+    Mode(usize),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -181,6 +232,7 @@ struct PatchSite {
 /// Fluent, forward-jump-patching builder for `CompiledProgram`.
 #[derive(Debug, Default)]
 pub struct ProgramBuilder {
+    any_preconditions: Vec<Condition>,
     preconditions: Vec<Condition>,
     instrs: Vec<Instr>,
     labels: Vec<LabelSlot>,
@@ -200,6 +252,11 @@ impl ProgramBuilder {
 
     pub fn preconditions(&mut self, conds: impl IntoIterator<Item = Condition>) -> &mut Self {
         self.preconditions.extend(conds);
+        self
+    }
+
+    pub fn any_preconditions(&mut self, conds: impl IntoIterator<Item = Condition>) -> &mut Self {
+        self.any_preconditions.extend(conds);
         self
     }
 
@@ -481,6 +538,122 @@ impl ProgramBuilder {
         self.emit(Instr::HealActive { amount })
     }
 
+    pub fn deal_scaled_damage(
+        &mut self,
+        base: u16,
+        per_unit: u16,
+        scale: DamageScale,
+        ignore_defender_effects: bool,
+    ) -> &mut Self {
+        self.emit(Instr::DealScaledDamage {
+            base,
+            per_unit,
+            scale,
+            ignore_defender_effects,
+        })
+    }
+
+    pub fn flip_coins_until_tails(&mut self) -> &mut Self {
+        self.emit(Instr::FlipCoinsUntilTails)
+    }
+
+    pub fn draw_per_last_count(&mut self, per_card: u8) -> &mut Self {
+        self.emit(Instr::DrawPerLastCount { per_card })
+    }
+
+    pub fn heal_active_per_last_count(&mut self, per_card: u16) -> &mut Self {
+        self.emit(Instr::HealActivePerLastCount { per_card })
+    }
+
+    pub fn self_ko_host(&mut self) -> &mut Self {
+        self.emit(Instr::SelfKoHost)
+    }
+
+    pub fn place_counters_on_chosen_opp_slot(&mut self, counters: u8) -> &mut Self {
+        self.emit(Instr::PlaceCountersOnChosenOppSlot { counters })
+    }
+
+    pub fn place_counters_on_seat_active(&mut self, seat: RelSeat, counters: u8) -> &mut Self {
+        self.emit(Instr::PlaceCountersOnSeatActive { seat, counters })
+    }
+
+    pub fn top_deck_pick(
+        &mut self,
+        look: u8,
+        min: u8,
+        max: u8,
+        filter: CardFilter,
+        rest_dest: TopDeckRest,
+    ) -> &mut Self {
+        self.emit(Instr::TopDeckPick {
+            look,
+            min,
+            max,
+            filter,
+            rest_dest,
+        })
+    }
+
+    pub fn move_opp_active_energy_to_bench(&mut self) -> &mut Self {
+        self.emit(Instr::MoveOppActiveEnergyToBench)
+    }
+
+    pub fn move_attached_energy(&mut self, basic_only: bool) -> &mut Self {
+        self.emit(Instr::MoveAttachedEnergy { basic_only })
+    }
+
+    pub fn discard_stadium(&mut self) -> &mut Self {
+        self.emit(Instr::DiscardStadium)
+    }
+
+    pub fn devolve_own_slot(&mut self, element: Option<Element>) -> &mut Self {
+        self.emit(Instr::DevolveOwnSlot { element })
+    }
+
+    pub fn apply_host_lock(&mut self, kind: HostLockKind, turns_ahead: u8) -> &mut Self {
+        self.emit(Instr::ApplyHostLock { kind, turns_ahead })
+    }
+
+    pub fn add_turn_damage_boost(
+        &mut self,
+        attacker_filter: BoardFilter,
+        defender_filter: BoardFilter,
+        amount: u16,
+    ) -> &mut Self {
+        self.emit(Instr::AddTurnDamageBoost {
+            attacker_filter,
+            defender_filter,
+            amount,
+        })
+    }
+
+    pub fn choose_mode_to(&mut self, labels: &[Label]) -> &mut Self {
+        let pc = self.instrs.len();
+        if !(2..=3).contains(&labels.len()) {
+            self.record_error(BuildError::Verify(VerifyError::InvalidModeCount {
+                pc,
+                count: u8::try_from(labels.len()).unwrap_or(u8::MAX),
+            }));
+            return self;
+        }
+        for (index, &label) in labels.iter().enumerate() {
+            self.check_forward_label(label);
+            self.patches.push(PatchSite {
+                instr_idx: pc,
+                label,
+                kind: PatchKind::Mode(index),
+            });
+        }
+        self.choose_mode(labels.len() as u8, [0; 3])
+    }
+
+    pub fn choose_mode(&mut self, count: u8, jump_targets: [u16; 3]) -> &mut Self {
+        self.emit(Instr::ChooseMode {
+            count,
+            jump_targets,
+        })
+    }
+
     /// Lower a single declarative `EffectStmt` into this builder.
     pub fn stmt(&mut self, stmt: &EffectStmt) -> &mut Self {
         match stmt {
@@ -563,6 +736,21 @@ impl ProgramBuilder {
                 self.add_seat_lock(*kind, *turns_ahead)
             }
             EffectStmt::HealActive { amount } => self.heal_active(*amount),
+            EffectStmt::DealScaledDamage { base, per_unit, scale, ignore_defender_effects } => self.deal_scaled_damage(*base, *per_unit, *scale, *ignore_defender_effects),
+            EffectStmt::FlipCoinsUntilTails => self.flip_coins_until_tails(),
+            EffectStmt::DrawPerLastCount { per_card } => self.draw_per_last_count(*per_card),
+            EffectStmt::HealActivePerLastCount { per_card } => self.heal_active_per_last_count(*per_card),
+            EffectStmt::SelfKoHost => self.self_ko_host(),
+            EffectStmt::PlaceCountersOnChosenOppSlot { counters } => self.place_counters_on_chosen_opp_slot(*counters),
+            EffectStmt::PlaceCountersOnSeatActive { seat, counters } => self.place_counters_on_seat_active(*seat, *counters),
+            EffectStmt::TopDeckPick { look, min, max, filter, rest_dest } => self.top_deck_pick(*look, *min, *max, *filter, *rest_dest),
+            EffectStmt::MoveOppActiveEnergyToBench => self.move_opp_active_energy_to_bench(),
+            EffectStmt::MoveAttachedEnergy { basic_only } => self.move_attached_energy(*basic_only),
+            EffectStmt::DiscardStadium => self.discard_stadium(),
+            EffectStmt::DevolveOwnSlot { element } => self.devolve_own_slot(*element),
+            EffectStmt::ApplyHostLock { kind, turns_ahead } => self.apply_host_lock(*kind, *turns_ahead),
+            EffectStmt::AddTurnDamageBoost { attacker_filter, defender_filter, amount } => self.add_turn_damage_boost(*attacker_filter, *defender_filter, *amount),
+            EffectStmt::ChooseMode { count, jump_targets } => self.choose_mode(*count, *jump_targets),
             EffectStmt::Raw(instr) => self.emit(*instr),
         }
     }
@@ -619,6 +807,7 @@ impl ProgramBuilder {
             }
             let target_u16 = target_pc as u16;
             match (&mut this.instrs[patch.instr_idx], patch.kind) {
+                (Instr::ChooseMode { jump_targets, .. }, PatchKind::Mode(index)) => jump_targets[index] = target_u16,
                 (Instr::Jump { target_pc: dst }, PatchKind::Jump) => *dst = target_u16,
                 (Instr::JumpIf { target_pc: dst, .. }, PatchKind::JumpIf) => *dst = target_u16,
                 (Instr::FlipCoinJump { on_tails_pc: dst }, PatchKind::FlipCoinJump) => {
@@ -628,10 +817,9 @@ impl ProgramBuilder {
             }
         }
 
-        Ok(CompiledProgram::from_instrs(
-            this.preconditions,
-            this.instrs,
-        ))
+        let mut prog = CompiledProgram::from_instrs(this.preconditions, this.instrs);
+        prog.any_preconditions = this.any_preconditions;
+        Ok(prog)
     }
 
     /// Patch all forward jumps, finalize with `Instr::Halt`, and run strict static verification.

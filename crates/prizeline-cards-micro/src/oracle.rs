@@ -44,30 +44,68 @@ struct OracleSlot {
 #[derive(Debug, Clone)]
 enum OraclePending {
     None,
-    MulliganDrawCount { seat: Seat, max_draw: u8 },
-    AttackConfusedFlip { seat: Seat, attack_idx: usize },
-    AttackBonusFlip { seat: Seat, base: u16, bonus: u16 },
-    AttackBenchSnipe { seat: Seat, damage: u16 },
-    AttackBenchCounters { seat: Seat, remaining: u8 },
+    MulliganDrawCount {
+        seat: Seat,
+        max_draw: u8,
+    },
+    AttackConfusedFlip {
+        seat: Seat,
+        attack_idx: usize,
+    },
+    AttackBonusFlip {
+        seat: Seat,
+        base: u16,
+        bonus: u16,
+    },
+    AttackBenchSnipe {
+        seat: Seat,
+        damage: u16,
+    },
+    AttackBenchCounters {
+        seat: Seat,
+        remaining: u8,
+    },
     AttackSwitchSelf,
     TrainerSwitchOpp,
-    TrainerHammerFlip { seat: Seat },
+    TrainerHammerFlip {
+        seat: Seat,
+    },
     TrainerHammerDiscardSlot,
-    TrainerHammerDiscardCard { slot: usize },
-    RetreatPayEnergy { seat: Seat, bench_slot: u8, remaining: u8 },
+    TrainerHammerDiscardCard {
+        slot: usize,
+    },
+    RetreatPayEnergy {
+        seat: Seat,
+        bench_slot: u8,
+        remaining: u8,
+    },
     DeckSearch {
         seat: Seat,
         filter: CardFilter,
+        source_species: u16,
         min_remaining: u8,
         max_remaining: u8,
         to_bench: bool,
         reveal_public: bool,
     },
-    ShuffleDeck { seat: Seat, draw_after: u8 },
-    TopDeckSplit { seat: Seat },
-    Promote { mask: u8, first: Seat, resume: OraclePromoteResume },
-    CheckupBurnFlip { slot: usize },
-    CheckupSleepFlip { slot: usize },
+    ShuffleDeck {
+        seat: Seat,
+        draw_after: u8,
+    },
+    TopDeckSplit {
+        seat: Seat,
+    },
+    Promote {
+        mask: u8,
+        first: Seat,
+        resume: OraclePromoteResume,
+    },
+    CheckupBurnFlip {
+        slot: usize,
+    },
+    CheckupSleepFlip {
+        slot: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,8 +243,15 @@ impl ReferenceOracle {
     }
 
     /// Independent card filter predicate (does not call `CardDef::matches_filter`).
-    fn oracle_matches_filter(def: &CardDef, filter: CardFilter) -> bool {
+    fn oracle_matches_filter(def: &CardDef, filter: CardFilter, source_species: u16) -> bool {
         match filter {
+            CardFilter::BasicEnergyOfElement(e) => def.energy_kind == Some(EnergyKind::Basic) && def.element == e,
+            CardFilter::BasicCreatureOrBasicEnergyOfElement(e) => (def.stage == Some(Stage::Basic) || def.energy_kind == Some(EnergyKind::Basic)) && def.element == e,
+            CardFilter::RuleBoxCreature => def.supertype == Supertype::Creature && def.has_rule_box,
+            CardFilter::Tool => def.trainer_kind == Some(TrainerKind::Tool),
+            CardFilter::Stadium => def.trainer_kind == Some(TrainerKind::Stadium),
+            CardFilter::HasTrait(mask) => mask & def.trait_mask != 0,
+            CardFilter::SameSpeciesAsSource => def.species_id == source_species,
             CardFilter::Any => true,
             CardFilter::AnyCreature => def.supertype == Supertype::Creature,
             CardFilter::BasicCreature { max_hp } => {
@@ -488,12 +533,13 @@ impl ReferenceOracle {
                 }
                 OraclePending::DeckSearch {
                     filter,
+                    source_species,
                     min_remaining,
                     ..
                 } => {
                     let mut matching = 0usize;
                     for &d in &self.deck[c as usize] {
-                        if Self::oracle_matches_filter(spec.def(d), *filter) {
+                        if Self::oracle_matches_filter(spec.def(d), *filter, *source_species) {
                             out.push(Action::ChooseCardDef { def_id: d });
                             matching += 1;
                         }
@@ -736,13 +782,13 @@ impl ReferenceOracle {
                             self.flags[c as usize] |= SEAT_FLAG_SUPPORTER_PLAYED;
                             self.discard[c as usize].push(def_id);
                             if let Some(eff) = def.trainer_effect {
-                                self.exec_effect(c, eff);
+                                self.exec_effect(c, def.species_id, eff);
                             }
                         }
                         Some(TrainerKind::Item) => {
                             self.discard[c as usize].push(def_id);
                             if let Some(eff) = def.trainer_effect {
-                                self.exec_effect(c, eff);
+                                self.exec_effect(c, def.species_id, eff);
                             }
                         }
                         _ => {}
@@ -755,7 +801,8 @@ impl ReferenceOracle {
                         Some(b) => self.ability_group_used[c as usize] |= 1u16 << b,
                         None => s.ability_used = true,
                     }
-                    self.exec_effect(c, ab.effect);
+                    let species = spec.def(s.root_def).species_id;
+                    self.exec_effect(c, species, ab.effect);
                 }
                 Action::Retreat { bench_slot } => {
                     let act = active_slot(c);
@@ -922,6 +969,7 @@ impl ReferenceOracle {
                     OraclePending::DeckSearch {
                         seat,
                         filter,
+                        source_species,
                         min_remaining,
                         max_remaining,
                         to_bench,
@@ -955,6 +1003,7 @@ impl ReferenceOracle {
                                 self.pending = OraclePending::DeckSearch {
                                     seat,
                                     filter,
+                                    source_species,
                                     min_remaining: min_rem,
                                     max_remaining: max_rem,
                                     to_bench,
@@ -1119,7 +1168,7 @@ impl ReferenceOracle {
         self.chance_outcomes = 1;
     }
 
-    fn exec_effect(&mut self, seat: Seat, eff: SimpleEffect) {
+    fn exec_effect(&mut self, seat: Seat, source_species: u16, eff: SimpleEffect) {
         match eff {
             SimpleEffect::Draw { count } => {
                 self.draw(seat, count as usize);
@@ -1139,6 +1188,7 @@ impl ReferenceOracle {
                 self.pending = OraclePending::DeckSearch {
                     seat,
                     filter,
+                    source_species,
                     min_remaining: min_count,
                     max_remaining: max_count,
                     to_bench: false,
@@ -1156,6 +1206,7 @@ impl ReferenceOracle {
                 self.pending = OraclePending::DeckSearch {
                     seat,
                     filter,
+                    source_species,
                     min_remaining: min_count,
                     max_remaining: max_count,
                     to_bench: true,

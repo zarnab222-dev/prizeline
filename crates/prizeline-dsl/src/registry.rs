@@ -30,7 +30,7 @@ pub struct OpSaturationReport {
     pub total_cards: usize,
     pub total_programs: usize,
     pub total_distinct_ops: u32,
-    pub op_mask: u32,
+    pub op_mask: u64,
     pub marginal_new_ops_per_10_cards: Vec<OpSaturationBucket>,
 }
 
@@ -69,7 +69,7 @@ impl fmt::Display for OpSaturationReport {
 #[derive(Debug, Default, Clone)]
 pub struct ProgramRegistry {
     programs: Vec<CompiledProgram>,
-    card_op_masks: Vec<u32>,
+    card_op_masks: Vec<u64>,
 }
 
 impl ProgramRegistry {
@@ -117,7 +117,7 @@ impl ProgramRegistry {
                 len: self.programs.len() + progs.len(),
             });
         }
-        let mut union_mask = 0u32;
+        let mut union_mask = 0u64;
         for prog in &progs {
             verify_program(prog)?;
             union_mask |= prog.op_mask;
@@ -172,11 +172,11 @@ impl ProgramRegistry {
     pub fn op_saturation_report(&self) -> OpSaturationReport {
         const BUCKET_SIZE: usize = 10;
 
-        let mut seen_mask = 0u32;
+        let mut seen_mask = 0u64;
         let mut buckets = Vec::new();
 
         for (bucket_idx, chunk) in self.card_op_masks.chunks(BUCKET_SIZE).enumerate() {
-            let mut bucket_mask = 0u32;
+            let mut bucket_mask = 0u64;
             for &mask in chunk {
                 bucket_mask |= mask;
             }

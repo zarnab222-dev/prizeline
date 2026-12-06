@@ -13,6 +13,7 @@
 //! - sufficient `max_fuel` and exact `op_mask`,
 //! - non-empty `RulingRef` provenance fields.
 
+use prizeline_core::bytecode::DamageScale;
 use std::fmt;
 
 use prizeline_core::{
@@ -70,6 +71,13 @@ pub enum VerifyError {
         len: usize,
     },
     MissingTerminalHalt,
+    InvalidSeatLock {
+        pc: usize,
+    },
+    InvalidModeCount {
+        pc: usize,
+        count: u8,
+    },
     NonForwardJump {
         pc: usize,
         target_pc: u16,
@@ -111,8 +119,8 @@ pub enum VerifyError {
         instr_count: usize,
     },
     OpMaskMismatch {
-        expected: u32,
-        actual: u32,
+        expected: u64,
+        actual: u64,
     },
     EmptyRulingSource,
     EmptyRulingNote,
@@ -126,6 +134,8 @@ impl fmt::Display for VerifyError {
                 write!(f, "program length {len} exceeds maximum addressable u16::MAX")
             }
             Self::MissingTerminalHalt => write!(f, "program must terminate with Instr::Halt"),
+            Self::InvalidSeatLock { pc } => write!(f, "invalid seat lock at step {pc}"),
+            Self::InvalidModeCount { pc, count } => write!(f, "invalid mode count {count} at step {pc}"),
             Self::NonForwardJump { pc, target_pc } => {
                 write!(
                     f,
@@ -215,7 +225,12 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
         return Err(VerifyError::MissingTerminalHalt);
     }
 
-    for (index, &cond) in prog.preconditions.iter().enumerate() {
+    for (index, &cond) in prog
+        .preconditions
+        .iter()
+        .chain(&prog.any_preconditions)
+        .enumerate()
+    {
         if let Some(zone) = hidden_zone_read_by_condition(cond) {
             return Err(VerifyError::HiddenZoneReadViolation {
                 site: HiddenReadSite::Precondition { index },
@@ -224,10 +239,10 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
         }
     }
 
-    let mut expected_mask = 0u32;
+    let mut expected_mask = 0u64;
 
     for (pc, &instr) in prog.instrs.iter().enumerate() {
-        expected_mask |= 1u32 << instr.opcode_id();
+        expected_mask |= 1u64 << instr.opcode_id();
 
         if let Instr::JumpIf { cond, .. } = instr
             && let Some(zone) = hidden_zone_read_by_condition(cond)
@@ -239,6 +254,49 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
         }
 
         match instr {
+            Instr::AddSeatLock { kind, .. }
+                if !matches!(
+                    kind,
+                    prizeline_core::EffectKind::None
+                        | prizeline_core::EffectKind::ItemLock
+                        | prizeline_core::EffectKind::AceSpecLock
+                ) =>
+            {
+                return Err(VerifyError::InvalidSeatLock { pc });
+            }
+            Instr::ChooseMode {
+                count,
+                jump_targets,
+            } => {
+                if !(2..=3).contains(&count) {
+                    return Err(VerifyError::InvalidModeCount { pc, count });
+                }
+                for &target_pc in &jump_targets[..count as usize] {
+                    if usize::from(target_pc) <= pc {
+                        return Err(VerifyError::NonForwardJump { pc, target_pc });
+                    }
+                    if usize::from(target_pc) >= len {
+                        return Err(VerifyError::JumpOutOfBounds { pc, target_pc, len });
+                    }
+                }
+            }
+            Instr::DealScaledDamage {
+                scale:
+                    DamageScale::ZoneCount(
+                        RelSeat::Opponent,
+                        zone @ (PickZone::Deck | PickZone::Hand),
+                        _,
+                    ),
+                ..
+            } => {
+                return Err(VerifyError::HiddenZoneReadViolation {
+                    site: HiddenReadSite::Instr { pc },
+                    zone,
+                });
+            }
+            Instr::TopDeckPick { look, min, max, .. } if max == 0 || min > max || max > look => {
+                return Err(VerifyError::InvalidPickBounds { pc, min, max });
+            }
             Instr::Jump { target_pc }
             | Instr::JumpIf { target_pc, .. }
             | Instr::FlipCoinJump {
@@ -277,6 +335,12 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                 if !filter_fits_dest(filter, dest) {
                     return Err(VerifyError::IncompatibleFilterForDest { pc, filter, dest });
                 }
+            }
+            Instr::DrawPerLastCount { per_card: 0 }
+            | Instr::HealActivePerLastCount { per_card: 0 }
+            | Instr::PlaceCountersOnChosenOppSlot { counters: 0 }
+            | Instr::PlaceCountersOnSeatActive { counters: 0, .. } => {
+                return Err(VerifyError::NonPositiveCount { pc, op: "count" });
             }
             Instr::Draw { count: 0, .. } => {
                 return Err(VerifyError::NonPositiveCount { pc, op: "Draw" });
@@ -366,6 +430,11 @@ fn hidden_zone_read_by_condition(cond: Condition) -> Option<PickZone> {
         | Condition::HasBoardMatching { .. }
         | Condition::CanEvolutionSkip
         | Condition::DeckNonEmpty(_)
+        | Condition::OppActiveHasRuleBox
+        | Condition::StadiumInPlay
+        | Condition::HostHasSpecialCondition
+        | Condition::LastCountAtLeast(_)
+        | Condition::BoardCountAtLeast { .. }
         | Condition::LastCountPositive => None,
     }
 }
@@ -381,8 +450,8 @@ fn filter_fits_dest(filter: CardFilter, dest: PickDest) -> bool {
                     stage: Stage::Basic
                 }
         ),
-        PickDest::AttachToSelectedSlot | PickDest::SplitHandAndAttach => {
-            matches!(filter, CardFilter::BasicEnergy | CardFilter::AnyEnergy)
+        PickDest::AttachToMatchingActorSlots(_) | PickDest::AttachToChosenActorSlots | PickDest::AttachToSelectedSlot | PickDest::SplitHandAndAttach => {
+            matches!(filter, CardFilter::BasicEnergy | CardFilter::AnyEnergy | CardFilter::BasicEnergyOfElement(_))
         }
         PickDest::ActorHand
         | PickDest::ActorDeck
@@ -451,6 +520,9 @@ fn verify_reveal_dataflow(instrs: &[Instr]) -> Result<(), VerifyError> {
                     });
                 }
                 reachable[pc + 1] |= STATE_CLOSED;
+            }
+            Instr::ChooseMode { count, jump_targets } => {
+                for &target in &jump_targets[..count as usize] { reachable[target as usize] |= state; }
             }
             Instr::Jump { target_pc } => {
                 reachable[target_pc as usize] |= state;

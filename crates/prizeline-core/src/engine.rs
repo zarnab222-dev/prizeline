@@ -19,6 +19,7 @@ use crate::state::{
     discard_pile, hand_pile, is_active_slot, prize_pile, reveal_bit_for, reveal_pile,
     seat_slot_range, shuffle_buf_pile, slot_owner,
 };
+use crate::state::{PRIZE_REDUCTION_USED, STADIUM_ABILITY_USED};
 use crate::view::{Action, ActionList};
 use crate::vm::VmContext;
 use crate::{CardId, ChanceSpec, MAX_CARDS, MAX_FRAMES, MatchOutcome, Seat, StepOutcome};
@@ -96,11 +97,44 @@ impl ResumeTag {
     }
 }
 
+impl Action {
+    /// Invoke the shared activated ability using the non-creature slot sentinel.
+    pub const USE_STADIUM_ABILITY: Self = Self::UseAbility { slot: NONE_U8 };
+}
+
 impl MatchState {
     /// Advance deterministic kernel transitions until the next `Decision`,
     /// `Chance`, or `Terminal` boundary.
     pub fn advance(&mut self, spec: &MatchSpec) -> StepOutcome {
         loop {
+            if matches!(
+                self.phase(),
+                Phase::Main | Phase::Checkup | Phase::TurnStartDraw
+            ) || (self.phase() == Phase::AwaitPrompt
+                && self.header.prompt_kind == PromptKind::PromoteBenched as u8)
+            {
+                self.update_bench_limits(spec);
+                let priority = self.scratch[crate::state::BENCH_DISCARD_PRIORITY];
+                let first = priority
+                    .checked_sub(1)
+                    .map_or(self.active_seat(), Seat::from_u8);
+                for seat in [first, first.opponent()] {
+                    if self.bench_count(seat) > self.current_bench_limit(spec, seat) as usize {
+                        let mut resume = Frame32::default();
+                        resume.flags[..3].copy_from_slice(&[
+                            self.header.phase,
+                            self.header.prompt_kind,
+                            self.header.chooser,
+                        ]);
+                        self.push_frame(resume);
+                        self.header.phase = Phase::AwaitPrompt as u8;
+                        self.header.prompt_kind = PromptKind::DiscardExcessBench as u8;
+                        self.header.chooser = seat as u8;
+                        return StepOutcome::Decision { chooser: seat };
+                    }
+                }
+                self.scratch[crate::state::BENCH_DISCARD_PRIORITY] = 0;
+            }
             match self.phase() {
                 Phase::Terminal => {
                     return StepOutcome::Terminal {
@@ -273,12 +307,14 @@ impl MatchState {
                     if def.stage == Some(Stage::Basic) && has_open_bench {
                         list.push(Action::PlayBasicToBench { def_id });
                     } else if matches!(def.stage, Some(Stage::Stage1 | Stage::Stage2))
-                        && turn > 2
                         && let Some(req_species) = def.evolves_from_species
                     {
                         for slot_idx in seat_slot_range(seat) {
                             let s = &self.board[slot_idx];
-                            if s.is_occupied() && s.turn_entered < turn {
+                            if s.is_occupied()
+                                && ((turn > 2 && s.turn_entered < turn)
+                                    || matches!(self.stadium_passive(spec), PassiveEffect::AllowSameTurnEvolution { element } if turn > 2 && def.element == element && spec.def_of(CardId(s.root_card)).element == element))
+                            {
                                 let target_def = spec.def_of(CardId(s.root_card));
                                 if target_def.species_id == req_species {
                                     list.push(Action::Evolve {
@@ -322,8 +358,11 @@ impl MatchState {
                         Some(TrainerKind::Item) => {
                             let playable = match def.trainer_program {
                                 Some(pid) => {
-                                    let card_cid =
-                                        self.find_first_in_pile_by_def(spec, hand_pile(seat), def_id);
+                                    let card_cid = self.find_first_in_pile_by_def(
+                                        spec,
+                                        hand_pile(seat),
+                                        def_id,
+                                    );
                                     self.eval_program_preconditions(spec, seat, None, card_cid, pid)
                                 }
                                 None => self.trainer_effect_playable(seat, def.trainer_effect),
@@ -335,8 +374,11 @@ impl MatchState {
                         Some(TrainerKind::Supporter) => {
                             let playable = match def.trainer_program {
                                 Some(pid) => {
-                                    let card_cid =
-                                        self.find_first_in_pile_by_def(spec, hand_pile(seat), def_id);
+                                    let card_cid = self.find_first_in_pile_by_def(
+                                        spec,
+                                        hand_pile(seat),
+                                        def_id,
+                                    );
                                     self.eval_program_preconditions(spec, seat, None, card_cid, pid)
                                 }
                                 None => self.trainer_effect_playable(seat, def.trainer_effect),
@@ -366,15 +408,24 @@ impl MatchState {
                 continue;
             }
             let def = spec.def_of(CardId(s.root_card));
-            if let Some(ab) = def.ability {
+            if let Some(ab) = def.ability
+                && !self.abilities_locked(spec, slot_idx)
+                && !(ab.is_self_ko
+                    && (0..self.board.len())
+                        .any(|s| self.root_passive(spec, s) == PassiveEffect::LockSelfKoAbilities))
+            {
                 let not_used = match ab.named_group_bit {
-                    Some(bit) => (self.header.ability_group_used[seat as usize] & (1u16 << bit)) == 0,
+                    Some(bit) => {
+                        (self.header.ability_group_used[seat as usize] & (1u16 << bit)) == 0
+                    }
                     None => (s.ability_used_mask & 1) == 0,
                 };
                 let ko_ok = !ab.requires_opp_ko_last_turn
                     || (flags & SEAT_FLAG_KO_DURING_OPP_LAST_TURN) != 0;
                 let effect_ok = match ab.program {
-                    Some(pid) => self.eval_program_preconditions(spec, seat, Some(slot_idx), None, pid),
+                    Some(pid) => {
+                        self.eval_program_preconditions(spec, seat, Some(slot_idx), None, pid)
+                    }
                     None => self.trainer_effect_playable(seat, Some(ab.effect)),
                 };
                 if not_used && ko_ok && effect_ok {
@@ -385,10 +436,36 @@ impl MatchState {
             }
         }
 
+        if self.header.stadium_card != NONE_U8
+            && flags & STADIUM_ABILITY_USED == 0
+            && let Some(ab) = spec
+                .def_of(CardId(self.header.stadium_card))
+                .stadium_ability
+            && (!ab.requires_opp_ko_last_turn || flags & SEAT_FLAG_KO_DURING_OPP_LAST_TURN != 0)
+            && ab
+                .named_group_bit
+                .is_none_or(|bit| self.header.ability_group_used[seat as usize] & (1 << bit) == 0)
+            && ab.program.map_or_else(
+                || self.trainer_effect_playable(seat, Some(ab.effect)),
+                |pid| {
+                    self.eval_program_preconditions(
+                        spec,
+                        seat,
+                        None,
+                        Some(CardId(self.header.stadium_card)),
+                        pid,
+                    )
+                },
+            )
+        {
+            list.push(Action::USE_STADIUM_ABILITY);
+        }
+
         // 3. Retreat.
         let act = active_slot(seat);
         let act_slot = &self.board[act];
-        if (flags & SEAT_FLAG_RETREATED) == 0
+        if !self.has_lasting_effect(EffectKind::CantRetreat, seat, act_slot.incarnation)
+            && (flags & SEAT_FLAG_RETREATED) == 0
             && act_slot.is_occupied()
             && (act_slot.special_conditions & (COND_ASLEEP | COND_PARALYZED)) == 0
         {
@@ -417,10 +494,23 @@ impl MatchState {
             let pool = self.attached_energy_pool(spec, act);
             for (i, maybe_atk) in root_def.attacks.iter().enumerate() {
                 if let Some(atk) = maybe_atk
-                    && atk.cost.is_satisfied_by(&pool)
-                    && atk
-                        .program
-                        .is_none_or(|pid| self.eval_program_preconditions(spec, seat, Some(act), None, pid))
+                    && !self.has_lasting_effect(EffectKind::CantAttack, seat, act_slot.incarnation)
+                    && !self.effects[..self.header.effect_len as usize]
+                        .iter()
+                        .any(|e| {
+                            e.kind == EffectKind::CantUseAttackSlot as u8
+                                && e.subject_incarnation == act_slot.incarnation
+                                && e.param == i as u16
+                        })
+                    && atk.cost.satisfied_with_wildcards(
+                        pool[..crate::Element::COUNT]
+                            .try_into()
+                            .expect("element pool"),
+                        pool[crate::Element::COUNT],
+                    )
+                    && atk.program.is_none_or(|pid| {
+                        self.eval_program_preconditions(spec, seat, Some(act), None, pid)
+                    })
                 {
                     list.push(Action::Attack {
                         attack_idx: i as u8,
@@ -468,7 +558,7 @@ impl MatchState {
                     list.push(Action::ChooseCount { count });
                 }
             }
-            PromptKind::PromoteBenched => {
+            PromptKind::DiscardExcessBench | PromptKind::PromoteBenched => {
                 let limit = self.header.bench_limit[chooser as usize] as usize;
                 for b in 0..limit {
                     let s = bench_slot(chooser, b);
@@ -542,7 +632,7 @@ impl MatchState {
             }
             PromptKind::ChooseDeckSearchCard => {
                 let frame = self.top_frame().expect("deck search frame must exist");
-                let filter = decode_filter(frame.flags[0], frame.regs[1]);
+                let filter = decode_filter(frame.flags[0], u32::from(frame.regs[1]) | (u32::from(frame.regs[2]) << 16));
                 let to_bench = frame.resume_tag == ResumeTag::DeckSearchBench as u8;
                 let min_remaining = frame.flags[2];
                 let mut defs = [CardDefId(0); MAX_CARDS];
@@ -550,7 +640,7 @@ impl MatchState {
                 let mut matching = 0usize;
                 for &def_id in &defs[..n] {
                     let card = spec.def(def_id);
-                    if card.matches_filter(filter) && (!to_bench || card.is_basic_creature()) {
+                    if card.matches_filter_from(filter, Some(spec.def_of(CardId(frame.source_card)).species_id)) && (!to_bench || card.is_basic_creature()) {
                         list.push(Action::ChooseCardDef { def_id });
                         matching += 1;
                     }
@@ -915,7 +1005,8 @@ impl MatchState {
         let turn = self.header.turn;
         self.expire_effects(turn, Phase::TurnStartDraw);
 
-        let keep_ko = self.header.flags[seat as usize] & SEAT_FLAG_KO_DURING_OPP_LAST_TURN;
+        let keep_ko = self.header.flags[seat as usize]
+            & (SEAT_FLAG_KO_DURING_OPP_LAST_TURN | PRIZE_REDUCTION_USED);
         self.header.flags[seat as usize] = keep_ko;
         self.header.ability_group_used[seat as usize] = 0;
         for slot_idx in seat_slot_range(seat) {
@@ -995,7 +1086,13 @@ impl MatchState {
                 match def.trainer_kind {
                     Some(TrainerKind::Stadium) => {
                         self.header.flags[seat as usize] |= SEAT_FLAG_STADIUM_PLAYED;
-                        self.play_stadium(seat, cid);
+                        self.play_stadium(spec, seat, cid);
+                        if self.stadium_passive(spec) == PassiveEffect::ClearAndPreventConditionsWithEnergyStadium {
+                            for s in 0..self.board.len() {
+                                if self.condition_shield(spec, s) { self.board[s].special_conditions = 0; }
+                            }
+                        }
+                        self.finish_vm_or_triggers(spec, VmContext::Main);
                     }
                     Some(TrainerKind::Supporter) => {
                         self.header.flags[seat as usize] |= SEAT_FLAG_SUPPORTER_PLAYED;
@@ -1017,7 +1114,7 @@ impl MatchState {
                                 VmContext::Main,
                             );
                         } else if let Some(eff) = def.trainer_effect {
-                            self.execute_simple_effect(spec, seat, eff);
+                            self.execute_simple_effect(spec, seat, cid, eff);
                         }
                     }
                     Some(TrainerKind::Item) => {
@@ -1039,28 +1136,24 @@ impl MatchState {
                                 VmContext::Main,
                             );
                         } else if let Some(eff) = def.trainer_effect {
-                            self.execute_simple_effect(spec, seat, eff);
+                            self.execute_simple_effect(spec, seat, cid, eff);
                         }
                     }
                     _ => {}
                 }
             }
             Action::UseAbility { slot } => {
-                let slot_idx = slot as usize;
-                let root_card = self.board[slot_idx].root_card;
-                let inc = self.board[slot_idx].incarnation;
-                let ab = spec
-                    .def_of(CardId(root_card))
-                    .ability
-                    .expect("legal ability");
-                match ab.named_group_bit {
-                    Some(bit) => {
-                        self.header.ability_group_used[seat as usize] |= 1u16 << bit;
-                    }
-                    None => {
-                        self.board[slot_idx].ability_used_mask |= 1;
-                    }
-                }
+                let (root_card, inc, ab) = if slot == NONE_U8 {
+                    self.header.flags[seat as usize] |= STADIUM_ABILITY_USED;
+                    let card = self.header.stadium_card;
+                    (card, 0, spec.def_of(CardId(card)).stadium_ability.expect("legal stadium ability"))
+                } else {
+                    let host = &mut self.board[slot as usize];
+                    let ab = spec.def_of(CardId(host.root_card)).ability.expect("legal ability");
+                    if ab.named_group_bit.is_none() { host.ability_used_mask |= 1; }
+                    (host.root_card, host.incarnation, ab)
+                };
+                if let Some(bit) = ab.named_group_bit { self.header.ability_group_used[seat as usize] |= 1 << bit; }
                 if let Some(pid) = ab.program {
                     self.start_vm_program(
                         spec,
@@ -1073,7 +1166,7 @@ impl MatchState {
                         VmContext::Main,
                     );
                 } else {
-                    self.execute_simple_effect(spec, seat, ab.effect);
+                    self.execute_simple_effect(spec, seat, CardId(root_card), ab.effect);
                 }
             }
             Action::Retreat { bench_slot } => {
@@ -1143,7 +1236,7 @@ impl MatchState {
             let e_cid = self
                 .find_attached_energy_by_def(spec, act, defs[0])
                 .expect("attached energy must exist");
-            let amt = spec.def_of(e_cid).energy_amount;
+            let amt = self.energy_units(spec, act, e_cid).1;
             self.detach_card_from_slot(act, e_cid);
             self.push_pile_back(
                 discard_pile(seat),
@@ -1158,7 +1251,13 @@ impl MatchState {
         self.header.phase = Phase::Main as u8;
     }
 
-    fn execute_simple_effect(&mut self, _spec: &MatchSpec, seat: Seat, effect: SimpleEffect) {
+    fn execute_simple_effect(
+        &mut self,
+        _spec: &MatchSpec,
+        seat: Seat,
+        source: CardId,
+        effect: SimpleEffect,
+    ) {
         match effect {
             SimpleEffect::Draw { count } => {
                 self.draw_cards(seat, count as usize);
@@ -1195,7 +1294,9 @@ impl MatchState {
                 frame.flags[1] = max_count;
                 frame.flags[2] = min_count;
                 frame.flags[3] = u8::from(reveal_public);
-                frame.regs[1] = param;
+                frame.regs[1] = param as u16;
+                frame.regs[2] = (param >> 16) as u16;
+                frame.source_card = source.0;
                 self.push_frame(frame);
                 self.header.chooser = seat as u8;
                 self.header.prompt_kind = PromptKind::ChooseDeckSearchCard as u8;
@@ -1216,7 +1317,9 @@ impl MatchState {
                 frame.flags[1] = max_count;
                 frame.flags[2] = min_count;
                 frame.flags[3] = 0;
-                frame.regs[1] = param;
+                frame.regs[1] = param as u16;
+                frame.regs[2] = (param >> 16) as u16;
+                frame.source_card = source.0;
                 self.push_frame(frame);
                 self.header.chooser = seat as u8;
                 self.header.prompt_kind = PromptKind::ChooseDeckSearchCard as u8;
@@ -1286,7 +1389,7 @@ impl MatchState {
         let atk: AttackDef = root_def.attacks[attack_idx].expect("legal attack");
 
         if let Some(pid) = atk.program {
-            self.start_vm_program(
+            self.push_vm_program(
                 spec,
                 pid,
                 seat,
@@ -1296,6 +1399,8 @@ impl MatchState {
                 root_card,
                 VmContext::Attack,
             );
+            self.top_frame_mut().expect("attack frame").flags[7] = attack_idx as u8 + 1;
+            self.run_vm_loop(spec);
             return;
         }
 
@@ -1382,7 +1487,7 @@ impl MatchState {
             AttackEffect::ConfuseOpponentActive => {
                 self.apply_active_attack_damage(spec, seat, atk.base_damage);
                 let opp_act = active_slot(seat.opponent());
-                self.apply_special_condition(opp_act, COND_CONFUSED);
+                if !self.attack_effect_shield(spec, opp_act) { self.apply_special_condition(spec, opp_act, COND_CONFUSED); }
                 self.finish_attack_phase(spec);
             }
             AttackEffect::DrawAfterAttack { count } => {
@@ -1399,27 +1504,114 @@ impl MatchState {
         attacker_seat: Seat,
         base_damage: u16,
     ) {
-        if base_damage == 0 {
+        self.deal_attack_damage(
+            spec,
+            attacker_seat,
+            active_slot(attacker_seat.opponent()),
+            base_damage,
+            false,
+        );
+    }
+
+    pub(crate) fn attack_effect_shield(&self, spec: &MatchSpec, slot: usize) -> bool {
+        self.has_lasting_effect(
+            EffectKind::PreventDamageAndEffectsHost,
+            slot_owner(slot),
+            self.board[slot].incarnation,
+        ) || self
+            .host_passives(spec, slot)
+            .any(|p| p == PassiveEffect::PreventOppAttackEffects)
+    }
+
+    pub(crate) fn deal_attack_damage(
+        &mut self,
+        spec: &MatchSpec,
+        actor: Seat,
+        target: usize,
+        base: u16,
+        ignore_defender_effects: bool,
+    ) {
+        let source = active_slot(actor);
+        if base == 0 || !self.board[source].is_occupied() || !self.board[target].is_occupied() {
             return;
         }
-        let att_slot = active_slot(attacker_seat);
-        let def_slot = active_slot(attacker_seat.opponent());
-        if !self.board[att_slot].is_occupied() || !self.board[def_slot].is_occupied() {
+        let attacker = spec.def_of(CardId(self.board[source].root_card));
+        let defender = spec.def_of(CardId(self.board[target].root_card));
+        if !ignore_defender_effects
+            && (self.has_lasting_effect(
+                EffectKind::PreventDamageAndEffectsHost,
+                slot_owner(target),
+                self.board[target].incarnation,
+            ) || self.is_bench_attack_damage_prevented(spec, target)
+                || self.host_passives(spec, target).any(|p| match p {
+                    PassiveEffect::PreventDamageFromOppRuleBox => attacker.has_rule_box,
+                    PassiveEffect::PreventDamageFromOppWithAbility => {
+                        self.has_ability(spec, source)
+                    }
+                    _ => false,
+                }))
+        {
             return;
         }
-        let att_elem = spec.def_of(CardId(self.board[att_slot].root_card)).element;
-        let def_card = spec.def_of(CardId(self.board[def_slot].root_card));
-        let mut dmg = base_damage;
-        if def_card.weakness == Some(att_elem) {
-            dmg = dmg.saturating_mul(2);
+        let mut damage = base;
+        for effect in &self.effects[..self.header.effect_len as usize] {
+            if effect.kind == EffectKind::TurnDamageBoost as u8
+                && effect.subject_seat == actor as u8
+            {
+                let pc = u16::from_le_bytes([effect.reserved[0], effect.reserved[1]]);
+                if let crate::Instr::AddTurnDamageBoost {
+                    attacker_filter,
+                    defender_filter,
+                    amount,
+                } = spec.program(crate::ProgramId(effect.param)).instrs[pc as usize]
+                    && self.slot_matches_board_filter(spec, source, attacker_filter)
+                    && self.slot_matches_board_filter(spec, target, defender_filter)
+                {
+                    damage = damage.saturating_add(amount);
+                }
+            }
         }
-        if def_card.resistance == Some(att_elem) {
-            dmg = dmg.saturating_sub(30);
+        if is_active_slot(target) {
+            for p in self.host_passives(spec, source) {
+                if let PassiveEffect::ActiveDamageBoostWhileCondition { cond, amount } = p
+                    && self.eval_condition(spec, actor, Some(source), 0, cond)
+                {
+                    damage = damage.saturating_add(amount);
+                }
+            }
+            let weakness = (0..self.board.len())
+                .find_map(|s| match self.root_passive(spec, s) {
+                    PassiveEffect::WeaknessOverrideTo {
+                        target_element,
+                        new_weakness,
+                    } if target_element == defender.element => Some(new_weakness),
+                    _ => None,
+                })
+                .or(defender.weakness);
+            if weakness == Some(attacker.element) {
+                damage = damage.saturating_mul(2);
+            }
+            if defender.resistance == Some(attacker.element) {
+                damage = damage.saturating_sub(30);
+            }
         }
-        self.board[def_slot].damage = self.board[def_slot].damage.saturating_add(dmg);
-        if dmg > 0 {
-            self.capture_active_damaged_tool_triggers(spec, def_slot);
+        let hp = self.effective_hp(spec, target);
+        let prior = self.board[target].damage;
+        self.board[target].damage = prior.saturating_add(damage);
+        if prior < hp && self.board[target].damage >= hp {
+            self.board[target].flags |= crate::state::SLOT_KO_BY_ATTACK_DAMAGE;
         }
+        if damage > 0 && is_active_slot(target) {
+            self.capture_active_damaged_tool_triggers(spec, target);
+        }
+    }
+
+    fn has_ability(&self, spec: &MatchSpec, slot: usize) -> bool {
+        let def = spec.def_of(CardId(self.board[slot].root_card));
+        !self.abilities_locked(spec, slot)
+            && (def.ability.is_some()
+                || def.passive != PassiveEffect::None
+                || def.trigger.is_some())
     }
 
     pub(crate) fn is_bench_attack_damage_prevented(
@@ -1437,11 +1629,8 @@ impl MatchState {
         if !target_def.has_rule_box {
             let owner = slot_owner(target_slot);
             for s in seat_slot_range(owner) {
-                if self.board[s].is_occupied() {
-                    let def = spec.def_of(CardId(self.board[s].root_card));
-                    if def.passive == PassiveEffect::PreventBenchAttackDamageNonRuleBox {
-                        return true;
-                    }
+                if self.root_passive(spec, s) == PassiveEffect::PreventBenchAttackDamageNonRuleBox {
+                    return true;
                 }
             }
         }
@@ -1488,6 +1677,15 @@ impl MatchState {
                     }
                 }
             }
+            PromptKind::DiscardExcessBench => {
+                if let Action::ChooseSlot { slot } = action {
+                    self.clear_slot_to_pile(slot as usize, discard_pile(chooser), Zone::Discard, REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1);
+                }
+                let frame = self.pop_frame().expect("bench limit continuation");
+                self.header.phase = frame.flags[0];
+                self.header.prompt_kind = frame.flags[1];
+                self.header.chooser = frame.flags[2];
+            }
             PromptKind::PromoteBenched => {
                 if let Action::ChooseSlot { slot } = action {
                     self.swap_active_with_bench(chooser, slot as usize);
@@ -1518,19 +1716,14 @@ impl MatchState {
                 let damage = frame.regs[0];
                 if let Action::ChooseSlot { slot } = action {
                     let target = slot as usize;
-                    if is_active_slot(target) {
-                        self.apply_active_attack_damage(spec, chooser, damage);
-                    } else if !self.is_bench_attack_damage_prevented(spec, target) {
-                        self.board[target].damage = self.board[target].damage.saturating_add(damage);
-                    }
+                    self.deal_attack_damage(spec, chooser, target, damage, false);
                 }
                 self.finish_attack_phase(spec);
             }
             PromptKind::ChooseBenchCounterTarget => {
                 let mut frame = self.pop_frame().expect("counter frame");
-                if let Action::ChooseSlot { slot } = action {
-                    self.board[slot as usize].damage =
-                        self.board[slot as usize].damage.saturating_add(10);
+                if let Action::ChooseSlot { slot } = action && !self.attack_effect_shield(spec, slot as usize) {
+                    self.board[slot as usize].damage = self.board[slot as usize].damage.saturating_add(10);
                 }
                 frame.flags[0] = frame.flags[0].saturating_sub(1);
                 if frame.flags[0] > 0 {
@@ -1599,7 +1792,7 @@ impl MatchState {
                 if let Action::ChooseCardDef { def_id } = action
                     && let Some(e_cid) = self.find_attached_energy_by_def(spec, act, def_id)
                 {
-                    let amt = spec.def_of(e_cid).energy_amount;
+                    let amt = self.energy_units(spec, act, e_cid).1;
                     self.detach_card_from_slot(act, e_cid);
                     self.push_pile_back(
                         discard_pile(chooser),
@@ -1727,20 +1920,38 @@ impl MatchState {
         let mut ko_prizes = [0u8; 18];
         let mut ko_len = 0usize;
 
+        let mut reduction_used = [false; 2];
         // 1. Capture entire KO cohort before mutating board.
         for (slot_idx, s) in self.board.iter().enumerate() {
             if !s.is_occupied() {
                 continue;
             }
             let def = spec.def_of(CardId(s.root_card));
-            if s.damage >= def.hp {
+            if s.damage >= self.effective_hp(spec, slot_idx) {
                 ko_slots[ko_len] = slot_idx as u8;
                 ko_owners[ko_len] = slot_owner(slot_idx);
-                ko_prizes[ko_len] = def.prize_value;
+                let owner = slot_owner(slot_idx);
+                let reduce = s.flags & crate::state::SLOT_KO_BY_ATTACK_DAMAGE != 0
+                    && owner != self.active_seat()
+                    && !reduction_used[owner as usize]
+                    && self.header.flags[owner as usize] & PRIZE_REDUCTION_USED == 0
+                    && self
+                        .host_passives(spec, slot_idx)
+                        .any(|p| p == PassiveEffect::ReducePrizeTakenByOneOncePerGame);
+                ko_prizes[ko_len] = def.prize_value.saturating_sub(u8::from(reduce));
+                reduction_used[owner as usize] |= reduce;
                 ko_len += 1;
             }
         }
 
+        for slot in &mut self.board {
+            slot.flags &= !crate::state::SLOT_KO_BY_ATTACK_DAMAGE;
+        }
+        for (seat, used) in reduction_used.into_iter().enumerate() {
+            if used {
+                self.header.flags[seat] |= PRIZE_REDUCTION_USED;
+            }
+        }
         if ko_len == 0 {
             return false;
         }
@@ -1765,7 +1976,7 @@ impl MatchState {
         // 3. Award prizes after full cohort removal.
         for i in 0..ko_len {
             let opp = ko_owners[i].opponent();
-            for _ in 0..ko_prizes[i] {
+            for _ in 0..ko_prizes[i].min(self.piles[prize_pile(opp)].len) {
                 if let Some(p_cid) = self.pop_pile_front(prize_pile(opp)) {
                     self.push_pile_back(hand_pile(opp), p_cid, Zone::Hand, reveal_bit_for(opp));
                 }
@@ -1781,10 +1992,10 @@ impl MatchState {
         if self.piles[prize_pile(Seat::P1)].len == 0 {
             p1_wins += 1;
         }
-        let p0_no_board = !self.board[active_slot(Seat::P0)].is_occupied()
-            && self.bench_count(Seat::P0) == 0;
-        let p1_no_board = !self.board[active_slot(Seat::P1)].is_occupied()
-            && self.bench_count(Seat::P1) == 0;
+        let p0_no_board =
+            !self.board[active_slot(Seat::P0)].is_occupied() && self.bench_count(Seat::P0) == 0;
+        let p1_no_board =
+            !self.board[active_slot(Seat::P1)].is_occupied() && self.bench_count(Seat::P1) == 0;
         if p1_no_board {
             p0_wins += 1;
         }
@@ -2056,13 +2267,13 @@ impl MatchState {
     }
 }
 
-pub(crate) fn encode_filter(filter: CardFilter) -> (u8, u16) {
+pub(crate) fn encode_filter(filter: CardFilter) -> (u8, u32) {
     match filter {
         CardFilter::Any => (0, 0),
         CardFilter::AnyCreature => (1, 0),
-        CardFilter::BasicCreature { max_hp } => (2, max_hp.unwrap_or(0)),
-        CardFilter::BasicCreatureOfElement { element } => (3, element as u16),
-        CardFilter::StageCreature { stage } => (4, stage as u16),
+        CardFilter::BasicCreature { max_hp } => (2, u32::from(max_hp.unwrap_or(0))),
+        CardFilter::BasicCreatureOfElement { element } => (3, element as u32),
+        CardFilter::StageCreature { stage } => (4, stage as u32),
         CardFilter::EvolutionCreature => (5, 0),
         CardFilter::NonRuleBoxCreature => (6, 0),
         CardFilter::NonRuleBoxOrBasicEnergy => (7, 0),
@@ -2072,18 +2283,19 @@ pub(crate) fn encode_filter(filter: CardFilter) -> (u8, u16) {
         CardFilter::Supporter => (11, 0),
         CardFilter::BasicEnergy => (12, 0),
         CardFilter::AnyEnergy => (13, 0),
+        CardFilter::BasicEnergyOfElement(elem) => (14, elem as u32),
+        CardFilter::BasicCreatureOrBasicEnergyOfElement(elem) => (15, elem as u32),
+        CardFilter::RuleBoxCreature => (16, 0),
+        CardFilter::Tool => (17, 0),
+        CardFilter::Stadium => (18, 0),
+        CardFilter::HasTrait(mask) => (19, mask),
+        CardFilter::SameSpeciesAsSource => (20, 0),
     }
 }
 
-pub(crate) fn decode_filter(tag: u8, param: u16) -> CardFilter {
+pub(crate) fn decode_filter(tag: u8, param: u32) -> CardFilter {
     use crate::spec::Element;
-    match tag {
-        1 => CardFilter::AnyCreature,
-        2 => CardFilter::BasicCreature {
-            max_hp: if param == 0 { None } else { Some(param) },
-        },
-        3 => CardFilter::BasicCreatureOfElement {
-            element: match param {
+    let element = match param {
                 1 => Element::Grass,
                 2 => Element::Fire,
                 3 => Element::Water,
@@ -2094,7 +2306,14 @@ pub(crate) fn decode_filter(tag: u8, param: u16) -> CardFilter {
                 8 => Element::Metal,
                 9 => Element::Dragon,
                 _ => Element::Colorless,
-            },
+            };
+    match tag {
+        1 => CardFilter::AnyCreature,
+        2 => CardFilter::BasicCreature {
+            max_hp: if param == 0 { None } else { Some(param as u16) },
+        },
+        3 => CardFilter::BasicCreatureOfElement {
+            element,
         },
         4 => CardFilter::StageCreature {
             stage: match param {
@@ -2112,6 +2331,13 @@ pub(crate) fn decode_filter(tag: u8, param: u16) -> CardFilter {
         11 => CardFilter::Supporter,
         12 => CardFilter::BasicEnergy,
         13 => CardFilter::AnyEnergy,
+        14 => CardFilter::BasicEnergyOfElement(element),
+        15 => CardFilter::BasicCreatureOrBasicEnergyOfElement(element),
+        16 => CardFilter::RuleBoxCreature,
+        17 => CardFilter::Tool,
+        18 => CardFilter::Stadium,
+        19 => CardFilter::HasTrait(param),
+        20 => CardFilter::SameSpeciesAsSource,
         _ => CardFilter::Any,
     }
 }

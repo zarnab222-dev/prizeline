@@ -156,6 +156,7 @@ pub fn compile_worlds_2026_card_pool() -> Result<CompiledCardPool, Worlds2026Err
         let mut ids = ids.into_iter();
 
         let ability = draft.ability.as_ref().map(|ab| AbilityDef {
+            is_self_ko: false,
             named_group_bit: ab.named_group_bit,
             requires_opp_ko_last_turn: ab.requires_opp_ko_last_turn,
             effect: PROGRAM_BACKED_ABILITY,
@@ -203,6 +204,9 @@ pub fn compile_worlds_2026_card_pool() -> Result<CompiledCardPool, Worlds2026Err
             has_rule_box: entry.has_rule_box,
             is_tera: entry.is_tera,
             is_ace_spec: entry.is_ace_spec,
+            energy_provision: prizeline_core::spec::EnergyProvision::Standard,
+            trait_mask: 0,
+            stadium_ability: None,
             energy_provides: element,
             energy_amount: u8::from(entry.supertype == CardSupertype::Energy),
             attacks,
@@ -1067,7 +1071,7 @@ fn render_cost(cost: &EnergyCost) -> String {
     parts.join(" + ")
 }
 
-fn render_passive(p: PassiveEffect) -> Option<&'static str> {
+fn render_passive(p: PassiveEffect) -> Option<String> {
     match p {
         PassiveEffect::None => None,
         PassiveEffect::PreventBenchAttackDamageNonRuleBox => Some(
@@ -1085,7 +1089,24 @@ fn render_passive(p: PassiveEffect) -> Option<&'static str> {
         PassiveEffect::LockOpponentAceSpecWhileToolAttached => Some(
             "Passive: while this creature has a Tool attached, your opponent cannot play ACE SPEC cards from hand.",
         ),
-    }
+        PassiveEffect::LockAbilitiesByFilter { filter } => return Some(format!("Abilities on {} are disabled.", prizeline_dsl::render_board_filter(filter))),
+        PassiveEffect::LockSelfKoAbilities => Some("Abilities that knock out their own host are disabled."),
+        PassiveEffect::DisableAllToolsStadium => Some("Attached Tools have no effect."),
+        PassiveEffect::BlockDamageCounterMovement => Some("Damage counters cannot move between creatures."),
+        PassiveEffect::PreventDamageFromOppRuleBox => Some("Prevent attack damage from opposing creatures with a rule box."),
+        PassiveEffect::PreventDamageFromOppWithAbility => Some("Prevent attack damage from opposing creatures with an ability."),
+        PassiveEffect::PreventOppAttackEffects => Some("Prevent effects of opposing attacks on this creature."),
+        PassiveEffect::MaxHpBonus { amount } => return Some(format!("Increase the host's maximum HP by {amount}.")),
+        PassiveEffect::MaxHpBonusIfElement { element, amount } => return Some(format!("A {element:?} host gains {amount} maximum HP.")),
+        PassiveEffect::Stage2HpModifierStadium { delta } => return Some(format!("Modify each Stage 2 creature's maximum HP by {delta:+}.")),
+        PassiveEffect::ExpandedBenchIfTeraInPlay { limit } => return Some(format!("With a shield-trait creature in play, your Bench holds {limit} creatures.")),
+        PassiveEffect::AllowSameTurnEvolution { element } => return Some(format!("Your {element:?} creatures may evolve the turn they enter play.")),
+        PassiveEffect::ZeroRetreatForBoardFilter { filter, both_players } => return Some(format!("{} matching {} retreat for free.", if both_players { "Both players' creatures" } else { "Your creatures" }, prizeline_dsl::render_board_filter(filter))),
+        PassiveEffect::ReducePrizeTakenByOneOncePerGame => Some("Once per game, an opposing attack damage knockout of this host gives one fewer prize."),
+        PassiveEffect::ActiveDamageBoostWhileCondition { cond, amount } => return Some(format!("Deal {amount} extra damage to the opposing Active while {}.", prizeline_dsl::render_condition(cond))),
+        PassiveEffect::WeaknessOverrideTo { target_element, new_weakness } => return Some(format!("Change {target_element:?} creatures' weakness to {new_weakness:?}.")),
+        PassiveEffect::ClearAndPreventConditionsWithEnergyStadium => Some("Creatures with attached Energy clear and prevent special conditions."),
+    }.map(str::to_owned)
 }
 
 const fn render_trigger_kind(kind: TriggerKind) -> &'static str {
@@ -1213,7 +1234,7 @@ pub fn render_card_text(
         ));
     }
     if let Some(p) = render_passive(def.passive) {
-        lines.push(p.to_string());
+        lines.push(p);
     }
     // Structural cross-check: stats in text come from `def`, which mirrors `entry`.
     debug_assert_eq!(entry.hp, def.hp);
