@@ -7,9 +7,10 @@
 //! # Layout
 //!
 //! - [`sets`]: one module per official expansion code (`sets/twm.rs`, `sets/c30.rs` for `30C`,
-//!   `sets/energy.rs` for `MEE`, ...), each owning its canonical `ENTRIES`, reprint
-//!   `PRINTING_ALIASES`, and `author_card`. `sets/shared.rs` holds authoring helpers used by
-//!   several sets; `sets/tests/` holds the behavior suites, grouped by deck archetype.
+//!   `sets/energy.rs` for `MEE`, ...), each declaring its cards with `define_set!`: one
+//!   declaration per canonical printing (registry entry, provenance, reprints, authored behavior).
+//!   `sets/shared.rs` holds the entry constructors and authoring helpers used by several sets;
+//!   `sets/tests/` holds the behavior suites, grouped by deck archetype.
 //! - [`author`]: `CardDraft`, the builder helpers, and pool compilation
 //!   ([`compile_standard_card_pool`]).
 //! - [`worlds_2026`]: the pinned 42-printing 2026 Worlds finals pool and its `MatchSpec`.
@@ -17,10 +18,9 @@
 //!
 //! # Adding a card or set
 //!
-//! Add the card's [`StandardCardEntry`] to the `sets/<code>.rs` module of its canonical
-//! printing, author it under its collector number in that module's `author_card`, list
-//! identical reprints in that module's `PRINTING_ALIASES`, and add tests under `sets/tests/`.
-//! A new expansion is a new `sets/<code>.rs` module plus a row in [`sets::SETS`].
+//! Add the card's `define_set!` declaration to the `sets/<code>.rs` module of its canonical
+//! printing (listing identical reprints there) and add tests under `sets/tests/`. A new
+//! expansion is a new `sets/<code>.rs` module plus a row in [`sets::SETS`].
 //!
 //! Dense [`CardDefId`](prizeline_core::CardDefId) order is the 42 pinned Worlds printings
 //! first, then every other canonical printing in set release order and collector-number
@@ -52,7 +52,6 @@ pub mod traits {
     pub const TRAIT_CYNTHIA: u32 = 1 << 13;
     pub const TRAIT_FESTIVAL: u32 = 1 << 14;
 }
-
 
 pub use decklist::{
     DecklistError, DecklistLine, ResolvedDeck, WORLDS_2026_CASSIRAGA_ALAKAZAM_DECKLIST,
@@ -122,7 +121,6 @@ impl StandardCardEntry {
         self.supertype == CardSupertype::Creature && self.stage == Some(CreatureStage::Basic)
     }
 }
-
 
 pub(crate) const fn card_ref(source: &'static str, note: &'static str) -> CardProvenance {
     CardProvenance {

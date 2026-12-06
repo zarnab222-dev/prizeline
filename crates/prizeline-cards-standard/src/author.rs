@@ -237,6 +237,42 @@ pub struct CardDraft {
 }
 
 impl CardDraft {
+    pub(crate) fn resist(self, element: Element) -> Self {
+        Self {
+            resistance: Some(element),
+            ..self
+        }
+    }
+
+    pub(crate) fn evolves(self, base: &'static str) -> Self {
+        Self {
+            evolves_from: Some(base),
+            ..self
+        }
+    }
+
+    pub(crate) fn ability(self, ability: AbilityDraft) -> Self {
+        Self {
+            ability: Some(ability),
+            ..self
+        }
+    }
+
+    pub(crate) fn passive(self, passive: PassiveEffect) -> Self {
+        Self { passive, ..self }
+    }
+
+    pub(crate) fn trigger(self, trigger: TriggerDraft) -> Self {
+        Self {
+            trigger: Some(trigger),
+            ..self
+        }
+    }
+
+    pub(crate) fn attacks(self, attacks: Vec<AttackDraft>) -> Self {
+        Self { attacks, ..self }
+    }
+
     pub fn gated_passive(mut self, when: Option<Condition>, effect: PassiveEffect) -> Self {
         self.passive_when = when;
         self.passive = effect;
