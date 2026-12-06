@@ -3251,65 +3251,63 @@ impl MatchState {
             );
         } else {
             let guess_species = self.announced_species(spec).filter(|_| self.chooser() == viewer);
-            let enforce_pc0_hand_preconds = self.has_pc0_opp_hand_precondition(spec, opp);
-            let before_draw =
-                (guess_species.is_some() || enforce_pc0_hand_preconds).then(|| cloned.snapshot());
-            loop {
-                cloned.permute_hidden_piles(
-                    spec,
-                    &[
-                        (deck_pile(opp), Zone::Deck),
-                        (hand_pile(opp), Zone::Hand),
-                        (prize_pile(opp), Zone::Prizes),
-                        (reveal_pile(opp), Zone::TempReveal),
-                        (shuffle_buf_pile(opp), Zone::TempReveal),
-                    ],
-                    viewer,
-                    perm_seed.wrapping_add(1),
-                    &mut ctr,
-                );
-                if let Some(species) = guess_species {
-                    // Condition a uniform concealed deal and a uniformly designated hand
-                    // position on the announced species. Order viewer-revealed cards canonically
-                    // before concealed cards so physical hand order never decouples equal views.
-                    let hand_p = hand_pile(opp);
-                    let visible = REVEAL_PUBLIC | reveal_bit_for(viewer);
-                    let mut hand_cards = [CardId(0); MAX_CARDS];
-                    let mut n_hand = 0usize;
-                    let mut cur = cloned.piles[hand_p].head;
-                    while cur != NONE_U8 {
-                        hand_cards[n_hand] = CardId(cur);
-                        n_hand += 1;
-                        cur = cloned.cards[cur as usize].next;
-                    }
-                    let mut rev = [CardId(0); MAX_CARDS];
-                    let mut n_rev = 0usize;
-                    let mut hid = [CardId(0); MAX_CARDS];
-                    let mut n_hid = 0usize;
-                    for &c in &hand_cards[..n_hand] {
-                        if (cloned.cards[c.0 as usize].reveal_mask & visible) != 0 {
-                            rev[n_rev] = c;
+            cloned.permute_hidden_piles(
+                spec,
+                &[
+                    (deck_pile(opp), Zone::Deck),
+                    (hand_pile(opp), Zone::Hand),
+                    (prize_pile(opp), Zone::Prizes),
+                    (reveal_pile(opp), Zone::TempReveal),
+                    (shuffle_buf_pile(opp), Zone::TempReveal),
+                ],
+                viewer,
+                perm_seed.wrapping_add(1),
+                &mut ctr,
+            );
+            if let Some(species) = guess_species {
+                // `permute_hidden_piles` already sampled the conditional deal weighted by the
+                // number of `species` creatures in hand. Choose the designated hand card uniformly
+                // among those `species` creatures, ordering viewer-revealed cards canonically
+                // before concealed cards so equal public hand multisets couple identically.
+                let hand_p = hand_pile(opp);
+                let visible = REVEAL_PUBLIC | reveal_bit_for(viewer);
+                let mut rev_sp = [CardId(0); MAX_CARDS];
+                let mut n_rev = 0usize;
+                let mut hid_sp = [CardId(0); MAX_CARDS];
+                let mut n_hid = 0usize;
+                let mut cur = cloned.piles[hand_p].head;
+                while cur != NONE_U8 {
+                    let c = CardId(cur);
+                    let def = spec.def_of(c);
+                    if def.supertype == crate::Supertype::Creature && def.species_id == species {
+                        if (cloned.cards[cur as usize].reveal_mask & visible) != 0 {
+                            rev_sp[n_rev] = c;
                             n_rev += 1;
                         } else {
-                            hid[n_hid] = c;
+                            hid_sp[n_hid] = c;
                             n_hid += 1;
                         }
                     }
-                    rev[..n_rev].sort_unstable_by_key(|&c| (spec.def_id_of(c), c.0));
-                    hand_cards[..n_rev].copy_from_slice(&rev[..n_rev]);
-                    hand_cards[n_rev..n_hand].copy_from_slice(&hid[..n_hid]);
-                    let pos = keyed_bounded(perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, &mut ctr, n_hand as u64) as usize;
-                    let chosen = hand_cards[pos];
-                    let def = spec.def_of(chosen);
-                    if def.supertype == crate::Supertype::Creature && def.species_id == species {
-                        let card = cloned.find_first_in_pile_by_def(spec, hand_p, def.id).expect("sampled hand card");
-                        cloned.top_frame_mut().expect("guess frame").flags[4] = card.0;
-                        break;
-                    }
-                } else if !enforce_pc0_hand_preconds || cloned.satisfies_pc0_opp_hand_preconditions(spec, opp) {
-                    break;
+                    cur = cloned.cards[cur as usize].next;
                 }
-                cloned = before_draw.as_ref().expect("conditional hidden draw").snapshot();
+                rev_sp[..n_rev].sort_unstable_by_key(|&c| (spec.def_id_of(c), c.0));
+                let total_sp = n_rev + n_hid;
+                debug_assert!(total_sp > 0);
+                if total_sp > 0 {
+                    let pos = keyed_bounded(
+                        perm_seed,
+                        0xDEAD_BEEF,
+                        RngDomain::DeckShuffle,
+                        &mut ctr,
+                        total_sp as u64,
+                    ) as usize;
+                    let chosen = if pos < n_rev { rev_sp[pos] } else { hid_sp[pos - n_rev] };
+                    let def_id = spec.def_id_of(chosen);
+                    let card = cloned
+                        .find_first_in_pile_by_def(spec, hand_p, def_id)
+                        .expect("sampled hand card");
+                    cloned.top_frame_mut().expect("guess frame").flags[4] = card.0;
+                }
             }
         }
         if cloned.pending_pair_search(spec, opp)
@@ -3352,22 +3350,25 @@ impl MatchState {
         cloned
     }
 
-    fn has_pc0_opp_hand_precondition(&self, spec: &MatchSpec, opp: Seat) -> bool {
-        let Some(frame) = self.top_frame() else {
-            return false;
-        };
-        if self.phase() != Phase::AwaitPrompt
-            || self.chooser() != opp
-            || frame.resume_tag != crate::engine::ResumeTag::VmExec as u8
-            || frame.pc != 0
-        {
-            return false;
+    fn active_opp_hand_constraint(
+        &self,
+        spec: &MatchSpec,
+        opp: Seat,
+    ) -> Option<(crate::CardFilter, u8, Option<u16>)> {
+        let frame = self.top_frame()?;
+        if self.phase() != Phase::AwaitPrompt {
+            return None;
+        }
+        let is_confirm = frame.resume_tag == crate::engine::ResumeTag::VmConfirmTrigger as u8
+            && self.chooser() == opp;
+        let is_vm_pc0 = frame.resume_tag == crate::engine::ResumeTag::VmExec as u8
+            && frame.pc == 0
+            && Seat::from_u8(frame.actor_seat) == opp;
+        if !is_confirm && !is_vm_pc0 {
+            return None;
         }
         let prog = spec.program(crate::ProgramId(frame.program_id));
-        let Some(&ins) = prog.instrs.first() else {
-            return false;
-        };
-        prog.preconditions.iter().any(|&c| {
+        let (filter, min) = prog.preconditions.iter().find_map(|&c| {
             let crate::Condition::HasZoneMatching {
                 seat: crate::RelSeat::Actor,
                 zone: crate::PickZone::Hand,
@@ -3375,91 +3376,33 @@ impl MatchState {
                 min,
             } = c
             else {
-                return false;
+                return None;
             };
-            if min == 0 || filter == crate::CardFilter::Any {
-                return false;
-            }
-            match ins {
-                crate::Instr::GuessHiddenStat => frame.stage == 1,
-                crate::Instr::PickFromZone {
-                    zone_owner: crate::RelSeat::Actor,
-                    src: crate::PickZone::Hand,
-                    dest: crate::PickDest::RevealInHand,
-                    ..
-                } => true,
-                crate::Instr::PickFromZone {
-                    zone_owner: crate::RelSeat::Actor,
-                    src: crate::PickZone::Hand,
-                    filter: pf,
-                    ..
-                } => pf == filter && min > frame.flags[4],
-                _ => false,
-            }
-        })
-    }
-
-    fn satisfies_pc0_opp_hand_preconditions(&self, spec: &MatchSpec, opp: Seat) -> bool {
-        let Some(frame) = self.top_frame() else {
-            return true;
-        };
-        let prog = spec.program(crate::ProgramId(frame.program_id));
-        let Some(&ins) = prog.instrs.first() else {
-            return true;
-        };
-        let source_species = self.vm_source_species(spec);
-        let hand_p = hand_pile(opp);
-        for &c in &prog.preconditions {
-            let crate::Condition::HasZoneMatching {
-                seat: crate::RelSeat::Actor,
-                zone: crate::PickZone::Hand,
-                filter,
-                min,
-            } = c
-            else {
-                continue;
-            };
-            if min == 0 || filter == crate::CardFilter::Any {
-                continue;
-            }
-            let needed = match ins {
-                crate::Instr::GuessHiddenStat if frame.stage == 1 => min,
-                crate::Instr::PickFromZone {
-                    zone_owner: crate::RelSeat::Actor,
-                    src: crate::PickZone::Hand,
-                    dest: crate::PickDest::RevealInHand,
-                    ..
-                } => min,
-                crate::Instr::PickFromZone {
-                    zone_owner: crate::RelSeat::Actor,
-                    src: crate::PickZone::Hand,
-                    filter: pf,
-                    ..
-                } if pf == filter => min.saturating_sub(frame.flags[4]),
-                _ => continue,
-            };
-            if needed == 0 {
-                continue;
-            }
-            let mut count = 0u8;
-            let mut cur = self.piles[hand_p].head;
-            while cur != NONE_U8 {
-                if spec
-                    .def_of(CardId(cur))
-                    .matches_in(spec, filter, source_species)
-                {
-                    count = count.saturating_add(1);
-                    if count >= needed {
-                        break;
-                    }
-                }
-                cur = self.cards[cur as usize].next;
-            }
-            if count < needed {
-                return false;
-            }
+            (min > 0 && filter != crate::CardFilter::Any).then_some((filter, min))
+        })?;
+        if is_confirm {
+            let src_sp = (frame.source_card != NONE_U8)
+                .then(|| spec.def_of(CardId(frame.source_card)).species_id);
+            return Some((filter, min, src_sp));
         }
-        true
+        let ins = *prog.instrs.first()?;
+        let needed = match ins {
+            crate::Instr::GuessHiddenStat if frame.stage == 1 || frame.stage == 2 => min,
+            crate::Instr::PickFromZone {
+                zone_owner: crate::RelSeat::Actor,
+                src: crate::PickZone::Hand,
+                dest: crate::PickDest::RevealInHand,
+                ..
+            } => min,
+            crate::Instr::PickFromZone {
+                zone_owner: crate::RelSeat::Actor,
+                src: crate::PickZone::Hand,
+                filter: pf,
+                ..
+            } if pf == filter => min.saturating_sub(frame.flags[4]),
+            _ => 0,
+        };
+        (needed > 0).then(|| (filter, needed, self.vm_source_species(spec)))
     }
 
     fn permute_hidden_piles(
@@ -3475,10 +3418,22 @@ impl MatchState {
         let known_mask = REVEAL_PUBLIC | reveal_bit_for(viewer);
         let mut hidden = [CardId(0); MAX_CARDS];
         let mut is_prize_pos = [false; MAX_CARDS];
+        let mut is_hand_pos = [false; MAX_CARDS];
         let mut is_filtered_pick_pos = [false; MAX_CARDS];
         let top_pick_filter = self
             .active_top_deck_pick_filter(spec, viewer.opponent())
             .filter(|&(f, _, _)| f != crate::CardFilter::Any);
+        let opp_hand = hand_pile(viewer.opponent());
+        let has_opp_hand = piles.iter().any(|&(p, _)| p == opp_hand);
+        let guess_sp = has_opp_hand
+            .then(|| self.announced_species(spec).filter(|_| self.chooser() == viewer))
+            .flatten();
+        let hand_con = has_opp_hand
+            .then(|| self.active_opp_hand_constraint(spec, viewer.opponent()))
+            .flatten();
+        let mut known_hand_sp = 0usize;
+        let mut known_hand_other_cr = 0usize;
+        let mut known_hand_match = 0usize;
         let mut bottom_hidden = [CardId(0); MAX_CARDS];
         let mut bottom_tags = [0u8; MAX_CARDS];
         let mut bottom_pos = [0usize; MAX_CARDS];
@@ -3498,7 +3453,6 @@ impl MatchState {
         let mut ends = [0; MAX_PILES];
         let mut n = 0;
         let mut n_hidden = 0;
-        let opp_hand = hand_pile(viewer.opponent());
         for (i, &(pile, zone)) in piles.iter().enumerate() {
             let pile_len = self.piles[pile].len as usize;
             let filt_start = if pile == opp_hand {
@@ -3561,8 +3515,25 @@ impl MatchState {
                     } else {
                         hidden[n_hidden] = card;
                         is_prize_pos[n_hidden] = zone == Zone::Prizes;
+                        is_hand_pos[n_hidden] = pile == opp_hand;
                         is_filtered_pick_pos[n_hidden] = is_filt_slot;
                         n_hidden += 1;
+                    }
+                } else if pile == opp_hand {
+                    let def = spec.def_of(card);
+                    if let Some(sp) = guess_sp
+                        && def.supertype == crate::Supertype::Creature
+                    {
+                        if def.species_id == sp {
+                            known_hand_sp += 1;
+                        } else {
+                            known_hand_other_cr += 1;
+                        }
+                    }
+                    if let Some((f, _, src_sp)) = hand_con
+                        && def.matches_in(spec, f, src_sp)
+                    {
+                        known_hand_match += 1;
                     }
                 }
             }
@@ -3728,22 +3699,289 @@ impl MatchState {
                     && (m & REVEAL_OWNER_KNOWN_NOT_PRIZE) != 0)
         };
         let n_p = is_prize_pos[..n_hidden].iter().filter(|&&p| p).count();
+        let n_h = is_hand_pos[..n_hidden].iter().filter(|&&h| h).count();
         let n_s_init = pool.iter().filter(|&&c| is_starred(c)).count();
         let n_filt = is_filtered_pick_pos[..n_hidden].iter().filter(|&&f| f).count();
-        if n_p > 0 && n_s_init > 0 && n_filt > 0
+        fn binom_u128(n: usize, k: usize) -> u128 {
+            if k > n {
+                return 0;
+            }
+            let k = k.min(n - k);
+            let mut acc = 1u128;
+            for i in 1..=k {
+                acc = acc * (n - k + i) as u128 / i as u128;
+            }
+            acc
+        }
+        fn sample_u128_bounded(total_w: u128, perm_seed: u64, ctr: &mut u64) -> u128 {
+            if total_w <= 1 {
+                return 0;
+            }
+            if total_w <= u64::MAX as u128 {
+                return keyed_bounded(perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr, total_w as u64)
+                    as u128;
+            }
+            let shift = 128 - total_w.leading_zeros();
+            let hi_bits = shift - 64;
+            let hi_bound = 1u64 << hi_bits;
+            loop {
+                let hi = keyed_bounded(perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr, hi_bound);
+                let lo_hi = keyed_bounded(perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr, 1u64 << 32);
+                let lo_lo = keyed_bounded(perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr, 1u64 << 32);
+                let v = ((hi as u128) << 64) | ((lo_hi as u128) << 32) | (lo_lo as u128);
+                if v < total_w {
+                    return v;
+                }
+            }
+        }
+        let hand_need = hand_con.map_or(0, |(_, m, _)| (m as usize).saturating_sub(known_hand_match));
+        if let Some(species) = guess_sp
+            && n_filt == 0
+            && held_pos.is_none()
+            && n_h > 0
+        {
+            // Exact O(N) constructive sampling for GuessHiddenStat stage 2:
+            // conditions jointly on `known_hand_sp + ks >= 1`, any active creature-minimum
+            // hand precondition `ks + ko >= need_cr`, starred non-prize exclusion, and the
+            // `(known_hand_sp + ks)` uniform hand-position weight factor.
+            let min_cr = hand_con.map_or(0, |(_, m, _)| m as usize);
+            let need_cr = min_cr.saturating_sub(known_hand_sp + known_hand_other_cr);
+            let track_prizes = n_p > 0 && n_s_init > 0;
+            let eff_p = if track_prizes { n_p } else { 0 };
+            let mut u_sp = [CardId(0); MAX_CARDS];
+            let mut u_oc = [CardId(0); MAX_CARDS];
+            let mut u_nc = [CardId(0); MAX_CARDS];
+            let mut s_sp = [CardId(0); MAX_CARDS];
+            let mut s_oc = [CardId(0); MAX_CARDS];
+            let mut s_nc = [CardId(0); MAX_CARDS];
+            let (mut nu_s, mut nu_o, mut nu_r, mut ns_s, mut ns_o, mut ns_r) = (0, 0, 0, 0, 0, 0);
+            for &c in pool.iter() {
+                let def = spec.def_of(c);
+                let star = track_prizes && is_starred(c);
+                let kind = if def.supertype == crate::Supertype::Creature {
+                    if def.species_id == species { 0 } else { 1 }
+                } else {
+                    2
+                };
+                match (star, kind) {
+                    (false, 0) => { u_sp[nu_s] = c; nu_s += 1; }
+                    (false, 1) => { u_oc[nu_o] = c; nu_o += 1; }
+                    (false, _) => { u_nc[nu_r] = c; nu_r += 1; }
+                    (true, 0) => { s_sp[ns_s] = c; ns_s += 1; }
+                    (true, 1) => { s_oc[ns_o] = c; ns_o += 1; }
+                    (true, _) => { s_nc[ns_r] = c; ns_r += 1; }
+                }
+            }
+            let eval_weight = |xp: usize, xo: usize, ks: usize, ko: usize| -> u128 {
+                let xr = eff_p - xp - xo;
+                let ms = (nu_s - xp) + ns_s;
+                let mo = (nu_o - xo) + ns_o;
+                let mr = (nu_r - xr) + ns_r;
+                let kr = n_h - ks - ko;
+                let wp = binom_u128(nu_s, xp) * binom_u128(nu_o, xo) * binom_u128(nu_r, xr);
+                let wh = binom_u128(ms, ks) * binom_u128(mo, ko) * binom_u128(mr, kr);
+                wp * wh * ((known_hand_sp + ks) as u128)
+            };
+            let mut total_w = 0u128;
+            for xp in 0..=eff_p.min(nu_s) {
+                for xo in 0..=(eff_p - xp).min(nu_o) {
+                    let xr = eff_p - xp - xo;
+                    if xr > nu_r { continue; }
+                    let ms = (nu_s - xp) + ns_s;
+                    let mo = (nu_o - xo) + ns_o;
+                    let mr = (nu_r - xr) + ns_r;
+                    let ks_lo = usize::from(known_hand_sp == 0);
+                    for ks in ks_lo..=n_h.min(ms) {
+                        let ko_lo = need_cr.saturating_sub(ks).max(n_h.saturating_sub(ks + mr));
+                        let ko_hi = (n_h - ks).min(mo);
+                        for ko in ko_lo..=ko_hi {
+                            total_w += eval_weight(xp, xo, ks, ko);
+                        }
+                    }
+                }
+            }
+            if total_w > 0 {
+                let target = sample_u128_bounded(total_w, perm_seed, ctr);
+                let mut acc = 0u128;
+                let mut picked = (0usize, 0usize, 0usize, 0usize);
+                'select_guess: for xp in 0..=eff_p.min(nu_s) {
+                    for xo in 0..=(eff_p - xp).min(nu_o) {
+                        let xr = eff_p - xp - xo;
+                        if xr > nu_r { continue; }
+                        let ms = (nu_s - xp) + ns_s;
+                        let mo = (nu_o - xo) + ns_o;
+                        let mr = (nu_r - xr) + ns_r;
+                        let ks_lo = usize::from(known_hand_sp == 0);
+                        for ks in ks_lo..=n_h.min(ms) {
+                            let ko_lo = need_cr.saturating_sub(ks).max(n_h.saturating_sub(ks + mr));
+                            let ko_hi = (n_h - ks).min(mo);
+                            for ko in ko_lo..=ko_hi {
+                                acc += eval_weight(xp, xo, ks, ko);
+                                if target < acc {
+                                    picked = (xp, xo, ks, ko);
+                                    break 'select_guess;
+                                }
+                            }
+                        }
+                    }
+                }
+                let (xp, xo, ks, ko) = picked;
+                let xr = eff_p - xp - xo;
+                let kr = n_h - ks - ko;
+                deterministic_shuffle(&mut u_sp[..nu_s], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                deterministic_shuffle(&mut u_oc[..nu_o], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                deterministic_shuffle(&mut u_nc[..nu_r], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                let mut prize_cards = [CardId(0); MAX_CARDS];
+                let mut np_c = 0usize;
+                for &c in &u_sp[..xp] { prize_cards[np_c] = c; np_c += 1; }
+                for &c in &u_oc[..xo] { prize_cards[np_c] = c; np_c += 1; }
+                for &c in &u_nc[..xr] { prize_cards[np_c] = c; np_c += 1; }
+                deterministic_shuffle(&mut prize_cards[..np_c], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                let mut rem_sp = [CardId(0); MAX_CARDS];
+                let mut rem_oc = [CardId(0); MAX_CARDS];
+                let mut rem_nc = [CardId(0); MAX_CARDS];
+                let (mut nrs, mut nro, mut nrr) = (0, 0, 0);
+                for &c in &u_sp[xp..nu_s] { rem_sp[nrs] = c; nrs += 1; }
+                for &c in &s_sp[..ns_s] { rem_sp[nrs] = c; nrs += 1; }
+                for &c in &u_oc[xo..nu_o] { rem_oc[nro] = c; nro += 1; }
+                for &c in &s_oc[..ns_o] { rem_oc[nro] = c; nro += 1; }
+                for &c in &u_nc[xr..nu_r] { rem_nc[nrr] = c; nrr += 1; }
+                for &c in &s_nc[..ns_r] { rem_nc[nrr] = c; nrr += 1; }
+                deterministic_shuffle(&mut rem_sp[..nrs], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                deterministic_shuffle(&mut rem_oc[..nro], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                deterministic_shuffle(&mut rem_nc[..nrr], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                let mut hand_cards = [CardId(0); MAX_CARDS];
+                let mut nh_c = 0usize;
+                for &c in &rem_sp[..ks] { hand_cards[nh_c] = c; nh_c += 1; }
+                for &c in &rem_oc[..ko] { hand_cards[nh_c] = c; nh_c += 1; }
+                for &c in &rem_nc[..kr] { hand_cards[nh_c] = c; nh_c += 1; }
+                deterministic_shuffle(&mut hand_cards[..nh_c], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                let mut other_cards = [CardId(0); MAX_CARDS];
+                let mut no_c = 0usize;
+                for &c in &rem_sp[ks..nrs] { other_cards[no_c] = c; no_c += 1; }
+                for &c in &rem_oc[ko..nro] { other_cards[no_c] = c; no_c += 1; }
+                for &c in &rem_nc[kr..nrr] { other_cards[no_c] = c; no_c += 1; }
+                deterministic_shuffle(&mut other_cards[..no_c], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                let (mut pi, mut hi, mut oi) = (0usize, 0usize, 0usize);
+                for h in 0..n_hidden {
+                    if track_prizes && is_prize_pos[h] {
+                        pool[h] = prize_cards[pi];
+                        pi += 1;
+                    } else if is_hand_pos[h] {
+                        pool[h] = hand_cards[hi];
+                        hi += 1;
+                    } else {
+                        pool[h] = other_cards[oi];
+                        oi += 1;
+                    }
+                }
+            } else {
+                deterministic_shuffle(pool, perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+            }
+        } else if let Some((hfilter, _, hsrc)) = hand_con
+            && hand_need > 0
+            && n_filt == 0
+            && held_pos.is_none()
+            && n_h > 0
+        {
+            // Exact O(N) constructive hypergeometric sampling for pc==0 / VmConfirmTrigger
+            // Actor Hand HasZoneMatching preconditions (zero rejection loop even for min=29/58).
+            let track_prizes = n_p > 0 && n_s_init > 0;
+            let eff_p = if track_prizes { n_p } else { 0 };
+            let mut u_elig = [CardId(0); MAX_CARDS];
+            let mut u_inelig = [CardId(0); MAX_CARDS];
+            let mut s_elig = [CardId(0); MAX_CARDS];
+            let mut s_inelig = [CardId(0); MAX_CARDS];
+            let (mut n_ue, mut n_ui, mut n_se, mut n_si) = (0, 0, 0, 0);
+            for &c in pool.iter() {
+                let star = track_prizes && is_starred(c);
+                let matched = spec.def_of(c).matches_in(spec, hfilter, hsrc);
+                match (star, matched) {
+                    (false, true) => { u_elig[n_ue] = c; n_ue += 1; }
+                    (false, false) => { u_inelig[n_ui] = c; n_ui += 1; }
+                    (true, true) => { s_elig[n_se] = c; n_se += 1; }
+                    (true, false) => { s_inelig[n_si] = c; n_si += 1; }
+                }
+            }
+            let x_lo = eff_p.saturating_sub(n_ui);
+            let x_hi = eff_p.min(n_ue);
+            let mut total_w = 0u128;
+            for x in x_lo..=x_hi {
+                let m_rem = (n_ue - x) + n_se;
+                let u_rem = (n_ui - (eff_p - x)) + n_si;
+                let k_lo = hand_need.max(n_h.saturating_sub(u_rem));
+                let k_hi = n_h.min(m_rem);
+                if k_lo > k_hi { continue; }
+                let wp = binom_u128(n_ue, x) * binom_u128(n_ui, eff_p - x);
+                for k in k_lo..=k_hi {
+                    total_w += wp * binom_u128(m_rem, k) * binom_u128(u_rem, n_h - k);
+                }
+            }
+            if total_w > 0 {
+                let target = sample_u128_bounded(total_w, perm_seed, ctr);
+                let mut acc = 0u128;
+                let mut chosen = (x_lo, hand_need);
+                'select_hand: for x in x_lo..=x_hi {
+                    let m_rem = (n_ue - x) + n_se;
+                    let u_rem = (n_ui - (eff_p - x)) + n_si;
+                    let k_lo = hand_need.max(n_h.saturating_sub(u_rem));
+                    let k_hi = n_h.min(m_rem);
+                    if k_lo > k_hi { continue; }
+                    let wp = binom_u128(n_ue, x) * binom_u128(n_ui, eff_p - x);
+                    for k in k_lo..=k_hi {
+                        acc += wp * binom_u128(m_rem, k) * binom_u128(u_rem, n_h - k);
+                        if target < acc {
+                            chosen = (x, k);
+                            break 'select_hand;
+                        }
+                    }
+                }
+                let (cx, ck) = chosen;
+                deterministic_shuffle(&mut u_elig[..n_ue], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                deterministic_shuffle(&mut u_inelig[..n_ui], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                let mut prize_cards = [CardId(0); MAX_CARDS];
+                let mut np_c = 0usize;
+                for &c in &u_elig[..cx] { prize_cards[np_c] = c; np_c += 1; }
+                for &c in &u_inelig[..eff_p - cx] { prize_cards[np_c] = c; np_c += 1; }
+                deterministic_shuffle(&mut prize_cards[..np_c], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                let mut np_elig = [CardId(0); MAX_CARDS];
+                let mut np_inelig = [CardId(0); MAX_CARDS];
+                let (mut npe, mut npi) = (0usize, 0usize);
+                for &c in &u_elig[cx..n_ue] { np_elig[npe] = c; npe += 1; }
+                for &c in &s_elig[..n_se] { np_elig[npe] = c; npe += 1; }
+                for &c in &u_inelig[eff_p - cx..n_ui] { np_inelig[npi] = c; npi += 1; }
+                for &c in &s_inelig[..n_si] { np_inelig[npi] = c; npi += 1; }
+                deterministic_shuffle(&mut np_elig[..npe], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                deterministic_shuffle(&mut np_inelig[..npi], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                let mut hand_cards = [CardId(0); MAX_CARDS];
+                let mut nh_c = 0usize;
+                for &c in &np_elig[..ck] { hand_cards[nh_c] = c; nh_c += 1; }
+                for &c in &np_inelig[..n_h - ck] { hand_cards[nh_c] = c; nh_c += 1; }
+                deterministic_shuffle(&mut hand_cards[..nh_c], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                let mut other_cards = [CardId(0); MAX_CARDS];
+                let mut no_c = 0usize;
+                for &c in &np_elig[ck..npe] { other_cards[no_c] = c; no_c += 1; }
+                for &c in &np_inelig[n_h - ck..npi] { other_cards[no_c] = c; no_c += 1; }
+                deterministic_shuffle(&mut other_cards[..no_c], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                let (mut pi, mut hi, mut oi) = (0usize, 0usize, 0usize);
+                for h in 0..n_hidden {
+                    if track_prizes && is_prize_pos[h] {
+                        pool[h] = prize_cards[pi];
+                        pi += 1;
+                    } else if is_hand_pos[h] {
+                        pool[h] = hand_cards[hi];
+                        hi += 1;
+                    } else {
+                        pool[h] = other_cards[oi];
+                        oi += 1;
+                    }
+                }
+            } else {
+                deterministic_shuffle(pool, perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+            }
+        } else if n_p > 0 && n_s_init > 0 && n_filt > 0
             && let Some((filter, source_species, _)) = top_pick_filter
         {
-            fn binom_u128(n: usize, k: usize) -> u128 {
-                if k > n {
-                    return 0;
-                }
-                let k = k.min(n - k);
-                let mut acc = 1u128;
-                for i in 1..=k {
-                    acc = acc * (n - k + i) as u128 / i as u128;
-                }
-                acc
-            }
             let matches_f = |c: CardId| spec.def_of(c).matches_filter_from(filter, source_species);
             let mut u_elig = [CardId(0); MAX_CARDS];
             let mut u_inelig = [CardId(0); MAX_CARDS];

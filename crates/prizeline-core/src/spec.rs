@@ -1287,6 +1287,24 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
     for &cond in prog.preconditions.iter().chain(&prog.any_preconditions) {
         validate_condition(cond)?;
     }
+    let filtered_hand_preconds = prog
+        .preconditions
+        .iter()
+        .filter(|&&c| {
+            matches!(
+                c,
+                Condition::HasZoneMatching {
+                    seat: RelSeat::Actor,
+                    zone: PickZone::Hand,
+                    filter,
+                    min,
+                } if min > 0 && filter != CardFilter::Any
+            )
+        })
+        .count();
+    if filtered_hand_preconds > 1 {
+        return Err("program cannot contain multiple filtered Actor Hand HasZoneMatching preconditions");
+    }
 
     // Union of reveal states reaching each PC. Forward edges make a single pass exact.
     const CLOSED: u8 = 1;

@@ -681,3 +681,212 @@ fn r17_w2_w3_pc0_hand_precondition_preserved_under_opponent_sampling() {
         .is_err()
     );
 }
+
+#[test]
+fn r17_v2_f1_f2_f3_constructive_hand_precondition_sampling() {
+    // F1: GuessHiddenStat stage 2 preserves the item's HasZoneMatching(Hand, AnyCreature, 2) precondition.
+    {
+        let proto = expansion_spec(vec![]);
+        let mut catalog = proto.card_defs.clone();
+        catalog[3].trainer_kind = Some(TrainerKind::Item);
+        catalog[3].trainer_program = Some(ProgramId(0));
+        let deck = &proto.card_to_def[..usize::from(proto.format.deck_size_per_seat)];
+        let sp = MatchSpec::with_programs(
+            proto.format,
+            catalog,
+            vec![CompiledProgram::from_instrs(
+                vec![Condition::HasZoneMatching {
+                    seat: RelSeat::Actor,
+                    zone: PickZone::Hand,
+                    filter: CardFilter::AnyCreature,
+                    min: 2,
+                }],
+                vec![Instr::GuessHiddenStat, Instr::Halt],
+            )],
+            deck,
+            deck,
+        )
+        .unwrap();
+        let mut s = ready_main_state(&sp, 3);
+        while let Some(c) = s.pop_pile_front(hand_pile(A)) {
+            s.push_pile_back(deck_pile(A), c, Zone::Deck, 0);
+        }
+        move_def_deck_to_hand(&mut s, &sp, A, CardDefId(3));
+        move_def_deck_to_hand(&mut s, &sp, A, CardDefId(0));
+        move_def_deck_to_hand(&mut s, &sp, A, CardDefId(1));
+        move_def_deck_to_hand(&mut s, &sp, A, CardDefId(2));
+        s.apply_action(&sp, Action::PlayTrainer { def_id: CardDefId(3) })
+            .unwrap();
+        s.apply_action(&sp, Action::ChooseCardDef { def_id: CardDefId(0) })
+            .unwrap();
+        assert_eq!(s.chooser(), V);
+        let expected_view = s.player_view(&sp, V);
+        for nonce in 0..64u64 {
+            let w = s.clone_with_permuted_hidden(&sp, V, nonce);
+            w.verify_invariants().unwrap();
+            assert_eq!(w.player_view(&sp, V), expected_view);
+            let mut creatures = 0usize;
+            let mut cur = w.piles[hand_pile(A)].head;
+            while cur != NONE_U8 {
+                if sp.def_of(CardId(cur)).supertype == crate::Supertype::Creature {
+                    creatures += 1;
+                }
+                cur = w.cards[cur as usize].next;
+            }
+            assert!(creatures >= 2, "nonce={nonce} dropped below 2 creatures: {creatures}");
+        }
+    }
+
+    // F2: Optional VmConfirmTrigger preserves HasZoneMatching(Hand, AnyCreature, 1) across sampling.
+    {
+        let proto = expansion_spec(vec![]);
+        let mut catalog = proto.card_defs.clone();
+        catalog[0].trigger = Some(crate::bytecode::TriggerDef {
+            kind: crate::TriggerKind::OnBenchFromHand,
+            optional: true,
+            named_group_bit: None,
+            program: ProgramId(0),
+        });
+        let deck = &proto.card_to_def[..usize::from(proto.format.deck_size_per_seat)];
+        let sp = MatchSpec::with_programs(
+            proto.format,
+            catalog,
+            vec![CompiledProgram::from_instrs(
+                vec![Condition::HasZoneMatching {
+                    seat: RelSeat::Actor,
+                    zone: PickZone::Hand,
+                    filter: CardFilter::AnyCreature,
+                    min: 1,
+                }],
+                vec![Instr::GuessHiddenStat, Instr::Halt],
+            )],
+            deck,
+            deck,
+        )
+        .unwrap();
+        let mut s = ready_main_state(&sp, 5);
+        while let Some(c) = s.pop_pile_front(hand_pile(A)) {
+            s.push_pile_back(deck_pile(A), c, Zone::Deck, 0);
+        }
+        move_def_deck_to_hand(&mut s, &sp, A, CardDefId(0));
+        move_def_deck_to_hand(&mut s, &sp, A, CardDefId(1));
+        move_def_deck_to_hand(&mut s, &sp, A, CardDefId(2));
+        move_def_deck_to_hand(&mut s, &sp, A, CardDefId(4));
+        s.apply_action(&sp, Action::PlayBasicToBench { def_id: CardDefId(0) })
+            .unwrap();
+        assert_eq!(s.prompt_kind(), PromptKind::VmConfirmTrigger);
+        let expected_view = s.player_view(&sp, V);
+        for nonce in 0..64u64 {
+            let mut w = s.clone_with_permuted_hidden(&sp, V, nonce);
+            w.verify_invariants().unwrap();
+            assert_eq!(w.player_view(&sp, V), expected_view);
+            w.apply_action(&sp, Action::ChooseCount { count: 1 }).unwrap();
+            let legal = w.legal_actions(&sp);
+            assert!(
+                !legal.as_slice().contains(&Action::Done)
+                    && legal.as_slice().iter().any(|a| matches!(a, Action::ChooseCardDef { .. })),
+                "nonce={nonce} fell back to Done after accepting trigger: {legal:?}"
+            );
+        }
+    }
+
+    // F3: High-minimum guard (29 of 58 concealed cards, 1 / C(58,29) ~ 3e-17) samples in O(N).
+    {
+        let mut format = crate::spec::FormatConfig::STANDARD_2026_02;
+        format.opening_hand_size = 30;
+        let mut item = trainer_card(2, 13, TrainerKind::Item, None);
+        item.trainer_program = Some(ProgramId(0));
+        let catalog = vec![
+            base_creature(0, 11, Stage::Basic, Element::Fire, 100),
+            CardDef::basic_energy(CardDefId(1), 12, Element::Fire),
+            item,
+        ];
+        // P0 deck: 30 creatures (0), 29 energies (1), 1 item (2); P1 deck: 60 creatures.
+        let mut p0_deck = [CardDefId(1); 60];
+        for slot in p0_deck.iter_mut().take(30) {
+            *slot = CardDefId(0);
+        }
+        p0_deck[30] = CardDefId(2);
+        let p1_deck = [CardDefId(0); 60];
+        let sp = MatchSpec::with_programs(
+            format,
+            catalog,
+            vec![CompiledProgram::from_instrs(
+                vec![Condition::HasZoneMatching {
+                    seat: RelSeat::Actor,
+                    zone: PickZone::Hand,
+                    filter: CardFilter::AnyCreature,
+                    min: 29,
+                }],
+                vec![Instr::GuessHiddenStat, Instr::Halt],
+            )],
+            &p0_deck,
+            &p1_deck,
+        )
+        .unwrap();
+        let mut s = ready_main_state(&sp, 11);
+        while let Some(c) = s.pop_pile_front(hand_pile(A)) {
+            s.push_pile_back(deck_pile(A), c, Zone::Deck, 0);
+        }
+        // Put 1 item + all 29 remaining creatures in P0's hand (other 29 energies split across deck+prizes).
+        move_def_deck_to_hand(&mut s, &sp, A, CardDefId(2));
+        for _ in 0..29 {
+            let mut found = None;
+            let mut cur = s.piles[deck_pile(A)].head;
+            while cur != NONE_U8 {
+                if sp.def_id_of(CardId(cur)) == CardDefId(0) {
+                    found = Some((deck_pile(A), CardId(cur)));
+                    break;
+                }
+                cur = s.cards[cur as usize].next;
+            }
+            if found.is_none() {
+                let mut cur = s.piles[prize_pile(A)].head;
+                while cur != NONE_U8 {
+                    if sp.def_id_of(CardId(cur)) == CardDefId(0) {
+                        found = Some((prize_pile(A), CardId(cur)));
+                        break;
+                    }
+                    cur = s.cards[cur as usize].next;
+                }
+            }
+            let (pile, cid) = found.expect("remaining creature");
+            s.remove_from_pile(pile, cid);
+            s.push_pile_back(hand_pile(A), cid, Zone::Hand, REVEAL_P0);
+        }
+        // Top up prize pile back to 6 from deck so invariants hold.
+        while s.piles[prize_pile(A)].len < 6 {
+            let c = s.pop_pile_front(deck_pile(A)).unwrap();
+            s.push_pile_back(prize_pile(A), c, Zone::Prizes, 0);
+        }
+        s.verify_invariants().unwrap();
+        s.apply_action(&sp, Action::PlayTrainer { def_id: CardDefId(2) })
+            .unwrap();
+        assert_eq!(s.phase(), Phase::AwaitPrompt);
+        let expected_view = s.player_view(&sp, V);
+        for nonce in 0..16u64 {
+            let w = s.clone_with_permuted_hidden(&sp, V, nonce);
+            w.verify_invariants().unwrap();
+            assert_eq!(w.player_view(&sp, V), expected_view);
+            let mut creatures = 0usize;
+            let mut cur = w.piles[hand_pile(A)].head;
+            while cur != NONE_U8 {
+                if sp.def_of(CardId(cur)).supertype == crate::Supertype::Creature {
+                    creatures += 1;
+                }
+                cur = w.cards[cur as usize].next;
+            }
+            assert_eq!(creatures, 29, "nonce={nonce}");
+        }
+        // Also verify stage 2 (announced species) with min=29 completes instantly in O(N).
+        s.apply_action(&sp, Action::ChooseCardDef { def_id: CardDefId(0) })
+            .unwrap();
+        assert_eq!(s.chooser(), V);
+        let stage2_view = s.player_view(&sp, V);
+        for nonce in 0..16u64 {
+            let w = s.clone_with_permuted_hidden(&sp, V, nonce);
+            w.verify_invariants().unwrap();
+            assert_eq!(w.player_view(&sp, V), stage2_view);
+        }
+    }
+}
