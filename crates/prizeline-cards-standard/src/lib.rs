@@ -24,6 +24,16 @@ pub mod tier3i_rocket_core;
 pub mod tier3j_trainers_and_techs;
 pub mod tier3k_hop_iono_lightning;
 pub mod tier3l_mega_and_misc_techs;
+pub mod tier4a_rocket_and_festival_m7b;
+pub mod tier4b_special_energy_and_checkup_m7b;
+pub mod tier4c_arboliva_okidogi_lopunny_gengar;
+pub mod tier4d_chandelure_noctowl_eevee_trainers;
+pub mod tier4e_bellibolt_dragonite_hydreigon_abomasnow;
+pub mod tier4f_archaludon_mamoswine_doublade_cinccino;
+pub mod tier4g_decidueye_palafin_eelektross_sinistcha;
+pub mod tier4h_azumarill_slaking_slowking;
+pub mod tier4i_misc_basics_and_evos;
+pub mod tier4j_remaining_trainers;
 pub mod worlds_2026;
 
 pub use author::compile_standard_card_pool;
@@ -1426,6 +1436,56 @@ const SHARDS: &[CardShard] = &[
         entries: tier3l_mega_and_misc_techs::ENTRIES,
         aliases: tier3l_mega_and_misc_techs::PRINTING_ALIASES,
         author_card: tier3l_mega_and_misc_techs::author_card,
+    },
+    CardShard {
+        entries: tier4a_rocket_and_festival_m7b::ENTRIES,
+        aliases: tier4a_rocket_and_festival_m7b::PRINTING_ALIASES,
+        author_card: tier4a_rocket_and_festival_m7b::author_card,
+    },
+    CardShard {
+        entries: tier4b_special_energy_and_checkup_m7b::ENTRIES,
+        aliases: tier4b_special_energy_and_checkup_m7b::PRINTING_ALIASES,
+        author_card: tier4b_special_energy_and_checkup_m7b::author_card,
+    },
+    CardShard {
+        entries: tier4c_arboliva_okidogi_lopunny_gengar::ENTRIES,
+        aliases: tier4c_arboliva_okidogi_lopunny_gengar::PRINTING_ALIASES,
+        author_card: tier4c_arboliva_okidogi_lopunny_gengar::author_card,
+    },
+    CardShard {
+        entries: tier4d_chandelure_noctowl_eevee_trainers::ENTRIES,
+        aliases: tier4d_chandelure_noctowl_eevee_trainers::PRINTING_ALIASES,
+        author_card: tier4d_chandelure_noctowl_eevee_trainers::author_card,
+    },
+    CardShard {
+        entries: tier4e_bellibolt_dragonite_hydreigon_abomasnow::ENTRIES,
+        aliases: tier4e_bellibolt_dragonite_hydreigon_abomasnow::PRINTING_ALIASES,
+        author_card: tier4e_bellibolt_dragonite_hydreigon_abomasnow::author_card,
+    },
+    CardShard {
+        entries: tier4f_archaludon_mamoswine_doublade_cinccino::ENTRIES,
+        aliases: tier4f_archaludon_mamoswine_doublade_cinccino::PRINTING_ALIASES,
+        author_card: tier4f_archaludon_mamoswine_doublade_cinccino::author_card,
+    },
+    CardShard {
+        entries: tier4g_decidueye_palafin_eelektross_sinistcha::ENTRIES,
+        aliases: tier4g_decidueye_palafin_eelektross_sinistcha::PRINTING_ALIASES,
+        author_card: tier4g_decidueye_palafin_eelektross_sinistcha::author_card,
+    },
+    CardShard {
+        entries: tier4h_azumarill_slaking_slowking::ENTRIES,
+        aliases: tier4h_azumarill_slaking_slowking::PRINTING_ALIASES,
+        author_card: tier4h_azumarill_slaking_slowking::author_card,
+    },
+    CardShard {
+        entries: tier4i_misc_basics_and_evos::ENTRIES,
+        aliases: tier4i_misc_basics_and_evos::PRINTING_ALIASES,
+        author_card: tier4i_misc_basics_and_evos::author_card,
+    },
+    CardShard {
+        entries: tier4j_remaining_trainers::ENTRIES,
+        aliases: tier4j_remaining_trainers::PRINTING_ALIASES,
+        author_card: tier4j_remaining_trainers::author_card,
     },
 ];
 
