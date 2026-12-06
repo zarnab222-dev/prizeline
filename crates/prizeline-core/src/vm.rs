@@ -1075,7 +1075,13 @@ impl MatchState {
                     let target = resolve_seat(actor, seat);
                     let mut moved = 0u8;
                     while let Some(cid) = self.pop_pile_front(hand_pile(target)) {
-                        self.push_pile_back(shuffle_buf_pile(target), cid, Zone::TempReveal, 0);
+                        self.push_pile_back(
+                            shuffle_buf_pile(target),
+                            cid,
+                            Zone::TempReveal,
+                            crate::state::REVEAL_OWNER_KNOWN_NOT_PRIZE
+                                | crate::state::REVEAL_OWNER_KNOWN_BOTTOM_A,
+                        );
                         moved = moved.saturating_add(1);
                     }
                     let top = self.top_frame_mut().expect("vm frame");
@@ -3586,6 +3592,7 @@ impl MatchState {
             ChanceKind::ShuffleHandToBottom => {
                 let target = Seat::from_u8(frame_copy.flags[4]);
                 let buf = shuffle_buf_pile(target);
+                let buf_len = self.piles[buf].len;
                 self.shuffle_pile(buf, Zone::TempReveal, RngDomain::DeckShuffle);
                 let tail = self.piles[deck_pile(target)].tail;
                 let prev_bottom_tag = if tail != NONE_U8 {
@@ -3608,7 +3615,9 @@ impl MatchState {
                     self.cards[cid.0 as usize].reveal_mask &=
                         !crate::state::REVEAL_OWNER_KNOWN_BOTTOM_MASK;
                     let mut out_mask = cur_mask & crate::state::REVEAL_OWNER_KNOWN_NOT_PRIZE;
-                    if has_bottom {
+                    if buf_len == 1 {
+                        out_mask |= reveal_bit_for(target);
+                    } else if has_bottom {
                         out_mask |= next_bottom_tag;
                     }
                     self.push_pile_back(deck_pile(target), cid, Zone::Deck, out_mask);
@@ -10148,6 +10157,34 @@ mod tests {
                     "opponent resampling must clear owner bottom-group bits"
                 );
             }
+        }
+        // Verify physically separated BB | known-singleton | BB runs never merge across the singleton,
+        // AND ShuffleHandToBottomDeck tags its bottom group so owner resampling keeps it at the bottom!
+        let single_card = st_two.pop_pile_front(deck_pile(Seat::P0)).unwrap();
+        st_two.push_pile_back(
+            deck_pile(Seat::P0),
+            single_card,
+            Zone::Deck,
+            reveal_bit_for(Seat::P0) | crate::state::REVEAL_OWNER_KNOWN_NOT_PRIZE,
+        );
+        let h1 = st_two.pop_pile_front(deck_pile(Seat::P0)).unwrap();
+        let h2 = st_two.pop_pile_front(deck_pile(Seat::P0)).unwrap();
+        st_two.push_pile_back(hand_pile(Seat::P0), h1, Zone::Hand, reveal_bit_for(Seat::P0));
+        st_two.push_pile_back(hand_pile(Seat::P0), h2, Zone::Hand, reveal_bit_for(Seat::P0));
+        let spec_sh = expansion_spec(vec![Instr::ShuffleHandToBottomDeck {
+            seat: RelSeat::Actor,
+        }]);
+        run_main_program(&mut st_two, &spec_sh);
+        st_two.apply_chance(&spec_sh, 0).unwrap();
+        for seed in 1..=10u64 {
+            let resampled = st_two.clone_with_permuted_hidden(&spec_s, Seat::P0, seed);
+            let mut order = [CardId(0); MAX_CARDS];
+            let n = resampled.collect_pile(deck_pile(Seat::P0), &mut order);
+            assert_eq!(order[n - 3], single_card, "known singleton stays fixed between bottom runs");
+            let g2 = &order[n - 5..n - 3];
+            let g_hand = &order[n - 2..n];
+            assert!(g2.contains(&c2) && g2.contains(&c3), "pre-singleton group never crosses singleton");
+            assert!(g_hand.contains(&h1) && g_hand.contains(&h2), "ShuffleHandToBottomDeck group stays at bottom");
         }
         assert_opp_noninterference(&st_two, &spec_s, Seat::P1);
         st_two.verify_invariants().unwrap();

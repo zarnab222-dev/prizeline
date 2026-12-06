@@ -2282,6 +2282,7 @@ impl MatchState {
         let mut is_prize_pos = [false; MAX_CARDS];
         let mut bottom_hidden = [CardId(0); MAX_CARDS];
         let mut bottom_tags = [0u8; MAX_CARDS];
+        let mut bottom_pos = [0usize; MAX_CARDS];
         let mut n_bottom = 0usize;
         let mut positions = [(CardId(0), 0u8); MAX_CARDS];
         let mut ends = [0; MAX_PILES];
@@ -2300,6 +2301,7 @@ impl MatchState {
                     {
                         bottom_hidden[n_bottom] = card;
                         bottom_tags[n_bottom] = btag;
+                        bottom_pos[n_bottom] = n - 1;
                         n_bottom += 1;
                     } else {
                         hidden[n_hidden] = card;
@@ -2310,12 +2312,15 @@ impl MatchState {
             }
             ends[i] = n;
         }
-        // Shuffle each contiguous bottom-group run strictly within its own run boundaries.
+        // Shuffle each physically contiguous bottom-group run strictly within its own boundaries.
         let mut run_start = 0usize;
         while run_start < n_bottom {
             let tag = bottom_tags[run_start];
             let mut run_end = run_start + 1;
-            while run_end < n_bottom && bottom_tags[run_end] == tag {
+            while run_end < n_bottom
+                && bottom_tags[run_end] == tag
+                && bottom_pos[run_end] == bottom_pos[run_end - 1] + 1
+            {
                 run_end += 1;
             }
             if run_end - run_start > 1 {
