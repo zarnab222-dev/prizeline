@@ -717,6 +717,7 @@ impl ReferenceOracle {
             },
             own_pending_top: Vec::new(),
             own_deck_known_bottom_groups: self.deck_known_bottom_groups(viewer, viewer),
+            own_pending_bottom: Vec::new(),
             own_prizes_len: self.prizes[viewer as usize].len() as u8,
             own_discard,
             own_lost,

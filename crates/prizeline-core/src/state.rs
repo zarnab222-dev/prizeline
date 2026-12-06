@@ -895,6 +895,33 @@ impl MatchState {
         }
     }
 
+    /// Consume one matching `BOTTOM_GROUP_MEMBER_PUBLIC` mark when a non-marked duplicate
+    /// from the same partial bottom group is publicly discarded from deck, so physical copy
+    /// order never leaks into `opp_deck_known_bottom_groups`.
+    pub(crate) fn on_public_deck_pop(&mut self, spec: &MatchSpec, seat: Seat, cid: CardId) {
+        let flags = self.cards[cid.0 as usize].flags;
+        let gid = flags & BOTTOM_GROUP_ID_MASK;
+        if gid == 0 || (flags & (BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC)) != 0 {
+            return;
+        }
+        let target_def = spec.def_id_of(cid);
+        let mut cur = self.piles[deck_pile(seat)].head;
+        while cur != NONE_U8 {
+            let row = &mut self.cards[cur as usize];
+            if (row.flags & BOTTOM_GROUP_ID_MASK) == gid
+                && (row.flags & BOTTOM_GROUP_MEMBER_PUBLIC) != 0
+                && spec.def_id_of(CardId(cur)) == target_def
+            {
+                row.flags &= !BOTTOM_GROUP_MEMBER_PUBLIC;
+                if self.header.turn > 0 {
+                    row.reveal_mask |= REVEAL_KNOWN_NOT_PRIZE;
+                }
+                break;
+            }
+            cur = row.next;
+        }
+    }
+
     /// Strip opponent-visible bottom-group tags for any group touched by a private deck pop,
     /// preserving `REVEAL_KNOWN_NOT_PRIZE` so private draws never reveal which member left deck.
     pub(crate) fn on_private_deck_pop(&mut self, seat: Seat, cid: CardId) {
@@ -2721,7 +2748,8 @@ impl MatchState {
                             .next()
                             .expect("one replacement per known-bottom position");
                         let c_mask = self.cards[c.0 as usize].reveal_mask;
-                        (c, c_mask, bgroup)
+                        let c_flags = self.cards[c.0 as usize].flags;
+                        (c, c_mask, c_flags)
                     } else {
                         let c = *replacements
                             .next()

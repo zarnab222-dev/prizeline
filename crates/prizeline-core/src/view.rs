@@ -207,6 +207,8 @@ pub struct PlayerView {
     pub own_pending_top: Vec<CardDefId>,
     /// Known deck cards/groups below `own_deck_known_top`: `(pos_from_top, span_len, sorted_defs)`.
     pub own_deck_known_bottom_groups: Vec<(u8, u8, Vec<CardDefId>)>,
+    /// Owner's own cards currently queued in `shuffle_buf_pile` awaiting bottom shuffle.
+    pub own_pending_bottom: Vec<CardDefId>,
     pub own_prizes_len: u8,
     pub own_discard: Vec<CardDefId>,
     pub own_lost: Vec<CardDefId>,
@@ -351,6 +353,7 @@ impl PlayerView {
         }
         if !self.own_deck_known_bottom_groups.is_empty()
             || !self.opp_deck_known_bottom_groups.is_empty()
+            || !self.own_pending_bottom.is_empty()
             || !self.opp_pending_bottom_revealed.is_empty()
         {
             h.write_u8(0xA9);
@@ -366,6 +369,13 @@ impl PlayerView {
                     for &d in defs {
                         h.write_u16(d.0);
                     }
+                }
+            }
+            if !self.own_pending_bottom.is_empty() {
+                h.write_u8(0xAB);
+                h.write_u8(self.own_pending_bottom.len() as u8);
+                for &d in &self.own_pending_bottom {
+                    h.write_u16(d.0);
                 }
             }
             if !self.opp_pending_bottom_revealed.is_empty() {
@@ -536,6 +546,7 @@ impl MatchState {
             },
             own_pending_top: self.pending_top(spec, viewer).map(|c| spec.def_id_of(c)).collect(),
             own_deck_known_bottom_groups: self.known_deck_bottom_groups(spec, viewer, viewer),
+            own_pending_bottom: self.pile_defs_sorted(spec, crate::state::shuffle_buf_pile(viewer)),
             own_prizes_len: self.piles[prize_pile(viewer)].len,
             own_discard,
             own_lost,

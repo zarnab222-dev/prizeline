@@ -1496,9 +1496,21 @@ impl MatchState {
                     }
                     self.advance_vm_pc();
                 }
-                Instr::TopDeckPick { look, .. } | Instr::BottomDeckPick { look, .. } => {
+                Instr::TopDeckPick {
+                    look,
+                    min,
+                    filter,
+                    ..
+                }
+                | Instr::BottomDeckPick {
+                    look,
+                    min,
+                    filter,
+                    ..
+                } => {
                     self.top_frame_mut().expect("vm frame").flags[4] = 0;
                     let from_bottom = matches!(ins, Instr::BottomDeckPick { .. });
+                    let mut all_match = true;
                     for _ in 0..look {
                         let popped = if from_bottom {
                             self.pop_pile_back(deck_pile(actor))
@@ -1508,6 +1520,12 @@ impl MatchState {
                         let Some(card) = popped else {
                             break;
                         };
+                        if !spec
+                            .def_of(card)
+                            .matches_filter_from(filter, self.vm_source_species(spec))
+                        {
+                            all_match = false;
+                        }
                         self.on_private_deck_pop(actor, card);
                         // Keep the held cards in their original deck order so the
                         // unpicked rest returns to the bottom unchanged. Preserve public
@@ -1529,7 +1547,10 @@ impl MatchState {
                             );
                         }
                     }
-                    if self.piles[reveal_pile(actor)].len > 0 {
+                    let looked = self.piles[reveal_pile(actor)].len;
+                    if looked > 0 {
+                        self.top_frame_mut().expect("vm frame").flags[5] =
+                            u8::from(all_match && min >= looked);
                         self.prompt_vm(actor, PromptKind::VmChooseCardDef, 1);
                         return;
                     }
@@ -1926,6 +1947,7 @@ impl MatchState {
                         let Some(cid) = self.pop_pile_front(deck_pile(target)) else {
                             break;
                         };
+                        self.on_public_deck_pop(spec, target, cid);
                         self.push_pile_back(
                             discard_pile(target),
                             cid,
@@ -2886,16 +2908,21 @@ impl MatchState {
                     }
                     match dest {
                         PickDest::ActorHand => {
-                            let sole_pub = if !reveal_public
-                                && picked == 0
-                                && self.piles[reveal_pile(actor)].len == 0
-                            {
+                            let must_take_all = frame_copy.flags[5] != 0;
+                            let sole_card =
+                                picked == 0 && self.piles[reveal_pile(actor)].len == 0;
+                            let keep_pub = if reveal_public {
+                                REVEAL_PUBLIC
+                            } else if must_take_all || sole_card {
                                 self.cards[card.0 as usize].reveal_mask & REVEAL_PUBLIC
                             } else {
+                                // Private split across hand and remaining looked-at cards:
+                                // strip REVEAL_PUBLIC immediately on remaining looked-at cards
+                                // so mid-prompt opponent resampling never pins the unpicked card.
+                                self.conceal_public_in_pile(reveal_pile(actor));
                                 0
                             };
-                            let mask = reveal_bit_for(actor)
-                                | if reveal_public { REVEAL_PUBLIC } else { sole_pub };
+                            let mask = reveal_bit_for(actor) | keep_pub;
                             self.push_pile_back(hand_pile(actor), card, Zone::Hand, mask);
                         }
                         PickDest::AttachToHost => {
@@ -2978,16 +3005,17 @@ impl MatchState {
                     if reveal_public {
                         self.record_public_event(PUB_EVENT_SEARCH_REVEAL, actor, def_id);
                     }
-                    let sole_pub = if !reveal_public
-                        && picked == 0
-                        && self.piles[reveal_pile(actor)].len == 0
-                    {
+                    let must_take_all = frame_copy.flags[5] != 0;
+                    let sole_card = picked == 0 && self.piles[reveal_pile(actor)].len == 0;
+                    let keep_pub = if reveal_public {
+                        REVEAL_PUBLIC
+                    } else if must_take_all || sole_card {
                         self.cards[card.0 as usize].reveal_mask & REVEAL_PUBLIC
                     } else {
+                        self.conceal_public_in_pile(reveal_pile(actor));
                         0
                     };
-                    let mask = reveal_bit_for(actor)
-                        | if reveal_public { REVEAL_PUBLIC } else { sole_pub };
+                    let mask = reveal_bit_for(actor) | keep_pub;
                     self.push_pile_back(hand_pile(actor), card, Zone::Hand, mask);
                     picked += 1;
                     self.top_frame_mut().expect("vm frame").flags[4] = picked;
@@ -3712,6 +3740,20 @@ impl MatchState {
                 self.run_vm_loop(spec);
             }
             _ => unreachable!("unexpected VM chance kind"),
+        }
+    }
+
+    fn conceal_public_in_pile(&mut self, pile_idx: usize) {
+        let mut cur = self.piles[pile_idx].head;
+        while cur != NONE_U8 {
+            let row = &mut self.cards[cur as usize];
+            if (row.reveal_mask & REVEAL_PUBLIC) != 0 {
+                row.reveal_mask &= !REVEAL_PUBLIC;
+                if self.header.turn > 0 {
+                    row.reveal_mask |= crate::state::REVEAL_KNOWN_NOT_PRIZE;
+                }
+            }
+            cur = row.next;
         }
     }
 
