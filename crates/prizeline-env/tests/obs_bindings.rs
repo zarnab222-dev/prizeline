@@ -222,6 +222,7 @@ fn f4_stadium_ability_binds_to_the_stadium_row() {
     let mut pool = synthetic_card_pool();
     pool.card_defs[FX_STADIUM_WARD.0 as usize].stadium_ability = Some(AbilityDef {
         named_group_bit: None,
+        unlimited_per_turn: false,
         requires_opp_ko_last_turn: false,
         is_self_ko: false,
         effect: SimpleEffect::Draw { count: 1 },
@@ -323,6 +324,56 @@ fn f4_opponent_energy_choice_binds_to_the_selected_host() {
         bound, 2,
         "fire and water options both bound to the selected host"
     );
+}
+
+#[test]
+fn host_energy_payments_bind_the_actual_attachment_and_track_remaining_units() {
+    for moving in [false, true] {
+        let mut pool = synthetic_card_pool();
+        let payment = if moving {
+            Instr::MoveHostEnergyUnitsToChosenBench { units: 2 }
+        } else {
+            Instr::DiscardHostEnergyByUnits { min_units: 2 }
+        };
+        let pid = ProgramId(pool.programs.len() as u16);
+        pool.programs.push(CompiledProgram::from_instrs(vec![], vec![payment, Instr::Halt]));
+        pool.card_defs[FX_BASIC_DRAWER.0 as usize].ability = Some(AbilityDef {
+            program: Some(pid),
+            ..AbilityDef::new(SimpleEffect::Draw { count: 1 })
+        });
+        let layout = Layout {
+            slots: vec![
+                (0, FX_BASIC_FIRE, vec![FX_FIRE_ENERGY], vec![], 0),
+                (1, FX_BASIC_DRAWER, vec![FX_FIRE_ENERGY, FX_FIRE_ENERGY], vec![], 0),
+                (2, FX_BASIC_WATER, vec![FX_FIRE_ENERGY], vec![], 0),
+                (9, FX_BASIC_WATER, vec![], vec![], 0),
+            ],
+            stadium: None,
+            hand0: vec![FX_FIRE_ENERGY],
+        };
+        let (spec, mut state, ext) = world(&pool, &layout);
+        state.apply_action(&spec, Action::UseAbility { slot: 1 }).unwrap();
+        if moving {
+            state.apply_action(&spec, Action::ChooseSlot { slot: 2 }).unwrap();
+        }
+        let p = packer(&pool, ObsMode::NativePlayerView);
+        for units in [2, 1] {
+            let obs = encode(&p, &spec, &state, &ext);
+            let bodies = offset(&obs, Family::F2);
+            assert_eq!(obs.counts[Family::F4 as usize], 1);
+            let src = cell(&p, &obs, S::F4SrcRow, 0) as usize - offset(&obs, Family::F1b);
+            assert_eq!(cell(&p, &obs, S::F1bParentRow, src), (bodies + 1) as f64);
+            let dst = if moving { (bodies + 2) as f64 } else { -1.0 };
+            assert_eq!(cell(&p, &obs, S::F4TgtRow, 0), dst);
+            assert_eq!(cell(&p, &obs, S::PromptSrcSlot, 8), (bodies + 1) as f64);
+            assert_eq!(valid(&p, &obs, S::PromptDstSlot, 8), f64::from(moving));
+            assert_eq!(cell(&p, &obs, S::PromptRemainingEnergyUnits, 8), f64::from(units));
+            assert_eq!(valid(&p, &obs, S::PromptRemainingEnergyUnits, 8), 1.0);
+            assert_eq!(cell(&p, &obs, S::PromptRemainingEnergyCards, 8), f64::from(units));
+            state.apply_action(&spec, Action::ChooseCardDef { def_id: FX_FIRE_ENERGY }).unwrap();
+        }
+        assert_eq!(state.prompt_remaining_energy_units(&spec), None);
+    }
 }
 
 #[test]

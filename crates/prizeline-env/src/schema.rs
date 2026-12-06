@@ -355,6 +355,8 @@ semantic_fields! {
     // fields only ever go here.
     // SELECTION context-card id. Written by the served live mask only.
     SelectContextCard => F5Id, F5IdValid;
+    PromptRemainingEnergyUnits => F5Num, F5NumValid;
+    PromptRemainingEnergyCards => F5Num, F5NumValid;
 }
 
 /// `zone` column codes for `f1a/f1b/f2` rows.
@@ -527,8 +529,16 @@ impl SchemaDescriptor {
         let mut field_slots = Vec::with_capacity(SemanticField::COUNT);
         for &field in SemanticField::ALL {
             let arr = field.reference_array();
-            let col = next_col[arr as usize];
-            next_col[arr as usize] += 1;
+            // RESOLUTION can reuse columns 0 and 1 (READOUT fields on a different row).
+            let col = match field {
+                SemanticField::PromptRemainingEnergyUnits => 0,
+                SemanticField::PromptRemainingEnergyCards => 1,
+                _ => {
+                    let col = next_col[arr as usize];
+                    next_col[arr as usize] += 1;
+                    col
+                }
+            };
             let valid_col_idx = if let Some(valid) = field.reference_valid_array() {
                 // Valid arrays mirror their value array column-for-column.
                 debug_assert_eq!(valid.family(), arr.family());

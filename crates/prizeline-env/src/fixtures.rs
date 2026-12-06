@@ -47,6 +47,7 @@ const fn creature(
 ) -> CardDef {
     CardDef {
         hand_bench_condition: None,
+        allow_turn_one_first_supporter: false,
         is_combined_stadium: false,
         id,
         species_id: id.0,
@@ -86,6 +87,7 @@ const fn trainer(
 ) -> CardDef {
     CardDef {
         hand_bench_condition: None,
+        allow_turn_one_first_supporter: false,
         is_combined_stadium: false,
         id,
         species_id: id.0,
@@ -181,6 +183,7 @@ pub fn synthetic_card_defs() -> Vec<CardDef> {
             [atk(EnergyCost::colorless(1), 10, AttackEffect::None), None],
             Some(AbilityDef {
                 named_group_bit: None,
+                unlimited_per_turn: false,
                 requires_opp_ko_last_turn: false,
                 is_self_ko: false,
                 effect: SimpleEffect::Draw { count: 1 },

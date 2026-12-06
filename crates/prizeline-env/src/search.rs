@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use prizeline_core::{
-    MAX_CARDS, MatchSpec, MatchState, Phase, RngDomain, SettledMainSnapshot, StepOutcome,
+    MAX_CARDS, MatchSpec, MatchState, Phase, RngDomain, SettledMainHistory, SettledMainSnapshot, StepOutcome,
     keyed_u64,
 };
 
@@ -151,8 +151,22 @@ impl SearchPool {
         snapshot: &SettledMainSnapshot<'_>,
     ) -> Result<i64, EnvError> {
         let spec = Arc::new(self.cards.match_spec(decks_def)?);
-        let (st, ext) =
-            MatchState::from_settled_main_snapshot(&spec, snapshot).map_err(EnvError::Invariant)?;
+        let (st, ext) = MatchState::from_settled_main_snapshot(&spec, snapshot)
+            .map_err(EnvError::Invariant)?;
+        Ok(self.insert_root(ctx, st, spec, ext, AdapterState::Idle))
+    }
+
+    /// Reconstruct a root with public KO causes and traits from live play.
+    pub fn begin_live_main_with_history(
+        &mut self,
+        ctx: u32,
+        decks_def: &[u16],
+        snapshot: &SettledMainSnapshot<'_>,
+        history: SettledMainHistory,
+    ) -> Result<i64, EnvError> {
+        let spec = Arc::new(self.cards.match_spec(decks_def)?);
+        let (st, ext) = MatchState::from_settled_main_snapshot_with_history(&spec, snapshot, history)
+            .map_err(EnvError::Invariant)?;
         Ok(self.insert_root(ctx, st, spec, ext, AdapterState::Idle))
     }
 

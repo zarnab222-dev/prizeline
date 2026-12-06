@@ -35,7 +35,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use crate::spec::{CardDefId, MatchSpec};
-use crate::state::{ChanceKind, MatchState, deck_pile, shuffle_buf_pile};
+use crate::state::{ChanceKind, MatchState, deck_pile, prize_pile, shuffle_buf_pile};
 use crate::view::Action;
 use crate::{CardId, ChanceSpec, MAX_CARDS, MatchOutcome, Seat, StepOutcome};
 
@@ -478,6 +478,7 @@ fn shuffle_children(
     let pile = match ChanceKind::from_u8(st.header.chance_kind) {
         ChanceKind::ShuffleDeck => deck_pile(seat),
         ChanceKind::ShuffleHandToBottom => shuffle_buf_pile(seat),
+        ChanceKind::ShufflePrizesToBottom => prize_pile(seat),
         _ => return Err(ChanceFailure::ShuffleFallback),
     };
     let mut buf = [CardId(0); MAX_CARDS];
@@ -503,8 +504,13 @@ fn shuffle_children(
             let cid = groups[g][next[g]];
             next[g] += 1;
             let row = st.cards[cid.0 as usize];
-            child.push_pile_back(pile, cid, crate::state::Zone::Deck, row.reveal_mask);
-            child.cards[cid.0 as usize].zone = row.zone;
+            let zone = match ChanceKind::from_u8(st.header.chance_kind) {
+                ChanceKind::ShufflePrizesToBottom => crate::state::Zone::Prizes,
+                ChanceKind::ShuffleHandToBottom => crate::state::Zone::TempReveal,
+                _ => crate::state::Zone::Deck,
+            };
+            child.push_pile_back(pile, cid, zone, row.reveal_mask);
+            child.cards[cid.0 as usize].flags = row.flags;
         }
         let step = child
             .apply_chance(spec, 0)
@@ -1173,6 +1179,7 @@ mod tests {
     fn creature(id: u16, hp: u16, retreat: u8, atk: Option<AttackDef>) -> CardDef {
         CardDef {
             hand_bench_condition: None,
+            allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: CardDefId(id),
             species_id: 10 + id,
@@ -1216,6 +1223,7 @@ mod tests {
     fn item(id: u16, effect: SimpleEffect) -> CardDef {
         CardDef {
             hand_bench_condition: None,
+            allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             supertype: Supertype::Trainer,
             stage: None,
@@ -1585,6 +1593,48 @@ mod tests {
         assert!(!solve_deterministic_lethal(&st, &spec, cfg).solvable);
         assert_eq!(solve_max_win_prob(&st, &spec, cfg).win_prob, Rational::ZERO);
         assert!(solve_deterministic_lethal(&st, &spec, cfg.with_extra_turns(1)).solvable);
+    }
+
+    #[test]
+    fn prize_replacement_expands_the_distinct_old_prize_orders() {
+        let spec = scripted_item(vec![
+            crate::Instr::ReplacePrizesFromDeck,
+            crate::Instr::Halt,
+        ]);
+        let mut st = position(
+            &spec,
+            SeatSetup {
+                active: (STRIKER, 0),
+                hand: &[DRAW_ONE],
+                prizes: &[ENERGY, INERT],
+                ..Default::default()
+            },
+            SeatSetup {
+                active: (TARGET, 0),
+                prizes: P1_PRIZES,
+                ..Default::default()
+            },
+        );
+        assert!(matches!(
+            st.apply_action(&spec, PLAY_ITEM).unwrap(),
+            StepOutcome::Chance {
+                spec: ChanceSpec::MacroShuffle { pile_len: 2, .. },
+                ..
+            }
+        ));
+        let children = shuffle_children(&st, &spec, Seat::P0, 2).unwrap();
+        assert_eq!(children.len(), 2);
+        let tails: std::collections::BTreeSet<_> = children
+            .iter()
+            .map(|(child, _)| {
+                child.verify_invariants().unwrap();
+                spec.def_id_of(CardId(child.piles[deck_pile(Seat::P0)].tail))
+            })
+            .collect();
+        assert_eq!(
+            tails,
+            [CardDefId(ENERGY), CardDefId(INERT)].into_iter().collect()
+        );
     }
 
     #[test]

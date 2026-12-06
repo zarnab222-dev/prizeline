@@ -21,6 +21,9 @@ const LIMIT_EFFECTS: u8 = 3;
 
 /// Former stadium owner plus one while an expanded bench is being reduced.
 pub(crate) const BENCH_DISCARD_PRIORITY: usize = 3;
+#[path = "mixed_prizes.rs"]
+mod mixed_prizes;
+
 /// Per-seat bit: the seat knows its deck multiset (see `MatchState::deck_multiset_known`).
 /// Last scratch byte, past the deferred-trigger region.
 pub(crate) const DECK_MULTISET_KNOWN: usize = SCRATCH_BYTES - 1;
@@ -32,7 +35,11 @@ pub(crate) const SECOND_ATTACK_INC_LO: usize = SCRATCH_BYTES - 4;
 pub(crate) const SECOND_ATTACK_INC_HI: usize = SCRATCH_BYTES - 3;
 pub(crate) const SLOT_KO_BY_ATTACK_DAMAGE: u8 = 1 << 1;
 pub(crate) const SLOT_KO_BY_TERA_ATTACK_DAMAGE: u8 = 1 << 2;
+/// Discard-only row flag; cleared as soon as the physical card leaves discard.
+pub(crate) const DISCARD_RETURN_TO_ATTACKER: u8 = 1;
 pub(crate) const SLOT_CANT_EVOLVE_THIS_TURN: u8 = 1 << 3;
+/// An instruction knocked out this incarnation independently of its damage counters.
+pub(crate) const SLOT_EFFECT_KO: u8 = 1 << 4;
 pub const NONE_U8: u8 = 255;
 
 /// Special condition bitflags on `InPlay16::special_conditions`.
@@ -45,9 +52,17 @@ pub const COND_POISONED: u8 = 1 << 4;
 /// Mutually exclusive rotational Special Conditions (official rulebook pp. 15-16).
 pub const COND_ROTATION_MASK: u8 = COND_ASLEEP | COND_CONFUSED | COND_PARALYZED;
 
+/// Valid simultaneous conditions on a single host, including the empty set.
+pub const fn valid_condition_mask(mask: u8) -> bool {
+    mask & !(COND_ROTATION_MASK | COND_BURNED | COND_POISONED) == 0
+        && (mask & COND_ROTATION_MASK).count_ones() <= 1
+}
+
 /// Per-seat turn flags in `Header64::flags[seat]`.
 pub const STADIUM_ABILITY_USED: u8 = 1 << 6;
 pub const PRIZE_REDUCTION_USED: u8 = 1 << 7;
+/// Supported per-creature activation (bit 0) and promotion (bit 1) usage markers.
+pub const ABILITY_USED_MASK: u8 = 0b11;
 pub const SEAT_FLAG_ENERGY_ATTACHED: u8 = 1 << 0;
 pub const SEAT_FLAG_SUPPORTER_PLAYED: u8 = 1 << 1;
 pub const SEAT_FLAG_RETREATED: u8 = 1 << 2;
@@ -74,6 +89,18 @@ pub const REVEAL_KNOWN_NOT_PRIZE: u8 = 1 << 4;
 /// (e.g., shuffled from hand or top-deck look to bottom of deck). Never exposed to opponent
 /// or enforced when resampling from opponent's perspective.
 pub const REVEAL_OWNER_KNOWN_NOT_PRIZE: u8 = 1 << 5;
+/// A known unordered group spans a deck interval and a prize interval after a blind deal.
+pub(crate) const REVEAL_MIXED_GROUP: u8 = 1 << 6;
+/// This group position has no named member known to its owner after a blind shuffle.
+pub(crate) const REVEAL_OWNER_GROUP_UNKNOWN: u8 = 1 << 7;
+
+pub(crate) fn group_member_known(owner_view: bool, mask: u8, flags: u8) -> bool {
+    flags & BOTTOM_GROUP_ID_MASK != 0 && if owner_view {
+        mask & REVEAL_OWNER_GROUP_UNKNOWN == 0
+    } else {
+        flags & (BOTTOM_GROUP_MEMBER_PUBLIC | BOTTOM_GROUP_PUBLIC) != 0
+    }
+}
 
 /// Bits `0..=5` of `CardRow8::flags` hold a per-deck nonzero bottom-shuffle group ID (`1..=63`)
 /// while the card sits in `Zone::Deck`; bit `6` marks an individual card whose membership in
@@ -164,6 +191,7 @@ pub enum ChanceKind {
     VmCoinFlip = 8,
     ShuffleHandToBottom = 9,
     VmRandomHandDiscard = 10,
+    ShufflePrizesToBottom = 11,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -179,6 +207,9 @@ pub enum EffectKind {
     TurnDamageBoost,
     ExtraPrizeOnActiveKoIfTera = 8,
     ReduceDamageTakenHost = 9,
+    OutgoingDamagePenalty = 10,
+    PreventDamageFromBasic = 11,
+    PreventDamageFromEvolution = 12,
 }
 
 impl EffectKind {
@@ -193,6 +224,9 @@ impl EffectKind {
             7 => Self::TurnDamageBoost,
             8 => Self::ExtraPrizeOnActiveKoIfTera,
             9 => Self::ReduceDamageTakenHost,
+            10 => Self::OutgoingDamagePenalty,
+            11 => Self::PreventDamageFromBasic,
+            12 => Self::PreventDamageFromEvolution,
             _ => Self::None,
         }
     }
@@ -309,7 +343,9 @@ pub struct Header64 {
     pub(crate) turn: u16,
     pub(crate) next_incarnation: u16,
     pub(crate) chance_outcomes: u16,
-    pub(crate) ability_group_used: [u16; 2],
+    pub(crate) ko_by_attack: [bool; 2],
+    pub(crate) end_turn_after_effect: bool,
+    reserved: u8,
     pub(crate) turn_limit: u16,
     pub(crate) active_seat: u8,
     pub(crate) phase: u8,
@@ -346,7 +382,9 @@ impl Default for Header64 {
             turn: 0,
             next_incarnation: 1,
             chance_outcomes: 0,
-            ability_group_used: [0, 0],
+            ko_by_attack: [false; 2],
+            end_turn_after_effect: false,
+            reserved: 0,
             turn_limit: 0,
             active_seat: Seat::P0 as u8,
             phase: Phase::SetupOpening as u8,
@@ -528,6 +566,9 @@ pub struct MatchState {
     pub(crate) effects: [Effect16; MAX_EFFECTS],
     pub(crate) events: [Event8; MAX_EVENTS],
     pub(crate) scratch: [u8; SCRATCH_BYTES],
+    pub(crate) ability_group_used: [u32; 2],
+    pub(crate) ko_traits: [u32; 2],
+    pub(crate) ko_attack_traits: [u32; 2],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -598,7 +639,9 @@ impl MatchState {
                 turn: 0,
                 next_incarnation: 1,
                 chance_outcomes: 0,
-                ability_group_used: [0, 0],
+                ko_by_attack: [false; 2],
+                end_turn_after_effect: false,
+                reserved: 0,
                 turn_limit: spec.format.turn_limit,
                 active_seat: first_seat as u8,
                 phase: Phase::SetupOpening as u8,
@@ -631,6 +674,9 @@ impl MatchState {
             effects: [Effect16::default(); MAX_EFFECTS],
             events: [Event8::default(); MAX_EVENTS],
             scratch: [0; SCRATCH_BYTES],
+            ability_group_used: [0; 2],
+            ko_traits: [0; 2],
+            ko_attack_traits: [0; 2],
         };
 
         for (slot, b) in st.board.iter_mut().enumerate() {
@@ -773,6 +819,9 @@ impl MatchState {
     }
 
     pub(crate) fn remove_from_pile(&mut self, pile_idx: usize, card: CardId) {
+        if self.cards[card.0 as usize].zone == Zone::Discard as u8 {
+            self.cards[card.0 as usize].flags = 0;
+        }
         let id = card.0;
         let prev = self.cards[id as usize].prev;
         let next = self.cards[id as usize].next;
@@ -813,18 +862,156 @@ impl MatchState {
     /// Because a deck holds at most 60 cards, at most 30 multi-card groups can coexist.
     pub(crate) fn next_deck_bottom_group_id(&self, seat: Seat) -> u8 {
         let mut used = [false; 64];
-        let mut cur = self.piles[deck_pile(seat)].head;
-        while cur != NONE_U8 {
-            used[(self.cards[cur as usize].flags & BOTTOM_GROUP_ID_MASK) as usize] = true;
-            cur = self.cards[cur as usize].next;
+        for pile in [deck_pile(seat), prize_pile(seat)] {
+            let mut cur = self.piles[pile].head;
+            while cur != NONE_U8 {
+                used[(self.cards[cur as usize].flags & BOTTOM_GROUP_ID_MASK) as usize] = true;
+                cur = self.cards[cur as usize].next;
+            }
         }
         (1u8..=BOTTOM_GROUP_ID_MASK)
             .find(|&id| !used[id as usize])
             .expect("deck has at most 60 cards")
     }
 
+    /// A later search, shuffle or private removal can destroy the original intervals.
+    fn clear_mixed_groups(&mut self, seat: Seat) {
+        for pile in [deck_pile(seat), prize_pile(seat)] {
+            let mut cur = self.piles[pile].head;
+            while cur != NONE_U8 {
+                let row = &mut self.cards[cur as usize];
+                if row.reveal_mask & REVEAL_MIXED_GROUP != 0 {
+                    row.flags = 0;
+                    row.reveal_mask &= !(REVEAL_MIXED_GROUP | REVEAL_OWNER_GROUP_UNKNOWN);
+                }
+                cur = row.next;
+            }
+        }
+    }
+
+    /// Shuffle only the old prizes and replace them with the same number of top cards.
+    pub(crate) fn replace_prizes_from_deck(&mut self, seat: Seat) {
+        let deck = deck_pile(seat);
+        let prizes = prize_pile(seat);
+        self.clear_mixed_groups(seat);
+        let mut old_deck = [CardId(0); MAX_CARDS];
+        let mut old_prizes = [CardId(0); MAX_CARDS];
+        let deck_len = self.collect_pile(deck, &mut old_deck);
+        let count = self.collect_pile(prizes, &mut old_prizes);
+        if count == 0 {
+            return;
+        }
+        let old_deck = &old_deck[..deck_len];
+        let old_prizes = &old_prizes[..count];
+        let known = REVEAL_PUBLIC | reveal_bit_for(seat);
+        let opp_known = REVEAL_PUBLIC | reveal_bit_for(seat.opponent());
+        let known_multiset = self.deck_multiset_known(seat);
+        let old_prizes_known = known_multiset || deck_len == 0 || old_prizes.iter().all(|c| {
+            let row = self.cards[c.0 as usize];
+            row.reveal_mask & known != 0 || group_member_known(true, row.reveal_mask, row.flags)
+        });
+
+        // The order within a shuffled group is unknown. When the new prize boundary
+        // cuts through it, the actual residual members must never appear as a known list.
+        let cut = deck_len.min(count);
+        let mut split_group = 0;
+        if cut > 0 && cut < deck_len {
+            let gid = self.cards[old_deck[cut-1].0 as usize].flags & BOTTOM_GROUP_ID_MASK;
+            if self.cards[old_deck[cut].0 as usize].flags & BOTTOM_GROUP_ID_MASK == gid {
+                split_group = gid;
+            }
+        }
+        if split_group != 0 {
+            for card in old_deck {
+                let row = &mut self.cards[card.0 as usize];
+                if row.flags & BOTTOM_GROUP_ID_MASK == split_group {
+                    row.reveal_mask |= REVEAL_MIXED_GROUP;
+
+                }
+            }
+        }
+        let known_new_prizes = (deck_len == count && known_multiset)
+            || (deck_len >= count && old_deck[..count].iter().all(|card| {
+                let row = self.cards[card.0 as usize];
+                row.reveal_mask & known != 0 || (group_member_known(true, row.reveal_mask, row.flags)
+                    && row.reveal_mask & REVEAL_MIXED_GROUP == 0)
+            }));
+
+        // A historical "not prized" fact may have described an unknown card in either
+        // hand or deck. Clearing it only on actual deck members would condition a
+        // later opponent resample on the secret locations from before the deal.
+        for row in &mut self.cards[..self.header.card_count as usize] {
+            if row.owner == seat as u8 && (row.zone == Zone::Hand as u8 || row.zone == Zone::Deck as u8) {
+                row.reveal_mask &= !(REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_KNOWN_NOT_PRIZE);
+            }
+        }
+        // Only complete shuffled groups have known membership in their new pile.
+        let all_retained = deck_len >= count;
+        let mut visibility = [0u8; MAX_CARDS];
+        let mut opponent_count = 0;
+        for c in old_prizes {
+            let row = self.cards[c.0 as usize];
+            let mut exact = row.reveal_mask & (REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1);
+            if old_prizes_known || group_member_known(true, row.reveal_mask, row.flags) {
+                exact |= reveal_bit_for(seat);
+            }
+            if group_member_known(false, row.reveal_mask, row.flags) {
+                exact |= reveal_bit_for(seat.opponent());
+            }
+            opponent_count += usize::from(exact & opp_known != 0);
+            visibility[c.0 as usize] = exact;
+        }
+        let group = if count > 1 && old_prizes.iter().any(|c| visibility[c.0 as usize] != 0) {
+            self.next_deck_bottom_group_id(seat)
+        } else { 0 };
+        self.shuffle_pile(prizes, Zone::Prizes, RngDomain::DeckShuffle);
+        while let Some(card) = self.pop_pile_front(prizes) {
+            let knowledge = visibility[card.0 as usize];
+            let mut mask = if count == 1 {
+                knowledge
+            } else if all_retained {
+                if knowledge & known != 0 && knowledge & opp_known != 0 { REVEAL_KNOWN_NOT_PRIZE }
+                else if knowledge & known != 0 { REVEAL_OWNER_KNOWN_NOT_PRIZE } else { 0 }
+            } else if deck_len > 0 && group != 0 { REVEAL_MIXED_GROUP } else { 0 };
+            if group != 0 && knowledge & known == 0 { mask |= REVEAL_OWNER_GROUP_UNKNOWN; }
+            self.push_pile_back(deck, card, Zone::Deck, mask);
+            self.cards[card.0 as usize].flags = if group == 0 { 0 }
+                else if opponent_count == count { group | BOTTOM_GROUP_PUBLIC }
+                else if knowledge & opp_known != 0 { group | BOTTOM_GROUP_MEMBER_PUBLIC }
+                else { group };
+        }
+        // Preserve exact top positions and complete known unordered groups, never a
+        // position merely because its definition was part of a searched deck multiset.
+        let formerly_known_deck_group = if known_multiset && deck_len <= count && !old_deck.is_empty()
+            && old_deck.iter().all(|c| {
+                let row = self.cards[c.0 as usize];
+                row.reveal_mask & known == 0 && row.flags == 0
+            }) {
+            self.next_deck_bottom_group_id(seat)
+        } else { 0 };
+        for i in 0..count {
+            let card = self.pop_pile_front(deck).expect("old prizes were appended");
+            let row = self.cards[card.0 as usize];
+            self.push_pile_back(prizes, card, Zone::Prizes, row.reveal_mask);
+            self.cards[card.0 as usize].flags = if i < deck_len && row.flags == 0 {
+                formerly_known_deck_group
+            } else {
+                row.flags
+            };
+        }
+        self.scratch[DECK_MULTISET_KNOWN] &= !(1 << seat as u8);
+        if known_new_prizes || deck_len == 0 {
+            self.mark_deck_multiset_known(seat);
+        }
+    }
+
     /// Shuffle a pile in-place using the deterministic counter-based RNG.
     pub(crate) fn shuffle_pile(&mut self, pile_idx: usize, zone: Zone, domain: RngDomain) {
+        let head = self.piles[pile_idx].head;
+        if zone == Zone::Deck && head != NONE_U8 {
+            let seat = if pile_idx == deck_pile(Seat::P0) { Seat::P0 } else { Seat::P1 };
+            self.clear_mixed_groups(seat);
+        }
         let len = self.piles[pile_idx].len as usize;
         if len <= 1 {
             if let Some(cid) = self.pop_pile_front(pile_idx) {
@@ -841,11 +1028,11 @@ impl MatchState {
                             | REVEAL_P1
                             | REVEAL_KNOWN_NOT_PRIZE
                             | REVEAL_OWNER_KNOWN_NOT_PRIZE);
-                    if (old_flags & BOTTOM_GROUP_ID_MASK) != 0 {
+                    if group_member_known(true, row.reveal_mask, old_flags) {
                         m |= reveal_bit_for(owner);
                     }
                     if (old_flags & (BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC)) != 0 {
-                        m |= REVEAL_PUBLIC;
+                        m |= if m & reveal_bit_for(owner) != 0 { REVEAL_PUBLIC } else { reveal_bit_for(owner.opponent()) };
                     }
                     m
                 } else {
@@ -881,6 +1068,18 @@ impl MatchState {
     /// knows those cards are not in `deck_owner`'s face-down Prizes.
     pub(crate) fn conceal_opp_deck_positions_preserving_non_prize(&mut self, deck_owner: Seat) {
         let opp_bit = reveal_bit_for(deck_owner.opponent());
+        // A mixed member may be on either side of the cut. A private search cannot
+        // identify which of the previously named cards was definitely outside prizes.
+        for pile in [deck_pile(deck_owner), prize_pile(deck_owner)] {
+            let mut cur = self.piles[pile].head;
+            while cur != NONE_U8 {
+                let row = &mut self.cards[cur as usize];
+                if row.reveal_mask & REVEAL_MIXED_GROUP != 0 {
+                    row.flags &= !(BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC);
+                }
+                cur = row.next;
+            }
+        }
         let mut cur = self.piles[deck_pile(deck_owner)].head;
         while cur != NONE_U8 {
             let row = &mut self.cards[cur as usize];
@@ -893,7 +1092,7 @@ impl MatchState {
             }
             if (row.flags & (BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC)) != 0 {
                 row.flags &= !(BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC);
-                if self.header.turn > 0 {
+                if self.header.turn > 0 && row.reveal_mask & REVEAL_OWNER_GROUP_UNKNOWN == 0 {
                     row.reveal_mask |= REVEAL_KNOWN_NOT_PRIZE;
                 }
             }
@@ -933,28 +1132,81 @@ impl MatchState {
         let gid = flags & BOTTOM_GROUP_ID_MASK;
         let popped_np = popped_mask & REVEAL_KNOWN_NOT_PRIZE;
         let target_def = spec.def_id_of(cid);
-        if gid != 0 && (flags & (BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC)) == 0 {
-            let mut cur = self.piles[deck_pile(seat)].head;
-            while cur != NONE_U8 {
-                let row = &mut self.cards[cur as usize];
-                if (row.flags & BOTTOM_GROUP_ID_MASK) == gid
-                    && (row.flags & BOTTOM_GROUP_MEMBER_PUBLIC) != 0
-                    && spec.def_id_of(CardId(cur)) == target_def
-                {
-                    row.flags &= !BOTTOM_GROUP_MEMBER_PUBLIC;
-                    row.reveal_mask = (row.reveal_mask & !REVEAL_KNOWN_NOT_PRIZE) | popped_np;
-                    return;
+        let public_flags = BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC;
+        let mut consumed_member = false;
+        if gid != 0 {
+            let mixed = popped_mask & REVEAL_MIXED_GROUP != 0;
+            if (flags & public_flags) == 0 {
+                'piles: for pile in [deck_pile(seat), prize_pile(seat)] {
+                    if !mixed && pile == prize_pile(seat) {
+                        break;
+                    }
+                    let mut cur = self.piles[pile].head;
+                    while cur != NONE_U8 {
+                        let row = &mut self.cards[cur as usize];
+                        if (row.flags & BOTTOM_GROUP_ID_MASK) == gid
+                            && (row.flags & BOTTOM_GROUP_MEMBER_PUBLIC) != 0
+                            && spec.def_id_of(CardId(cur)) == target_def
+                        {
+                            row.flags &= !BOTTOM_GROUP_MEMBER_PUBLIC;
+                            if !mixed {
+                                row.reveal_mask =
+                                    (row.reveal_mask & !REVEAL_KNOWN_NOT_PRIZE) | popped_np;
+                            }
+                            consumed_member = true;
+                            break 'piles;
+                        }
+                        cur = row.next;
+                    }
                 }
-                cur = row.next;
+            }
+            if mixed {
+                self.finish_mixed_pop(seat, cid, gid, true);
+            }
+            if consumed_member {
+                return;
             }
         }
         let opp_bit = reveal_bit_for(seat.opponent());
         let pub_bits = REVEAL_PUBLIC | opp_bit;
-        if (flags & (BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC)) == 0
+        if (flags & public_flags) == 0
             && (popped_mask & pub_bits) == 0
             && popped_np == 0
         {
             self.consume_starred_duplicate_across_hidden(spec, seat, target_def);
+        }
+    }
+
+    /// The owner sees a drawn card. A public pop also tells the opponent which
+    /// member to subtract. A private pop cannot identify any remaining named
+    /// member to the opponent without disclosing the card that left.
+    fn finish_mixed_pop(&mut self, seat: Seat, popped: CardId, gid: u8, public: bool) {
+        let mut spans = [0; 2];
+        for (i, pile) in [deck_pile(seat), prize_pile(seat)].into_iter().enumerate() {
+            let mut cur = self.piles[pile].head;
+            while cur != NONE_U8 {
+                let row = &mut self.cards[cur as usize];
+                if cur != popped.0
+                    && row.reveal_mask & REVEAL_MIXED_GROUP != 0
+                    && row.flags & BOTTOM_GROUP_ID_MASK == gid
+                {
+                    spans[i] += 1;
+                    if !public {
+                        row.flags &= !(BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC);
+                    }
+                }
+                cur = row.next;
+            }
+        }
+        self.cards[popped.0 as usize].reveal_mask &=
+            !(REVEAL_MIXED_GROUP | REVEAL_OWNER_GROUP_UNKNOWN);
+        self.cards[popped.0 as usize].flags = 0;
+        if spans.contains(&0) {
+            for row in &mut self.cards[..self.header.card_count as usize] {
+                if row.owner == seat as u8 && row.flags & BOTTOM_GROUP_ID_MASK == gid {
+                    row.reveal_mask &= !REVEAL_MIXED_GROUP;
+                }
+            }
         }
     }
 
@@ -1010,23 +1262,37 @@ impl MatchState {
     /// Strip opponent-visible bottom-group tags for any group touched by a private deck pop,
     /// preserving `REVEAL_KNOWN_NOT_PRIZE` so private draws never reveal which member left deck.
     pub(crate) fn on_private_deck_pop(&mut self, seat: Seat, cid: CardId) {
+        self.on_private_group_pop(deck_pile(seat), cid);
+    }
+
+    pub(crate) fn on_private_group_pop(&mut self, pile: usize, cid: CardId) {
+        if self.cards[cid.0 as usize].reveal_mask & REVEAL_MIXED_GROUP != 0 {
+            let seat = if pile == deck_pile(Seat::P0) || pile == prize_pile(Seat::P0) { Seat::P0 } else { Seat::P1 };
+            let gid = self.cards[cid.0 as usize].flags & BOTTOM_GROUP_ID_MASK;
+            self.finish_mixed_pop(seat, cid, gid, false);
+            return;
+        }
         let flags = self.cards[cid.0 as usize].flags;
+        let owner_member = group_member_known(true, self.cards[cid.0 as usize].reveal_mask, flags);
         let gid = flags & BOTTOM_GROUP_ID_MASK;
         if gid == 0 {
             return;
         }
-        if (flags & (BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC)) != 0 && self.header.turn > 0
+        self.cards[cid.0 as usize].reveal_mask &= !REVEAL_OWNER_GROUP_UNKNOWN;
+        if pile != prize_pile(Seat::P0) && pile != prize_pile(Seat::P1)
+            && owner_member && (flags & (BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC)) != 0 && self.header.turn > 0
         {
             self.cards[cid.0 as usize].reveal_mask |= REVEAL_KNOWN_NOT_PRIZE;
         }
-        let mut cur = self.piles[deck_pile(seat)].head;
+        let mut cur = self.piles[pile].head;
         while cur != NONE_U8 {
             let row = &mut self.cards[cur as usize];
             if (row.flags & BOTTOM_GROUP_ID_MASK) == gid
                 && (row.flags & (BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC)) != 0
             {
                 row.flags &= !(BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC);
-                if self.header.turn > 0 {
+                if self.header.turn > 0 && row.zone != Zone::Prizes as u8
+                    && row.reveal_mask & REVEAL_OWNER_GROUP_UNKNOWN == 0 {
                     row.reveal_mask |= REVEAL_KNOWN_NOT_PRIZE;
                 }
             }
@@ -1120,7 +1386,7 @@ impl MatchState {
     /// Official rulebook (Standard2026_02): evolving clears Special Conditions and
     /// creature-bound lasting effects, sets `turn_entered` to current turn, and
     /// preserves damage and attachments.
-    pub(crate) fn evolve_slot(&mut self, slot: usize, evo_card: CardId) {
+    pub(crate) fn evolve_slot(&mut self, spec: &MatchSpec, slot: usize, evo_card: CardId) {
         debug_assert!(self.board[slot].is_occupied());
         let inc = self.board[slot].incarnation;
         self.prune_incarnation_effects(inc);
@@ -1158,6 +1424,7 @@ impl MatchState {
         self.board[slot].turn_entered = self.header.turn;
         self.board[slot].special_conditions = 0;
         self.board[slot].ability_used_mask = 0;
+        self.discard_invalid_energy(spec, slot);
     }
 
     pub(crate) fn devolve(&mut self, slot: usize) {
@@ -1197,6 +1464,11 @@ impl MatchState {
     }
 
     pub(crate) fn condition_shield(&self, spec: &MatchSpec, slot: usize) -> bool {
+        if !self.board[slot].is_occupied() { return false; }
+        let element = spec.def_of(CardId(self.board[slot].root_card)).element;
+        if self.attachments(slot).any(|c| spec.def_of(c).energy_provision == EnergyProvision::ElementConditionShield(element)) {
+            return true;
+        }
         self.stadium_passive(spec) == PassiveEffect::ClearAndPreventConditionsWithEnergyStadium
             && self.slot_has_attached_energy(spec, slot, false)
     }
@@ -1517,6 +1789,7 @@ impl MatchState {
     }
 
     pub(crate) fn mark_deck_multiset_known(&mut self, seat: Seat) {
+        self.clear_mixed_groups(seat);
         self.scratch[DECK_MULTISET_KNOWN] |= 1 << seat as u8;
     }
 
@@ -1527,6 +1800,8 @@ impl MatchState {
         for passive in self.host_passives(spec, slot) {
             match passive {
                 PassiveEffect::MaxHpBonus { amount } => hp += i32::from(amount),
+                PassiveEffect::MaxHpBonusIfTrait { trait_mask, amount }
+                    if root.trait_mask & trait_mask != 0 => hp += i32::from(amount),
                 PassiveEffect::MaxHpBonusIfElement { element, amount }
                     if element == root.element =>
                 {
@@ -1543,13 +1818,13 @@ impl MatchState {
         hp.clamp(0, i32::from(u16::MAX)) as u16
     }
 
-    /// The extra pool entry represents units that can pay any one requirement each.
+    /// Fixed, wildcard and pair-restricted Energy counts. The sum counts each unit once.
     pub fn attached_energy_pool(
         &self,
         spec: &MatchSpec,
         slot: usize,
-    ) -> [u8; Element::COUNT + 1] {
-        let mut pool = [0u8; Element::COUNT + 1];
+    ) -> [u8; crate::spec::ENERGY_LANES] {
+        let mut pool = [0u8; crate::spec::ENERGY_LANES];
         for card in self.attachments(slot) {
             if self.cards[card.0 as usize].zone == Zone::AttachedEnergy as u8 {
                 let (index, amount) = self.energy_units(spec, slot, card);
@@ -1577,6 +1852,15 @@ impl MatchState {
                 (def.energy_provides as usize, amt)
             }
             EnergyProvision::AnyElement(n) => (Element::COUNT, n),
+            EnergyProvision::TraitRestrictedDual { trait_mask, elem_a, elem_b } => {
+                let valid = spec.def_of(CardId(self.board[slot].root_card)).trait_mask & trait_mask != 0;
+                (crate::spec::energy_pair_lane(elem_a, elem_b), if valid { 2 } else { 0 })
+            }
+            EnergyProvision::BasicHostAnyElement if spec.def_of(CardId(self.board[slot].root_card)).is_basic_creature() => (Element::COUNT, 1),
+            EnergyProvision::BasicHostAnyElement | EnergyProvision::ReturnAfterHostAttackDiscard => (Element::Colorless as usize, 1),
+            EnergyProvision::ElementConditionShield(e) | EnergyProvision::ElementFreeRetreat(e)
+            | EnergyProvision::ElementBenchDamageShield(e)
+            | EnergyProvision::ElementActiveDamageBonus { element: e, .. } => (e as usize, 1),
             EnergyProvision::Stage2AnyDual
                 if spec.def_of(CardId(self.board[slot].root_card)).stage == Some(Stage::Stage2) =>
             {
@@ -1589,6 +1873,40 @@ impl MatchState {
                     Some(Stage::Stage1 | Stage::Stage2)
                 );
                 (Element::Colorless as usize, if evolved { 3 } else { 1 })
+            }
+        }
+    }
+
+    pub(crate) fn energy_provides_element(&self, spec: &MatchSpec, slot: usize, card: CardId, element: Element) -> bool {
+        let (lane, amount) = self.energy_units(spec, slot, card);
+        amount > 0 && (crate::spec::energy_lane_mask(lane) & (1 << element as u8)) != 0
+    }
+
+    pub(crate) fn energy_units_matching(&self, spec: &MatchSpec, slot: usize, elements: &[Element]) -> u16 {
+        let mask = elements.iter().fold(0u16, |mask, &e| mask | (1 << e as u8));
+        self.attachments(slot)
+            .filter(|c| self.cards[c.0 as usize].zone == Zone::AttachedEnergy as u8)
+            .map(|c| self.energy_units(spec, slot, c))
+            .filter(|&(lane, _)| mask == 0 || crate::spec::energy_lane_mask(lane) & mask != 0)
+            .map(|(_, n)| u16::from(n))
+            .sum()
+    }
+
+    pub(crate) fn energy_accepts_host(&self, spec: &MatchSpec, slot: usize, energy: &crate::CardDef) -> bool {
+        self.board[slot].is_occupied() && !matches!(energy.energy_provision,
+            EnergyProvision::TraitRestrictedDual { trait_mask, .. }
+            if spec.def_of(CardId(self.board[slot].root_card)).trait_mask & trait_mask == 0)
+    }
+
+    pub(crate) fn discard_invalid_energy(&mut self, spec: &MatchSpec, slot: usize) {
+        let mut cur = self.board[slot].attach_head;
+        while cur != NONE_U8 {
+            let card = CardId(cur);
+            let row = self.cards[cur as usize];
+            cur = row.next;
+            if row.zone == Zone::AttachedEnergy as u8 && !self.energy_accepts_host(spec, slot, spec.def_of(card)) {
+                self.detach_card_from_slot(slot, card);
+                self.push_pile_back(discard_pile(Seat::from_u8(row.owner)), card, Zone::Discard, REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1);
             }
         }
     }
@@ -1611,6 +1929,26 @@ impl MatchState {
             .saturating_sub(self.piles[prize_pile(seat.opponent())].len)
     }
 
+    /// Printed attacks first, then those of each card beneath the root in stack order.
+    pub fn attack_sources<'a>(&'a self, spec: &'a MatchSpec, slot: usize) -> impl Iterator<Item = CardId> + 'a {
+        let inherit = self.board[slot].evo_head != NONE_U8 && seat_slot_range(slot_owner(slot)).any(|s|
+            !self.root_is_concealed(s) && self.root_passive(spec, s) == PassiveEffect::CanUsePreEvolutionAttacks);
+        let mut next = self.board[slot].root_card;
+        let mut under = self.board[slot].evo_head;
+        std::iter::from_fn(move || {
+            if next == NONE_U8 { return None; }
+            let card = CardId(next);
+            next = if inherit { under } else { NONE_U8 };
+            if next != NONE_U8 { under = self.cards[next as usize].next; }
+            Some(card)
+        })
+    }
+
+    pub(crate) fn attack_at(&self, spec: &MatchSpec, slot: usize, ordinal: usize) -> Option<crate::AttackDef> {
+        let source = self.attack_sources(spec, slot).nth(ordinal / 2)?;
+        spec.def_of(source).attacks[ordinal % 2]
+    }
+
     /// Attack cost after continuous cost modifiers on the attacking `slot`.
     pub fn effective_attack_cost(
         &self,
@@ -1622,10 +1960,16 @@ impl MatchState {
             return cost;
         }
         let owner = slot_owner(slot);
-        let reduction = self
-            .host_passives(spec, slot)
-            .filter(|&p| p == PassiveEffect::AttackCostColorlessReductionPerOppPrizeTaken)
-            .fold(0u8, |acc, _| acc.saturating_add(self.opp_prizes_taken(owner)));
+        let traits = spec.def_of(CardId(self.board[slot].root_card)).trait_mask;
+        let reduction = self.host_passives(spec, slot).map(|p| match p {
+            PassiveEffect::AttackCostColorlessReductionPerOppPrizeTaken => self.opp_prizes_taken(owner),
+            PassiveEffect::AttackCostReductionIfMorePrizes { colorless }
+                if self.piles[prize_pile(owner)].len > self.piles[prize_pile(owner.opponent())].len => colorless,
+            PassiveEffect::AttackCostReductionForTrait { trait_mask, colorless }
+            | PassiveEffect::HostAttackModifiersForTrait { trait_mask, colorless, .. }
+                if traits & trait_mask != 0 => colorless,
+            _ => 0,
+        }).fold(0u8, u8::saturating_add);
         let specific: u8 = cost
             .specific
             .iter()
@@ -1746,6 +2090,10 @@ impl MatchState {
             return 0;
         }
         let root_def = spec.def_of(CardId(self.board[slot].root_card));
+        if (self.host_passives(spec, slot).any(|p| p == PassiveEffect::ZeroRetreatIfNoEnergy)
+            && !self.slot_has_attached_energy(spec, slot, false))
+            || self.attachments(slot).any(|c| spec.def_of(c).energy_provision == EnergyProvision::ElementFreeRetreat(root_def.element))
+        { return 0; }
         let mut cost = root_def.retreat_cost;
         let owner = slot_owner(slot);
         let grants_free = |passive, source_seat| {
@@ -2213,8 +2561,20 @@ impl MatchState {
         h.write_u16(self.header.turn);
         h.write_u16(self.header.next_incarnation);
         h.write_u16(self.header.chance_outcomes);
-        h.write_u16(self.header.ability_group_used[0]);
-        h.write_u16(self.header.ability_group_used[1]);
+        h.write_u16(self.ability_group_used[0] as u16);
+        h.write_u16(self.ability_group_used[1] as u16);
+        if self.ability_group_used.iter().any(|&mask| mask > u16::MAX.into()) || self.ko_traits != [0; 2]
+            || self.header.ko_by_attack != [false; 2] || self.header.end_turn_after_effect
+        {
+            h.write_bytes(b"turn-history");
+            for i in 0..2 {
+                h.write_bytes(&self.ability_group_used[i].to_le_bytes());
+                h.write_bytes(&self.ko_traits[i].to_le_bytes());
+                h.write_bytes(&self.ko_attack_traits[i].to_le_bytes());
+                h.write_u8(self.header.ko_by_attack[i] as u8);
+            }
+            h.write_u8(self.header.end_turn_after_effect as u8);
+        }
         h.write_u16(self.header.turn_limit);
         h.write_u8(self.header.active_seat);
         h.write_u8(self.header.phase);
@@ -2282,7 +2642,7 @@ impl MatchState {
             let ko_bits = slot.flags
                 & (SLOT_KO_BY_ATTACK_DAMAGE
                     | SLOT_KO_BY_TERA_ATTACK_DAMAGE
-                    | SLOT_CANT_EVOLVE_THIS_TURN);
+                    | SLOT_CANT_EVOLVE_THIS_TURN | SLOT_EFFECT_KO);
             if ko_bits != 0 {
                 h.write_u8(ko_bits);
             }
@@ -2461,6 +2821,8 @@ impl MatchState {
         ctr: &mut u64,
     ) {
         let held_attachment = self.hidden_attachment_constraint(spec, viewer);
+        let mapping = self.arrange_partial_mixed_group(spec, piles, viewer, perm_seed, ctr, held_attachment);
+        let group_knowledge = mixed_prizes::GroupKnowledge::for_piles(self, piles, viewer);
         let known_mask = REVEAL_PUBLIC | reveal_bit_for(viewer);
         let mut hidden = [CardId(0); MAX_CARDS];
         let mut is_prize_pos = [false; MAX_CARDS];
@@ -2480,16 +2842,16 @@ impl MatchState {
         let mut n = 0;
         let mut n_hidden = 0;
         for (i, &(pile, zone)) in piles.iter().enumerate() {
-            while let Some(card) = self.pop_pile_front(pile) {
+            while let Some(site) = self.pop_pile_front(pile) {
+                let card = mapping.as_ref().map_or(site, |m| m[site.0 as usize]);
                 let mask = self.cards[card.0 as usize].reveal_mask;
                 let btag = self.cards[card.0 as usize].flags;
                 positions[n] = (card, mask, btag);
                 n += 1;
                 if mask & known_mask == 0 {
-                    let is_known_bottom = zone == Zone::Deck
+                    let is_known_bottom = matches!(zone, Zone::Deck | Zone::Prizes)
                         && (btag & BOTTOM_GROUP_ID_MASK) != 0
-                        && (self.cards[card.0 as usize].owner == viewer as u8
-                            || (btag & BOTTOM_GROUP_PUBLIC) != 0);
+                        && group_knowledge.full(btag);
                     let is_public_split = matches!(zone, Zone::Hand | Zone::TempReveal)
                         && self.cards[card.0 as usize].owner != viewer as u8
                         && (btag & BOTTOM_GROUP_ID_MASK) != 0
@@ -2502,7 +2864,8 @@ impl MatchState {
                         && btag == SPLIT_PARTIAL_HIDDEN;
                     if is_known_bottom {
                         bottom_hidden[n_bottom] = card;
-                        bottom_tags[n_bottom] = btag & BOTTOM_GROUP_ID_MASK;
+                        bottom_tags[n_bottom] = (btag & BOTTOM_GROUP_ID_MASK)
+                            | if mask & REVEAL_MIXED_GROUP != 0 { 0x80 } else { 0 };
                         bottom_pos[n_bottom] = n - 1;
                         n_bottom += 1;
                     } else if is_public_split {
@@ -2520,10 +2883,8 @@ impl MatchState {
                         hidden[n_hidden] = card;
                         is_prize_pos[n_hidden] = false;
                         n_hidden += 1;
-                    } else if zone == Zone::Deck
-                        && self.cards[card.0 as usize].owner != viewer as u8
-                        && (btag & BOTTOM_GROUP_ID_MASK) != 0
-                        && (btag & BOTTOM_GROUP_MEMBER_PUBLIC) != 0
+                    } else if matches!(zone, Zone::Deck | Zone::Prizes)
+                        && group_knowledge.member(mask, btag)
                     {
                         // Pinned to its contiguous `gid` run during opponent resampling;
                         // handled in the rebuild loop alongside unknown partners from `hidden`.
@@ -2602,9 +2963,35 @@ impl MatchState {
             }
         }
         // Shuffle each physically contiguous bottom-group run strictly within its own boundaries.
+        let mut mixed_done = [false; 64];
         let mut run_start = 0usize;
         while run_start < n_bottom {
             let tag = bottom_tags[run_start];
+            if tag & 0x80 != 0 {
+                let gid = (tag & BOTTOM_GROUP_ID_MASK) as usize;
+                if !mixed_done[gid] {
+                    let mut members = [CardId(0); MAX_CARDS];
+                    let mut length = 0;
+                    for i in run_start..n_bottom {
+                        if bottom_tags[i] == tag {
+                            members[length] = bottom_hidden[i];
+                            length += 1;
+                        }
+                    }
+                    members[..length].sort_unstable_by_key(|&c| (spec.def_id_of(c), c.0));
+                    deterministic_shuffle(&mut members[..length], perm_seed.wrapping_add(7),
+                        0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                    let mut ordering = members[..length].iter();
+                    for i in run_start..n_bottom {
+                        if bottom_tags[i] == tag {
+                            bottom_hidden[i] = *ordering.next().expect("mixed group member");
+                        }
+                    }
+                    mixed_done[gid] = true;
+                }
+                run_start += 1;
+                continue;
+            }
             let mut run_end = run_start + 1;
             while run_end < n_bottom
                 && bottom_tags[run_end] == tag
@@ -2715,6 +3102,7 @@ impl MatchState {
                 let eligible = |card: CardId| {
                     let def = spec.def_of(card);
                     def.matches_filter(filter) && element.is_none_or(|e| def.element == e)
+                        && self.held_energy_has_destination(spec, def)
                 };
                 let elig_s = starred[..n_s].iter().copied().filter(|&c| eligible(c)).count();
                 let elig_u = unstarred[..n_u].iter().copied().filter(|&c| eligible(c)).count();
@@ -2799,6 +3187,7 @@ impl MatchState {
             let eligible = |card: &CardId| {
                 let def = spec.def_of(*card);
                 def.matches_filter(filter) && element.is_none_or(|e| def.element == e)
+                        && self.held_energy_has_destination(spec, def)
             };
             let count = pool.iter().copied().filter(eligible).count();
             let choice = keyed_bounded(
@@ -2957,23 +3346,22 @@ impl MatchState {
             while idx < end {
                 let (original, mask, bgroup) = positions[idx];
                 let gid = bgroup & BOTTOM_GROUP_ID_MASK;
-                if zone == Zone::Deck
-                    && mask & known_mask == 0
+                if matches!(zone, Zone::Deck | Zone::Prizes)
+                    && mask & (known_mask | REVEAL_MIXED_GROUP) == 0
                     && gid != 0
-                    && self.cards[original.0 as usize].owner != viewer as u8
-                    && (bgroup & BOTTOM_GROUP_PUBLIC) == 0
+                    && !group_knowledge.full(bgroup)
                 {
                     let mut run_end = idx + 1;
-                    let mut has_member_pub = (bgroup & BOTTOM_GROUP_MEMBER_PUBLIC) != 0;
+                    let mut has_member_pub = group_knowledge.member(mask, bgroup);
                     while run_end < end {
                         let (_, m2, bg2) = positions[run_end];
                         if (m2 & known_mask) != 0
                             || (bg2 & BOTTOM_GROUP_ID_MASK) != gid
-                            || (bg2 & BOTTOM_GROUP_PUBLIC) != 0
+                            || group_knowledge.full(bg2)
                         {
                             break;
                         }
-                        if (bg2 & BOTTOM_GROUP_MEMBER_PUBLIC) != 0 {
+                        if group_knowledge.member(m2, bg2) {
                             has_member_pub = true;
                         }
                         run_end += 1;
@@ -2985,9 +3373,9 @@ impl MatchState {
                         for (k, &(orig_c, orig_m, orig_bg)) in
                             positions[idx..run_end].iter().enumerate()
                         {
-                            if (orig_bg & BOTTOM_GROUP_MEMBER_PUBLIC) != 0 {
+                            if group_knowledge.member(orig_m, orig_bg) {
                                 let c_mask = self.cards[orig_c.0 as usize].reveal_mask;
-                                run_cards[k] = (orig_c, c_mask, gid | BOTTOM_GROUP_MEMBER_PUBLIC);
+                                run_cards[k] = (orig_c, c_mask, orig_bg);
                             } else {
                                 let c = *replacements
                                     .next()
@@ -3011,16 +3399,16 @@ impl MatchState {
                         for &(card, out_mask, out_group) in &run_cards[..run_len] {
                             self.cards[card.0 as usize].flags = out_group;
                             self.push_pile_back(pile, card, zone, out_mask);
+                            if zone == Zone::Prizes { self.cards[card.0 as usize].flags = out_group; }
                         }
                         idx = run_end;
                         continue;
                     }
                 }
                 let (card, out_mask, out_group) = if mask & known_mask == 0 {
-                    let is_known_bottom = zone == Zone::Deck
+                    let is_known_bottom = matches!(zone, Zone::Deck | Zone::Prizes)
                         && gid != 0
-                        && (self.cards[original.0 as usize].owner == viewer as u8
-                            || (bgroup & BOTTOM_GROUP_PUBLIC) != 0);
+                        && group_knowledge.full(bgroup);
                     let is_public_split = matches!(zone, Zone::Hand | Zone::TempReveal)
                         && self.cards[original.0 as usize].owner != viewer as u8
                         && gid != 0
@@ -3028,7 +3416,12 @@ impl MatchState {
                     let is_partial_split = matches!(zone, Zone::Hand | Zone::TempReveal)
                         && self.cards[original.0 as usize].owner != viewer as u8
                         && (bgroup == SPLIT_PARTIAL_PUBLIC || bgroup == SPLIT_PARTIAL_HIDDEN);
-                    if is_known_bottom {
+                    if mask & REVEAL_MIXED_GROUP != 0
+                        && group_knowledge.member(mask, bgroup)
+                        && !is_known_bottom
+                    {
+                        (original, mask, bgroup)
+                    } else if is_known_bottom {
                         let c = *bottom_replacements
                             .next()
                             .expect("one replacement per known-bottom position");
@@ -3053,14 +3446,20 @@ impl MatchState {
                         let strip_bits = REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_KNOWN_NOT_PRIZE;
                         let keep_not_prize = self.cards[c.0 as usize].reveal_mask
                             & (REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_KNOWN_NOT_PRIZE);
-                        (c, (mask & !strip_bits) | keep_not_prize, 0)
+                        let group = if mask & REVEAL_MIXED_GROUP != 0 { gid } else { 0 };
+                        (c, (mask & !strip_bits) | keep_not_prize, group)
                     }
                 } else {
                     (original, mask, bgroup)
                 };
-                self.push_pile_back(pile, card, zone, out_mask);
+                let mask = if out_group == 0 {
+                    out_mask & !(REVEAL_MIXED_GROUP | REVEAL_OWNER_GROUP_UNKNOWN)
+                } else {
+                    out_mask
+                };
+                self.push_pile_back(pile, card, zone, mask);
                 self.cards[card.0 as usize].flags =
-                    if zone == Zone::Deck || matches!(zone, Zone::Hand | Zone::TempReveal) {
+                    if matches!(zone, Zone::Deck | Zone::Prizes | Zone::Hand | Zone::TempReveal) {
                         out_group
                     } else {
                         0
@@ -3195,6 +3594,7 @@ impl ChanceKind {
             8 => Self::VmCoinFlip,
             9 => Self::ShuffleHandToBottom,
             10 => Self::VmRandomHandDiscard,
+            11 => Self::ShufflePrizesToBottom,
             _ => Self::None,
         }
     }
@@ -3294,6 +3694,16 @@ pub struct SettledBoardSlot<'a> {
     pub cant_evolve_this_turn: bool,
 }
 
+/// Public KO history, indexed by the seat that lost the creatures. During that
+/// seat's turn this covers the preceding opponent turn. During the opponent's
+/// turn it accumulates KOs so far. Checkup is excluded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SettledMainHistory {
+    pub ko_by_attack: [bool; 2],
+    pub ko_traits: [u32; 2],
+    pub ko_attack_traits: [u32; 2],
+}
+
 /// Complete settled main-phase position (no pending prompt, frame, or chance node).
 /// Per-seat arrays are indexed by `Seat as usize`; `deck` is ordered top-first.
 #[derive(Debug, Clone, Copy)]
@@ -3305,7 +3715,7 @@ pub struct SettledMainSnapshot<'a> {
     pub active_seat: Seat,
     pub flags: [u8; 2],
     pub bench_limit: [u8; 2],
-    pub ability_group_used: [u16; 2],
+    pub ability_group_used: [u32; 2],
     pub effects: &'a [SettledEffect],
     pub stadium: Option<(CardDefId, i32, Seat)>,
     /// Second half of a combined 2-card Stadium in play (owned by the same seat as `stadium`).
@@ -3396,8 +3806,22 @@ impl MatchState {
     }
 
     /// Named once-per-turn ability group bits used by `seat` this turn.
-    pub fn ability_group_used(&self, seat: Seat) -> u16 {
-        self.header.ability_group_used[seat as usize]
+    pub fn ability_group_used(&self, seat: Seat) -> u32 {
+        self.ability_group_used[seat as usize]
+    }
+
+    /// Public KO evidence captured for both seats.
+    pub fn settled_main_history(&self) -> SettledMainHistory {
+        SettledMainHistory {
+            ko_by_attack: self.header.ko_by_attack,
+            ko_traits: self.ko_traits,
+            ko_attack_traits: self.ko_attack_traits,
+        }
+    }
+
+    /// Public per-copy ability usage on an occupied board slot.
+    pub fn slot_ability_used_mask(&self, slot: usize) -> Option<u8> {
+        self.board.get(slot).filter(|s| s.is_occupied()).map(|s| s.ability_used_mask)
     }
 
     /// Public view of every active lasting effect, slot-addressed.
@@ -3517,6 +3941,39 @@ impl MatchState {
         spec: &MatchSpec,
         snap: &SettledMainSnapshot<'_>,
     ) -> Result<(Self, [i32; MAX_CARDS]), InvariantError> {
+        // Older clients supplied the previous-turn flag for either seat. Only the
+        // acting seat's previous-turn window is live in a settled Main position.
+        let mut legacy = *snap;
+        legacy.flags[legacy.active_seat.opponent() as usize] &= !SEAT_FLAG_KO_DURING_OPP_LAST_TURN;
+        Self::from_settled_main_snapshot_with_history(spec, &legacy, SettledMainHistory::default())
+    }
+
+    /// Reconstruct the snapshot including the kinds of opponent-turn KOs witnessed.
+    pub fn from_settled_main_snapshot_with_history(
+        spec: &MatchSpec,
+        snap: &SettledMainSnapshot<'_>,
+        history: SettledMainHistory,
+    ) -> Result<(Self, [i32; MAX_CARDS]), InvariantError> {
+        for owner in [Seat::P0, Seat::P1] {
+            let seat = owner as usize;
+            let active = owner == snap.active_seat;
+            let previous = snap.flags[seat] & SEAT_FLAG_KO_DURING_OPP_LAST_TURN != 0;
+            let current = snap.flags[seat] & SEAT_FLAG_KO_BY_OPP_THIS_TURN != 0;
+            if previous && (!active || snap.turn <= 1) || current && active {
+                return Err(InvariantError::CapacityOutOfBounds("KO flags outside opponent-turn window"));
+            }
+            if snap.flags[seat] & STADIUM_ABILITY_USED != 0 && snap.stadium.is_none() {
+                return Err(InvariantError::CapacityOutOfBounds("stadium usage without a stadium"));
+            }
+            if (history.ko_by_attack[seat] || history.ko_traits[seat] != 0) && !(previous || current) {
+                return Err(InvariantError::CapacityOutOfBounds("KO evidence without a KO"));
+            }
+            if history.ko_attack_traits[seat] & !history.ko_traits[seat] != 0
+                || history.ko_attack_traits[seat] != 0 && !history.ko_by_attack[seat]
+            {
+                return Err(InvariantError::CapacityOutOfBounds("contradictory KO history"));
+            }
+        }
         if snap.effects.len() > MAX_EFFECTS {
             return Err(InvariantError::CapacityOutOfBounds("effects"));
         }
@@ -3571,9 +4028,11 @@ impl MatchState {
         st.header.prompt_kind = PromptKind::MainAction as u8;
         st.header.chance_kind = ChanceKind::None as u8;
         st.header.chance_outcomes = 0;
-        st.header.flags = snap.flags;
+        st.header.ko_by_attack = history.ko_by_attack;
+        st.ko_traits = history.ko_traits;
+        st.ko_attack_traits = history.ko_attack_traits;
         st.header.bench_limit = snap.bench_limit;
-        st.header.ability_group_used = snap.ability_group_used;
+        st.ability_group_used = snap.ability_group_used;
         st.header.setup_done_mask = 0b11;
         if snap.second_attack_only {
             st.scratch[SECOND_ATTACK_STATE] = 1;
@@ -3641,6 +4100,9 @@ impl MatchState {
                 "stadium_partner requires stadium",
             ));
         }
+        // Installing the Stadium clears the old Stadium's usage. Restore the
+        // snapshot's turn flags after installation so they describe this Stadium.
+        st.header.flags = snap.flags;
         // Knock-out check against effective HP, after every Tool and the Stadium is installed.
         for slot in 0..MAX_BOARD_SLOTS {
             if st.board[slot].is_occupied() && st.board[slot].damage >= st.effective_hp(spec, slot) {
@@ -3747,13 +4209,16 @@ impl MatchState {
         bs: &SettledBoardSlot<'_>,
     ) -> Result<(), InvariantError> {
         let corrupt = |detail| InvariantError::BoardSlotCorrupt { slot, detail };
+        if bs.ability_used_mask & !ABILITY_USED_MASK != 0 {
+            return Err(corrupt("unsupported per-copy usage bits"));
+        }
         let owner = slot_owner(slot);
         let Some(root) = bs.root else {
             let carries = !bs.under_evolutions.is_empty()
                 || !bs.attached_energy.is_empty()
                 || !bs.attached_tools.is_empty()
                 || bs.damage != 0
-                || bs.special_conditions != 0;
+                || bs.special_conditions != 0 || bs.ability_used_mask != 0;
             return if carries {
                 Err(corrupt("empty settled slot carries cards or state"))
             } else {
@@ -3798,6 +4263,9 @@ impl MatchState {
         for &card in bs.attached_energy {
             if spec.def(card.0).supertype != Supertype::Energy {
                 return Err(corrupt("attached energy card is not an Energy"));
+            }
+            if !self.energy_accepts_host(spec, slot, spec.def(card.0)) {
+                return Err(corrupt("attached Energy rejects this host"));
             }
             attached[n] = (alloc.take(spec, owner, card)?, Zone::AttachedEnergy);
             n += 1;

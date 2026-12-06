@@ -130,6 +130,15 @@ fn wire_layouts() {
     assert_eq!(offset_of!(PrizelineLegalActionC, in_play_area), 12);
     assert_eq!(offset_of!(PrizelineLegalActionC, in_play_index), 16);
     assert_eq!(offset_of!(PrizelineLegalActionC, attack_id), 20);
+    assert_eq!(size_of::<PrizelineLiveMainHistoryC>(), 28);
+    assert_eq!(offset_of!(PrizelineLiveMainHistoryC, ability_group_used), 0);
+    assert_eq!(offset_of!(PrizelineLiveMainHistoryC, ko_traits), 8);
+    assert_eq!(offset_of!(PrizelineLiveMainHistoryC, ko_attack_traits), 16);
+    assert_eq!(offset_of!(PrizelineLiveMainHistoryC, ko_by_attack), 24);
+    assert_eq!(
+        offset_of!(PrizelineLiveMainHistoryC, additional_seat_flags),
+        26
+    );
     assert_eq!(size_of::<PrizelineLiveMainSnapshotC>(), 104);
     assert_eq!(offset_of!(PrizelineLiveMainSnapshotC, turn), 0);
     assert_eq!(offset_of!(PrizelineLiveMainSnapshotC, first_player), 4);

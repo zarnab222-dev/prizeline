@@ -196,7 +196,7 @@ mod tests {
         assert!(text.contains(" or "));
         assert!(text.contains("Choose a mode"));
         assert!(text.contains("Discard the Stadium"));
-        assert!(program.op_mask & (1u64 << 40) != 0);
+        assert!(program.op_mask & (1u128 << 40) != 0);
         let mut registry = ProgramRegistry::new();
         registry.register(program.clone()).unwrap();
         assert_eq!(registry.op_saturation_report().op_mask, program.op_mask);
@@ -301,6 +301,44 @@ mod tests {
             let prog = builder.any_preconditions([cond]).build().unwrap();
             assert!(render_program_text(&prog).contains(&render_condition(cond)));
         }
+    }
+
+    #[test]
+    fn m7b_all_fluent_primitives_register_distinct_opcode_bits_across_the_word_boundary() {
+        use prizeline_core::bytecode::DamageScale;
+        let mut builder = ProgramBuilder::new();
+        builder
+            .bench_snipe_filtered(20, BoardFilter::BenchOnly, false, 1)
+            .deal_active_damage_opts(10, true, false, false)
+            .ko_opp_active()
+            .switch_active_filtered(RelSeat::Opponent, RelSeat::Opponent, BoardFilter::Basic)
+            .lock_chosen_opp_attack_slot()
+            .allocate_opp_damage(10, 2)
+            .discard_hand_down_to(RelSeat::Opponent, 4)
+            .discard_own_board_energy_filtered(CardFilter::AnyEnergy, BoardFilter::Any, 0, 2)
+            .discard_host_energy_by_units(2)
+            .move_host_energy_units_to_chosen_bench(1)
+            .move_opp_energy_between_opp_slots()
+            .move_attached_energy_filtered(Element::Fire)
+            .heal_board_filtered(BoardFilter::Any, 10)
+            .search_and_evolve_from_deck()
+            .search_deck_pair_to_hand(CardFilter::Stadium, CardFilter::AnyEnergy)
+            .copy_opp_active_attack_if_tera()
+            .end_turn_after_effect()
+            .heal_active_per_discarded_copy(10, 10)
+            .replace_prizes_from_deck()
+            .deal_scaled_damage_opts(0, 10, DamageScale::OppActiveDamageCounters, false, true, false)
+            .search_and_evolve_host_from_deck()
+            .clear_host_conditions()
+            .search_attach_to_chosen_board(BoardFilter::Basic, Element::Water, 2, COND_POISONED);
+        let program = builder.build().unwrap();
+        assert_eq!(program.instrs.last(), Some(&Instr::Halt));
+        assert!(program.instrs[..23].iter().map(Instr::opcode_id).eq(60..83));
+        let expected = ((1u128 << 23) - 1) << 60 | (1u128 << Instr::Halt.opcode_id());
+        assert_eq!(program.op_mask, expected);
+        let mut registry = ProgramRegistry::new();
+        registry.register(program).unwrap();
+        assert_eq!(registry.op_saturation_report().op_mask, expected);
     }
 
     #[test]
@@ -1293,7 +1331,7 @@ mod tests {
         // Restore fuel, corrupt op_mask.
         prog.max_fuel = 2;
         let expected = prog.op_mask;
-        prog.op_mask = expected ^ (1u64 << 20);
+        prog.op_mask = expected ^ (1u128 << 20);
         assert_eq!(
             verify_program(&prog),
             Err(VerifyError::OpMaskMismatch {
@@ -1614,7 +1652,7 @@ mod tests {
         use prizeline_core::bytecode::{DamageScale, TopDeckRest};
         let prog = compile_program(vec![Condition::HostIsActive], &m6a_body()).unwrap();
         for bit in 41..47 {
-            assert!(prog.op_mask & (1u64 << bit) != 0, "opcode {bit}");
+            assert!(prog.op_mask & (1u128 << bit) != 0, "opcode {bit}");
         }
         assert!(prog.op_mask >> Instr::OPCODE_COUNT == 0);
 

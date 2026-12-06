@@ -43,6 +43,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
     vec![
         CardDef {
             hand_bench_condition: None,
+            allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: SPARKLING,
             species_id: 1,
@@ -82,6 +83,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
         },
         CardDef {
             hand_bench_condition: None,
+            allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: VOLTCREST,
             species_id: 2,
@@ -116,6 +118,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             ability: Some(AbilityDef {
                 is_self_ko: false,
                 named_group_bit: None,
+                unlimited_per_turn: false,
                 requires_opp_ko_last_turn: false,
                 effect: SimpleEffect::TopDeckSplit { look: 2 },
                 program: None,
@@ -127,6 +130,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
         },
         CardDef {
             hand_bench_condition: None,
+            allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: TIDECUB,
             species_id: 3,
@@ -171,6 +175,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
         },
         CardDef {
             hand_bench_condition: None,
+            allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: GALEWING,
             species_id: 4,
@@ -210,6 +215,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
         },
         CardDef {
             hand_bench_condition: None,
+            allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: IRONVEIL,
             species_id: 5,
@@ -249,6 +255,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
         },
         CardDef {
             hand_bench_condition: None,
+            allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: FIELD_PULSE,
             species_id: 6,
@@ -280,6 +287,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
         },
         CardDef {
             hand_bench_condition: None,
+            allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: QUICK_SCOUT,
             species_id: 7,
@@ -316,6 +324,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
         },
         CardDef {
             hand_bench_condition: None,
+            allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: GUST_COMMAND,
             species_id: 8,
@@ -347,6 +356,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
         },
         CardDef {
             hand_bench_condition: None,
+            allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: CRUSHER_FLIP,
             species_id: 9,
@@ -378,6 +388,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
         },
         CardDef {
             hand_bench_condition: None,
+            allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: FEATHER_STRAP,
             species_id: 10,
@@ -409,6 +420,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
         },
         CardDef {
             hand_bench_condition: None,
+            allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: WARD_SANCTUM,
             species_id: 11,
@@ -717,6 +729,7 @@ mod tests {
         let defs = vec![
             CardDef {
                 hand_bench_condition: None,
+                allow_turn_one_first_supporter: false,
                 is_combined_stadium: false,
                 id: CardDefId(0),
                 species_id: 1,
@@ -749,6 +762,7 @@ mod tests {
             CardDef::basic_energy(CardDefId(1), 2, Element::Fire),
             CardDef {
                 hand_bench_condition: None,
+                allow_turn_one_first_supporter: false,
                 is_combined_stadium: false,
                 id: CardDefId(2),
                 species_id: 3,
@@ -826,6 +840,7 @@ mod tests {
         let defs = vec![
             CardDef {
                 hand_bench_condition: None,
+                allow_turn_one_first_supporter: false,
                 is_combined_stadium: false,
                 id: CardDefId(0),
                 species_id: 1,
@@ -858,6 +873,7 @@ mod tests {
             // CardDefId(1): Double Colorless Energy (provides 2 units)
             CardDef {
                 hand_bench_condition: None,
+                allow_turn_one_first_supporter: false,
                 is_combined_stadium: false,
                 id: CardDefId(1),
                 species_id: 2,
@@ -1018,6 +1034,7 @@ mod tests {
         let defs = vec![
             CardDef {
                 hand_bench_condition: None,
+                allow_turn_one_first_supporter: false,
                 is_combined_stadium: false,
                 id: CardDefId(0),
                 species_id: 1,
@@ -1058,6 +1075,7 @@ mod tests {
             // Stage 1 with LOWER HP (50) than damaged Basic (60 damage)!
             CardDef {
                 hand_bench_condition: None,
+                allow_turn_one_first_supporter: false,
                 is_combined_stadium: false,
                 id: CardDefId(1),
                 species_id: 2,
@@ -1162,6 +1180,7 @@ mod tests {
         let any_search_id = CardDefId(defs.len() as u16);
         defs.push(CardDef {
             hand_bench_condition: None,
+            allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: any_search_id,
             species_id: 99,
@@ -1315,6 +1334,7 @@ mod tests {
             // CardDefId(0): 30-HP Confuse-attacker + KO-gated draw ability
             CardDef {
                 hand_bench_condition: None,
+                allow_turn_one_first_supporter: false,
                 is_combined_stadium: false,
                 id: CardDefId(0),
                 species_id: 1,
@@ -1349,6 +1369,7 @@ mod tests {
                 ability: Some(AbilityDef {
                     is_self_ko: false,
                     named_group_bit: Some(0),
+                    unlimited_per_turn: false,
                     requires_opp_ko_last_turn: true,
                     effect: SimpleEffect::Draw { count: 1 },
                     program: None,

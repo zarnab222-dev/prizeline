@@ -760,6 +760,24 @@ fn render_cost(cost: &EnergyCost) -> String {
 
 fn render_passive(p: PassiveEffect) -> Option<String> {
     match p {
+        PassiveEffect::ZeroRetreatIfNoEnergy => Some("This host retreats for free while it has no attached Energy."),
+        PassiveEffect::DamageReductionFromAttacks { amount } => return Some(format!("Reduce attack damage to this host by {amount}.")),
+        PassiveEffect::DamageBoostForBoardFilter { filter, amount, non_stacking, both_players } => return Some(format!("{} matching {} deal {amount} extra damage to the opposing Active.{}",
+            if both_players { "Both players' creatures" } else { "Your creatures" }, prizeline_dsl::render_board_filter(filter),
+            if non_stacking { " Applies once." } else { "" })),
+        PassiveEffect::HostDamageBoostVsFilter { defender, require_non_rule_box, amount } => return Some(format!("{} deals {amount} extra damage to the opposing Active matching {}.",
+            if require_non_rule_box { "A host without a rule box" } else { "This host" }, prizeline_dsl::render_board_filter(defender))),
+        PassiveEffect::PreventBenchDamageAndEffectsAll => Some("Protect your Bench from damage and effects of opposing attacks."),
+        PassiveEffect::PreventOppAttackEffectsForBoardFilter { filter } => return Some(format!("Protect your {} from opposing attack effects.", prizeline_dsl::render_board_filter(filter))),
+        PassiveEffect::MaxHpBonusIfTrait { trait_mask, amount } => return Some(format!("A host with trait mask {trait_mask:#x} gains {amount} maximum HP.")),
+        PassiveEffect::ExtraPoisonCheckupWhileActive { counters } => return Some(format!("While Active, increase Poison on the opposing Active by {counters} counters per checkup.")),
+        PassiveEffect::CheckupPlaceCountersOnAbilities { counters } => return Some(format!("At checkup place {counters} counters on each creature with an ability, excluding this species.")),
+        PassiveEffect::LockOppItemsAndToolsWhileActive => Some("While Active, prevent the opponent from playing Items and Tools from hand."),
+        PassiveEffect::CanUsePreEvolutionAttacks => Some("Your evolved creatures can use attacks printed on the cards beneath them."),
+        PassiveEffect::AttackCostReductionForTrait { trait_mask, colorless } => return Some(format!("Reduce the attack costs of a host with trait mask {trait_mask:#x} by {colorless} Colorless.")),
+        PassiveEffect::HostAttackModifiersForTrait { trait_mask, colorless, damage } => return Some(format!("A host with trait mask {trait_mask:#x} pays {colorless} less Colorless and deals {damage} extra attack damage to the opposing Active.")),
+        PassiveEffect::AttackCostReductionIfMorePrizes { colorless } => return Some(format!("This host pays {colorless} less Colorless for attacks while its owner has more prizes remaining.")),
+        PassiveEffect::RequireBoardCountToAttack { filter, min } => return Some(format!("This host needs at least {min} allied {} in play to attack.", prizeline_dsl::render_board_filter(filter))),
         PassiveEffect::None => None,
         PassiveEffect::PreventBenchAttackDamageNonRuleBox => Some(
             "Passive: prevent all damage from opponent attacks to your Benched non-Rule-Box creatures.",
@@ -780,6 +798,7 @@ fn render_passive(p: PassiveEffect) -> Option<String> {
         PassiveEffect::LockSelfKoAbilities => Some("Abilities that knock out their own host are disabled."),
         PassiveEffect::DisableAllToolsStadium => Some("Attached Tools have no effect."),
         PassiveEffect::BlockDamageCounterMovement => Some("Damage counters cannot move between creatures."),
+        PassiveEffect::PreventDamageFromOppBoardFilter(filter) => return Some(format!("Prevent damage to this host from attacks by opposing {}.", prizeline_dsl::render_board_filter(filter))),
         PassiveEffect::PreventDamageFromOppRuleBox => Some("Prevent attack damage from opposing creatures with a rule box."),
         PassiveEffect::PreventDamageFromOppWithAbility => Some("Prevent attack damage from opposing creatures with an ability."),
         PassiveEffect::PreventOppAttackEffects => Some("Prevent effects of opposing attacks on this creature."),
@@ -819,6 +838,7 @@ const fn render_trigger_kind(kind: TriggerKind) -> &'static str {
         TriggerKind::OnBasicNonDarknessBenchedDuringTurn => {
             "whenever a player puts a non-Darkness Basic creature onto their Bench during their turn, targeting it"
         }
+        TriggerKind::OnMoveBenchToActive => "when moved from your Bench to Active during your turn",
         TriggerKind::OnActiveDamagedByOppAttack => {
             "when the Active host is damaged by an opponent's attack"
         }
@@ -933,6 +953,13 @@ pub fn render_card_text(
                     def.energy_amount,
                     element_name(def.energy_provides)
                 ),
+                EnergyProvision::TraitRestrictedDual { trait_mask, elem_a, elem_b } => format!("2 units shared between {elem_a:?} and {elem_b:?}; requires host trait mask {trait_mask:#x}"),
+                EnergyProvision::BasicHostAnyElement => "1 unit of any element on a Basic host, otherwise 1 Colorless".to_owned(),
+                EnergyProvision::ElementConditionShield(element) => format!("1 {element:?}; clears and prevents conditions on a matching host"),
+                EnergyProvision::ElementFreeRetreat(element) => format!("1 {element:?}; a matching host retreats for free"),
+                EnergyProvision::ElementBenchDamageShield(element) => format!("1 {element:?}; a matching Benched host ignores opposing attack damage"),
+                EnergyProvision::ElementActiveDamageBonus { element, amount } => format!("1 {element:?}; a matching host deals {amount} extra damage to the opposing Active"),
+                EnergyProvision::ReturnAfterHostAttackDiscard => "1 Colorless; reattaches after the host discards it through its own attack".to_owned(),
                 EnergyProvision::AnyElement(n) => format!("{n} Energy of any element"),
                 EnergyProvision::Stage2AnyDual => {
                     "2 Energy of any element on a Stage 2 creature, otherwise 1 Colorless Energy"

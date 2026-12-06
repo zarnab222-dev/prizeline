@@ -171,7 +171,16 @@ fn live_main(
     s: &mut Search,
     ctx: u32,
     snap: PrizelineLiveMainSnapshotC,
+    extra: PrizelineLiveMainHistoryC,
 ) -> Result<i64> {
+    let history = SettledMainHistory {
+        ko_traits: extra.ko_traits,
+        ko_attack_traits: extra.ko_attack_traits,
+        ko_by_attack: [
+            config::flag(extra.ko_by_attack[0])?,
+            config::flag(extra.ko_by_attack[1])?,
+        ],
+    };
     let n = snap.n_cards as usize;
     let per = s.format.deck_size_per_seat as usize;
     if n != 2 * per {
@@ -245,7 +254,10 @@ fn live_main(
             }
             b.entered = if (appear[i] & 1) != 0 { turn } else { turn - 1 };
             b.cant_evolve_this_turn = (appear[i] & 2) != 0;
-            b.used = u8::try_from(used[i]).map_err(|_| invalid("invalid ability mask"))?;
+            b.used = u8::try_from(used[i])
+                .ok()
+                .filter(|mask| mask & !ABILITY_USED_MASK == 0)
+                .ok_or(invalid("unsupported per-copy usage bits"))?;
         } else if area == a.hand {
             pile.hand.push(card)
         } else if area == a.trash {
@@ -306,7 +318,7 @@ fn live_main(
                 0
             };
     }
-    let mut flags = [0; 2];
+    let mut flags = extra.additional_seat_flags;
     for (b, mask) in [
         (snap.energy_attached, SEAT_FLAG_ENERGY_ATTACHED),
         (snap.supporter_played, SEAT_FLAG_SUPPORTER_PLAYED),
@@ -316,6 +328,8 @@ fn live_main(
     ] {
         if config::flag(b)? {
             flags[active as usize] |= mask
+        } else if flags[active as usize] & mask != 0 {
+            return Err(invalid("additional flag contradicts the base snapshot"));
         }
     }
     let mut bench_limit = [s.format.bench_limit; 2];
@@ -354,7 +368,7 @@ fn live_main(
         active_seat: active,
         flags,
         bench_limit,
-        ability_group_used: [0; 2],
+        ability_group_used: extra.ability_group_used,
         effects: &[],
         stadium,
         stadium_partner,
@@ -367,7 +381,9 @@ fn live_main(
         lost: [&[]; 2],
     };
     let defs: Vec<_> = piles.iter().flat_map(|p| p.defs.iter().copied()).collect();
-    let id = s.env.begin_live_main(ctx, &defs, &snapshot)?;
+    let id = s
+        .env
+        .begin_live_main_with_history(ctx, &defs, &snapshot, history)?;
     // The public encoder sorts hand rows by definition and printing. Root
     // options must instead point back into the supplied live hand.
     let hand = &piles[active as usize].hand;
@@ -386,12 +402,37 @@ pub unsafe extern "C" fn prizeline_search_begin_live_main(
     snap: *const PrizelineLiveMainSnapshotC,
     out: *mut i64,
 ) -> i32 {
+    unsafe { begin_live_root(search, ctx, snap, None, out) }
+}
+
+/// Import a live position with the public KO history and named ability usage for both seats.
+/// # Safety
+/// All buffers must satisfy the crate-level allocation and access contract.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prizeline_search_begin_live_main_with_history(
+    search: *mut c_void,
+    ctx: u32,
+    snap: *const PrizelineLiveMainSnapshotC,
+    history: *const PrizelineLiveMainHistoryC,
+    out: *mut i64,
+) -> i32 {
+    unsafe { begin_live_root(search, ctx, snap, Some(history), out) }
+}
+
+unsafe fn begin_live_root(
+    search: *mut c_void,
+    ctx: u32,
+    snap: *const PrizelineLiveMainSnapshotC,
+    history: Option<*const PrizelineLiveMainHistoryC>,
+    out: *mut i64,
+) -> i32 {
     unsafe {
         boundary(|g| {
             SEARCH.with(search, |s| {
                 let out = g.output(out, 1)?;
                 let snap = g.one(snap)?;
-                out.set(live_main(g, s, ctx, snap)?)
+                let extra = history.map(|p| g.one(p)).transpose()?.unwrap_or_default();
+                out.set(live_main(g, s, ctx, snap, extra)?)
             })
         })
     }

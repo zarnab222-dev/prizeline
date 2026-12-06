@@ -149,6 +149,18 @@ pub struct PrizelineLegalActionC {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
+pub struct PrizelineLiveMainHistoryC {
+    pub ability_group_used: [u32; 2],
+    pub ko_traits: [u32; 2],
+    pub ko_attack_traits: [u32; 2],
+    /// Each entry must be 0 or 1. Seat indices identify the owner of the KO'd creature.
+    pub ko_by_attack: [u8; 2],
+    /// Additional public SEAT_FLAG_* state, merged with the base snapshot flags.
+    pub additional_seat_flags: [u8; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct PrizelineLiveMainSnapshotC {
     pub turn: i32,
     pub first_player: i32,
@@ -169,6 +181,7 @@ pub struct PrizelineLiveMainSnapshotC {
     pub parent_slot_ptr: *const i32,
     pub damage_ptr: *const i32,
     pub appear_flag_ptr: *const i32,
+    /// Per-root bitmask: bit 0 = activated ability used, bit 1 = promotion trigger used.
     pub ability_used_ptr: *const i32,
     pub seed: u64,
 }

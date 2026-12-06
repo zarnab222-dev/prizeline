@@ -915,6 +915,7 @@ mod tests {
     fn creature(id: CardDefId, hp: u16, attacks: [Option<AttackDef>; 2]) -> CardDef {
         CardDef {
             hand_bench_condition: None,
+            allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id,
             species_id: id.0,
@@ -949,6 +950,7 @@ mod tests {
     fn trainer(id: CardDefId, kind: TrainerKind, effect: SimpleEffect) -> CardDef {
         CardDef {
             hand_bench_condition: None,
+            allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             supertype: Supertype::Trainer,
             stage: None,
@@ -2013,12 +2015,12 @@ mod tests {
             corpus.write_u64(*full);
             corpus.write_u64(*strategic);
         }
-        // Re-pinned after `infoset_hash` covered viewer-known deck bottom groups/singletons
-        // and 1-card deck shuffles preserved exact visibility (the test policy keys on
-        // `infoset_hash`); micro-oracle differential parity remains 100%.
+        // M7b adds the cause and trait of a KO to the canonical state encoding;
+        // both seats' public turn/group usage and KO history also enter the infoset
+        // hash used by this policy. Seed and outcome replays agree at both thread counts.
         assert_eq!(
             corpus.finish(),
-            5_791_653_588_603_112_797u64,
+            17_976_681_196_500_578_460u64,
             "pinned 32-episode replay digest"
         );
 

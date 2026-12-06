@@ -453,6 +453,103 @@ fn synchronous_pool_search_and_live_root() {
             (play.area, play.index, play.in_play_area, play.attack_id),
             (2, 1, -1, -1)
         );
+        let mut used = [0; 120];
+        used[0] = 3;
+        used[60] = 2;
+        snap.ability_used_ptr = used.as_ptr();
+        snap.ko_last_turn = 1;
+        let history = PrizelineLiveMainHistoryC {
+            ability_group_used: [1 << 31, 1 << 19],
+            ko_traits: [0b11, 1 << 31],
+            ko_attack_traits: [1, 0],
+            ko_by_attack: [1, 0],
+            additional_seat_flags: [
+                prizeline_core::state::PRIZE_REDUCTION_USED,
+                prizeline_core::state::SEAT_FLAG_KO_BY_OPP_THIS_TURN,
+            ],
+        };
+        let previous = node;
+        let contradictory = PrizelineLiveMainHistoryC {
+            additional_seat_flags: [prizeline_core::state::SEAT_FLAG_SUPPORTER_PLAYED, 0], ..history
+        };
+        assert_eq!(prizeline_search_begin_live_main_with_history(search, 9, &snap, &contradictory, &mut node), -1);
+        assert_eq!(prizeline_search_begin_live_main_with_history(
+            search, 9, &PrizelineLiveMainSnapshotC { turn: 1, ..snap }, &history, &mut node), -6);
+        let mut bad_used = used;
+        bad_used[0] = 4;
+        let invalid_mask = PrizelineLiveMainSnapshotC { ability_used_ptr: bad_used.as_ptr(), ..snap };
+        assert_eq!(prizeline_search_begin_live_main(search, 9, &invalid_mask, &mut node), -1);
+        assert_eq!(node, previous);
+        assert_eq!(
+            prizeline_search_begin_live_main_with_history(search, 9, &snap, null(), &mut node),
+            -1
+        );
+        let invalid_bool = PrizelineLiveMainHistoryC {
+            ko_by_attack: [2, 0],
+            ..history
+        };
+        assert_eq!(
+            prizeline_search_begin_live_main_with_history(
+                search,
+                9,
+                &snap,
+                &invalid_bool,
+                &mut node
+            ),
+            -1
+        );
+        let invalid_traits = PrizelineLiveMainHistoryC {
+            ko_attack_traits: [4, 0],
+            ..history
+        };
+        assert_eq!(
+            prizeline_search_begin_live_main_with_history(
+                search,
+                9,
+                &snap,
+                &invalid_traits,
+                &mut node
+            ),
+            -6
+        );
+        assert_eq!(node, previous);
+        assert_eq!(
+            prizeline_search_begin_live_main_with_history(search, 9, &snap, &history, &mut node),
+            0
+        );
+        SEARCH
+            .with(search, |s| {
+                use prizeline_core::{Seat, SettledMainHistory};
+                let state = s.env.node_state(node)?;
+                assert_eq!(
+                    state.settled_main_history(),
+                    SettledMainHistory {
+                        ko_traits: [3, 1 << 31],
+                        ko_attack_traits: [1, 0],
+                        ko_by_attack: [true, false],
+                    }
+                );
+                assert_eq!(state.ability_group_used(Seat::P0), 1 << 31);
+                assert_eq!(state.ability_group_used(Seat::P1), 1 << 19);
+                assert_eq!(state.slot_ability_used_mask(0), Some(3));
+                assert_eq!(state.slot_ability_used_mask(9), Some(2));
+                assert_eq!(state.slot_ability_used_mask(18), None);
+                assert_eq!(
+                    state.seat_flags(Seat::P0),
+                    prizeline_core::state::SEAT_FLAG_KO_DURING_OPP_LAST_TURN
+                        | prizeline_core::state::PRIZE_REDUCTION_USED
+                );
+                assert_eq!(
+                    state.seat_flags(Seat::P1),
+                    prizeline_core::state::SEAT_FLAG_KO_BY_OPP_THIS_TURN
+                );
+                state.verify_invariants().unwrap();
+                let legacy = s.env.node_state(previous)?;
+                assert_eq!(legacy.settled_main_history(), SettledMainHistory::default());
+                assert_eq!(legacy.ability_group_used(Seat::P0), 0);
+                Ok(())
+            })
+            .unwrap();
         assert_eq!(prizeline_search_end_context(search, 9), 0);
         assert_eq!(prizeline_search_destroy(search), 0);
         assert_eq!(prizeline_pool_destroy(pool), 0);

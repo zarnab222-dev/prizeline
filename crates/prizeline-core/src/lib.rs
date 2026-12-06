@@ -30,7 +30,7 @@ pub use state::{
     Phase, Pile4, PromptKind, Zone, active_slot, bench_slot, deck_pile, discard_pile, hand_pile,
     lost_pile, prize_pile, reveal_pile,
 };
-pub use state::{SettledBoardSlot, SettledEffect, SettledMainSnapshot};
+pub use state::{SettledBoardSlot, SettledEffect, SettledMainHistory, SettledMainSnapshot};
 pub use view::{Action, ActionList, BoardSlotView, MAX_INLINE_ACTIONS, PlayerView, PublicEvent};
 pub use view::{VisibleBoardSlotRefs, VisibleCardRef, VisibleCardRefs};
 

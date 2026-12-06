@@ -71,6 +71,9 @@ pub enum VerifyError {
         len: usize,
     },
     MissingTerminalHalt,
+    InvalidConditionMask {
+        pc: usize,
+    },
     InvalidSeatLock {
         pc: usize,
     },
@@ -128,8 +131,8 @@ pub enum VerifyError {
         instr_count: usize,
     },
     OpMaskMismatch {
-        expected: u64,
-        actual: u64,
+        expected: u128,
+        actual: u128,
     },
     EmptyRulingSource,
     EmptyRulingNote,
@@ -143,6 +146,7 @@ impl fmt::Display for VerifyError {
                 write!(f, "program length {len} exceeds maximum addressable u16::MAX")
             }
             Self::MissingTerminalHalt => write!(f, "program must terminate with Instr::Halt"),
+            Self::InvalidConditionMask { pc } => write!(f, "invalid condition mask at step {pc}"),
             Self::InvalidSeatLock { pc } => write!(f, "invalid seat lock at step {pc}"),
             Self::InvalidModeCount { pc, count } => write!(f, "invalid mode count {count} at step {pc}"),
             Self::NonForwardJump { pc, target_pc } => {
@@ -256,10 +260,10 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
         }
     }
 
-    let mut expected_mask = 0u64;
+    let mut expected_mask = 0u128;
 
     for (pc, &instr) in prog.instrs.iter().enumerate() {
-        expected_mask |= 1u64 << instr.opcode_id();
+        expected_mask |= 1u128 << instr.opcode_id();
 
         if let Instr::JumpIf { cond, .. } = instr
             && let Some(zone) = hidden_zone_read_by_condition(cond)
@@ -331,6 +335,15 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                         _,
                     ),
                 ..
+            }
+            | Instr::DealScaledDamageOpts {
+                scale:
+                    DamageScale::ZoneCount(
+                        RelSeat::Opponent,
+                        zone @ (PickZone::Deck | PickZone::Hand),
+                        _,
+                    ),
+                ..
             } => {
                 return Err(VerifyError::HiddenZoneReadViolation {
                     site: HiddenReadSite::Instr { pc },
@@ -365,6 +378,18 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                     _ => return Err(VerifyError::IncompatibleFilterForDest { pc, filter, dest }),
                 }
             }
+            Instr::DiscardOwnBoardEnergyFiltered { filter, min, max, .. } => {
+                if max == 0 || min > max {
+                    return Err(VerifyError::InvalidPickBounds { pc, min, max });
+                }
+                if !matches!(filter, CardFilter::AnyEnergy | CardFilter::BasicEnergy |
+                    CardFilter::BasicEnergyOfElement(_) | CardFilter::SpecialEnergy | CardFilter::EnergyProviding(_)) {
+                    return Err(VerifyError::IncompatibleFilterForDest { pc, filter, dest: PickDest::AttachToHost });
+                }
+            }
+            Instr::HealBoardFiltered { amount: 0, .. } => return Err(VerifyError::NonPositiveCount { pc, op: "HealBoardFiltered" }),
+            Instr::DiscardHostEnergyByUnits { min_units: 0 } => return Err(VerifyError::NonPositiveCount { pc, op: "DiscardHostEnergyByUnits" }),
+            Instr::MoveHostEnergyUnitsToChosenBench { units: 0 } => return Err(VerifyError::NonPositiveCount { pc, op: "MoveHostEnergyUnitsToChosenBench" }),
             Instr::MoveHostEnergy {
                 min,
                 max,
@@ -389,6 +414,13 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                         dest: PickDest::AttachToHost,
                     });
                 }
+            }
+            Instr::SearchAttachToChosenBoard { active_condition, .. }
+                if !prizeline_core::state::valid_condition_mask(active_condition) => {
+                return Err(VerifyError::InvalidConditionMask { pc });
+            }
+            Instr::SearchAttachToChosenBoard { max_hosts, .. } if !(1..=9).contains(&max_hosts) => {
+                return Err(VerifyError::InvalidPickBounds { pc, min: 0, max: max_hosts });
             }
             Instr::AttachToDistinctTargets {
                 card_filter,
@@ -430,10 +462,17 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                     op: "DiscardRandomHand",
                 });
             }
+            Instr::BenchSnipeFiltered { max_targets: 0, .. }
+            | Instr::BenchSnipeFiltered { damage: 0, .. }
+            | Instr::AllocateOppDamage { picks: 0, .. }
+            | Instr::AllocateOppDamage { damage_per_pick: 0, .. } => {
+                return Err(VerifyError::NonPositiveCount { pc, op: "targeted damage" });
+            }
             Instr::MultiplyOppCounters {
+                min_targets,
                 max_targets,
                 multiplier,
-            } if max_targets == 0 || multiplier < 2 => {
+            } if min_targets > max_targets || max_targets == 0 || multiplier < 2 => {
                 return Err(VerifyError::NonPositiveCount {
                     pc,
                     op: "MultiplyOppCounters",
@@ -508,6 +547,11 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                     && (filter != CardFilter::Any || distinct_elements || src == PickZone::Discard)
                 {
                     return Err(VerifyError::ConstrainedPrivateTopDeck { pc });
+                }
+                if dest == PickDest::ZoneOwnerDeckBottom
+                    && (src != PickZone::Hand || (zone_owner == RelSeat::Actor && !reveal_public))
+                {
+                    return Err(VerifyError::IncompatibleFilterForDest { pc, filter, dest });
                 }
                 if src == PickZone::Deck && dest == PickDest::ZoneOwnerDiscard {
                     return Err(VerifyError::ForbiddenPickDeckToOwnerDiscard { pc });
@@ -607,6 +651,18 @@ fn hidden_zone_read_by_condition(cond: Condition) -> Option<PickZone> {
             ..
         } => Some(zone),
         Condition::HasZoneMatching { .. }
+        | Condition::OppAttackDamageKoLastTurn
+        | Condition::OwnActiveHasAbilityWithTrait(_)
+        | Condition::OppAttackDamageKoLastTurnWithTrait(_)
+        | Condition::OppKoLastTurnWithTrait(_)
+        | Condition::AllOwnBoardMatch(_)
+        | Condition::OwnActiveMatches(_)
+        | Condition::HostDamageCountersAtLeast(_)
+        | Condition::HandSizeExactExcludingSelf(_)
+        | Condition::FirstTurnOnly
+        | Condition::CanSearchAndEvolveFromDeck
+        | Condition::OppActiveHasSpecialCondition
+        | Condition::OppActiveDamageCountersEqual(_)
         | Condition::OppKoLastTurn
         | Condition::MorePrizesThanOpp
         | Condition::OppPrizesAtMost(_)
@@ -643,6 +699,8 @@ fn filter_fits_dest(filter: CardFilter, dest: PickDest) -> bool {
             filter,
             CardFilter::BasicCreature { .. }
                 | CardFilter::BasicCreatureOfElement { .. }
+                | CardFilter::BasicCreatureWithTrait(_)
+                | CardFilter::BasicCreatureMaxHpOfElement { .. }
                 | CardFilter::StageCreature {
                     stage: Stage::Basic
                 }
@@ -658,6 +716,7 @@ fn filter_fits_dest(filter: CardFilter, dest: PickDest) -> bool {
         PickDest::ActorHand
         | PickDest::ActorDeck
         | PickDest::ActorDiscard
+        | PickDest::ZoneOwnerDeckBottom
         | PickDest::ZoneOwnerDiscard
         | PickDest::ActorTopDeckOrdered => true,
     }
@@ -724,7 +783,7 @@ fn verify_reveal_dataflow(instrs: &[Instr]) -> Result<(), VerifyError> {
                 }
                 reachable[pc + 1] |= STATE_CLOSED;
             }
-            Instr::CopyBenchAttack { .. } => {
+            Instr::CopyBenchAttack { .. } | Instr::CopyOppActiveAttackIfTera => {
                 if (state & STATE_OPEN) != 0 {
                     return Err(VerifyError::UnbalancedRevealOppHand {
                         pc,

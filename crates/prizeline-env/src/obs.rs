@@ -295,6 +295,8 @@ pub(crate) struct DecisionView<'a> {
 enum CardSrc {
     OwnHand,
     OwnLooking,
+    HeldSearchChoice,
+    KnownPrize,
     OppHand,
     Stadium,
     PreEvo(usize),
@@ -473,6 +475,17 @@ fn option_rows<'a>(
     push_all(&vis.own_hand, CardSrc::OwnHand, z.hand, 0, None);
     let look_owner = vis.revealed_deck_owner.map_or(0, rel);
     push_all(&vis.own_revealed, CardSrc::OwnLooking, z.looking, look_owner, None);
+    if let Some(card) = vis.own_selected_search_card {
+        push_all(&[card], CardSrc::HeldSearchChoice, z.looking, 0, None);
+    }
+    for seat in [viewer, viewer.opponent()] {
+        for (_, _, group) in &vis.known_prize_groups[seat as usize] {
+            push_all(group, CardSrc::KnownPrize, z.prizes, rel(seat), None);
+        }
+        for &(_, card) in &vis.known_prizes[seat as usize] {
+            push_all(&[card], CardSrc::KnownPrize, z.prizes, rel(seat), None);
+        }
+    }
     push_all(&vis.opp_revealed_hand, CardSrc::OppHand, z.hand, 1, None);
     if let Some((r, owner)) = vis.stadium {
         push_all(&[r], CardSrc::Stadium, z.stadium, rel(owner), None);
@@ -493,12 +506,16 @@ fn option_rows<'a>(
 
     // ---- F1a anonymous hidden-zone counts (cards already emitted elsewhere excluded).
     let opp_hand_anon = vis.opp_hand_len.saturating_sub(vis.opp_revealed_hand.len() as u8);
+    let known_prize_count = |seat: Seat| {
+        let i = seat as usize;
+        (vis.known_prizes[i].len() + vis.known_prize_groups[i].iter().map(|g| g.2.len()).sum::<usize>()) as u8
+    };
     let hidden = [
         (z.deck, 0, vis.own_deck_len.saturating_sub(vis.own_deck_known_top.len() as u8)),
-        (z.prizes, 0, vis.own_prizes_len),
+        (z.prizes, 0, vis.own_prizes_len - known_prize_count(viewer)),
         (z.hand, 1, opp_hand_anon),
         (z.deck, 1, vis.opp_deck_len.saturating_sub(vis.opp_deck_known_top.len() as u8)),
-        (z.prizes, 1, vis.opp_prizes_len),
+        (z.prizes, 1, vis.opp_prizes_len - known_prize_count(viewer.opponent())),
     ];
     let pending_len = vis.own_pending_top.len();
     let known_top: Vec<KnownTop> = vis
@@ -542,6 +559,10 @@ fn option_rows<'a>(
         }
     };
     let host_slot = st.prompt_selected_host_slot(dv.spec).map(usize::from);
+    let host_payment = st.prompt_remaining_energy_units(dv.spec).is_some();
+    let fixed_destination = st.prompt_context(dv.spec)
+        .filter(|_| host_payment)
+        .and_then(|[_, _, dst]| body_ref(usize::from(dst)));
     let hand_card = |def: CardDefId| card_ref(&|c| c.src == CardSrc::OwnHand && c.r.def_id == def);
     let mut f4: Vec<F4Row> = Vec::with_capacity(dv.map.visible_count());
     for &choice in &dv.map.options {
@@ -609,8 +630,11 @@ fn option_rows<'a>(
                 Action::Attack { attack_idx } => {
                     let attack_id = vis.board[own_act]
                         .as_ref()
-                        .and_then(|b| b.root)
-                        .map_or(0, |r| vocab.attack_id(r.ext_id, r.def_id, attack_idx as usize));
+                        .and_then(|body| match attack_idx / 2 {
+                            0 => body.root,
+                            depth => body.under_evolutions.get(usize::from(depth - 1)).copied(),
+                        })
+                        .map_or(0, |r| vocab.attack_id(r.ext_id, r.def_id, usize::from(attack_idx % 2)));
                     F4Row {
                         ty: t.attack,
                         area: a.active,
@@ -647,6 +671,7 @@ fn option_rows<'a>(
                         PromptKind::ChooseDeckSearchCard | PromptKind::ChooseTopDeckKeep => {
                             &[&looking]
                         }
+                        PromptKind::VmChooseCardDef if host_payment => &[&on_host],
                         PromptKind::ChooseRetreatEnergy | PromptKind::ChooseOpponentEnergyCard => {
                             &[&on_host]
                         }
@@ -676,6 +701,7 @@ fn option_rows<'a>(
                         ty,
                         area,
                         src,
+                        tgt: fixed_destination,
                         ..F4Row::default()
                     }
                 }
@@ -1022,16 +1048,18 @@ pub(crate) fn encode_decision(
     if !masked.is_some_and(|m| m.drop_f3) {
         for (i, &(slot, body)) in bodies.iter().enumerate() {
             let Some(root) = body.root else { continue };
-            let def = spec.def(root.def_id);
             let pool = st.attached_energy_pool(spec, slot);
-            for (ordinal, atk) in def.attacks.iter().enumerate() {
-                if let Some(atk) = atk {
-                    f3.push(AtkRow {
-                        body: i,
-                        ordinal,
-                        id: vocab.attack_id(root.ext_id, root.def_id, ordinal),
-                        cost_met: st.effective_attack_cost(spec, slot, atk.cost).is_satisfied_by_pool(&pool),
-                    });
+            let sources = std::iter::once(root).chain(body.under_evolutions.iter().copied());
+            for (depth, (_, source)) in st.attack_sources(spec, slot).zip(sources).enumerate() {
+                for (idx, atk) in spec.def(source.def_id).attacks.iter().enumerate() {
+                    if let Some(atk) = atk {
+                        f3.push(AtkRow {
+                            body: i,
+                            ordinal: 2 * depth + idx,
+                            id: vocab.attack_id(source.ext_id, source.def_id, idx),
+                            cost_met: st.effective_attack_cost(spec, slot, atk.cost).is_satisfied_by_pool(&pool),
+                        });
+                    }
                 }
             }
         }
@@ -1186,6 +1214,7 @@ pub(crate) fn encode_decision(
     }
 
     // F4.
+    let allocation = st.pending_damage_allocation(spec);
     let eligible = d.f4_eligible_col as usize;
     for (i, r) in f4.iter().enumerate() {
         w.set(i, S::F4AttackId, f64::from(r.attack_id));
@@ -1193,11 +1222,17 @@ pub(crate) fn encode_decision(
         w.set(i, S::F4TgtRow, abs(r.tgt));
         w.set(i, S::F4Type, f64::from(r.ty));
         w.set(i, S::F4Area, f64::from(r.area));
-        w.set(i, S::F4MaskCount, 0.0);
+        let selected = allocation.and_then(|(counts, _)| {
+            let src = r.src.filter(|src| src.fam == Family::F2)?;
+            let slot = bodies[src.idx].0;
+            let local = slot.checked_sub(active_slot(viewer.opponent()))?;
+            counts.get(local).copied()
+        });
+        w.set(i, S::F4MaskCount, b(selected.is_some()));
         w.set(i, S::F4MaskNumber, b(r.number.is_some()));
         w.set(i, S::F4MaskOrdinal, b(r.ordinal.is_some()));
-        w.set(i, S::F4Selected, 0.0);
-        w.set(i, S::F4Count, 1.0);
+        w.set(i, S::F4Selected, b(selected.is_some_and(|n| n > 0)));
+        w.set(i, S::F4Count, f64::from(selected.unwrap_or(1)));
         w.set(i, S::F4Number, f64::from(r.number.unwrap_or(0)));
         w.set(i, S::F4OptionOrdinal, f64::from(r.ordinal.unwrap_or(0)));
         // Every emitted option is legal by construction.
@@ -1313,6 +1348,12 @@ pub(crate) fn encode_decision(
     // TURN_HISTORY (row 7) carries only its header: no per-turn history is tracked.
     // RESOLUTION.
     let r = 8;
+    if let Some(units) = st.prompt_remaining_energy_units(spec) {
+        w.set(r, S::PromptRemainingEnergyUnits, f64::from(units));
+    }
+    if let Some(cards) = st.prompt_remaining_energy_cards(spec) {
+        w.set(r, S::PromptRemainingEnergyCards, f64::from(cards));
+    }
     if let Some([stage, src, dst]) = st.prompt_context(spec) {
         w.set(r, S::PromptSubstage, f64::from(stage));
         if src != prizeline_core::NONE_U8 {

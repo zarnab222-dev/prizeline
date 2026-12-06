@@ -124,6 +124,21 @@ pub enum EffectStmt {
     BenchSnipeDamage {
         damage: u16,
     },
+    BenchSnipeFiltered {
+        damage: u16, filter: BoardFilter, ignore_wr_and_effects: bool, max_targets: u8,
+    },
+    AllocateOppDamage { damage_per_pick: u16, picks: u8 },
+    DealActiveDamageOpts {
+        base: u16, apply_weakness: bool, apply_resistance: bool, ignore_defender_effects: bool,
+    },
+    DealScaledDamageOpts {
+        base: u16, per_unit: u16, scale: DamageScale, apply_weakness: bool, apply_resistance: bool,
+        ignore_defender_effects: bool,
+    },
+    KoOppActive,
+    SwitchActiveFiltered { seat: RelSeat, chooser: RelSeat, filter: BoardFilter },
+    LockChosenOppAttackSlot,
+    MultiplyOppCounters { min_targets: u8, max_targets: u8, multiplier: u8 },
     PlaceActiveCountersPerHand {
         counters_per_card: u8,
     },
@@ -170,6 +185,10 @@ pub enum EffectStmt {
     HealActivePerLastCount {
         per_card: u16,
     },
+    CopyOppActiveAttackIfTera,
+    EndTurnAfterEffect,
+    HealActivePerDiscardedCopy { base: u16, per_copy: u16 },
+    ReplacePrizesFromDeck,
     SelfKoHost,
     PlaceCountersOnChosenOppSlot {
         counters: u8,
@@ -581,6 +600,22 @@ impl ProgramBuilder {
         self.emit(Instr::AddSeatLock { kind, turns_ahead })
     }
 
+    pub fn copy_opp_active_attack_if_tera(&mut self) -> &mut Self {
+        self.emit(Instr::CopyOppActiveAttackIfTera)
+    }
+
+    pub fn end_turn_after_effect(&mut self) -> &mut Self {
+        self.emit(Instr::EndTurnAfterEffect)
+    }
+
+    pub fn heal_active_per_discarded_copy(&mut self, base: u16, per_copy: u16) -> &mut Self {
+        self.emit(Instr::HealActivePerDiscardedCopy { base, per_copy })
+    }
+
+    pub fn replace_prizes_from_deck(&mut self) -> &mut Self {
+        self.emit(Instr::ReplacePrizesFromDeck)
+    }
+
     pub fn heal_active(&mut self, amount: u16) -> &mut Self {
         self.emit(Instr::HealActive { amount })
     }
@@ -830,8 +865,95 @@ impl ProgramBuilder {
         self.emit(Instr::DiscardRandomHand { seat, count })
     }
 
+    pub fn bench_snipe_filtered(
+        &mut self,
+        damage: u16,
+        filter: BoardFilter,
+        ignore_wr_and_effects: bool,
+        max_targets: u8,
+    ) -> &mut Self {
+        self.emit(Instr::BenchSnipeFiltered {
+            damage,
+            filter,
+            ignore_wr_and_effects,
+            max_targets,
+        })
+    }
+
+    pub fn allocate_opp_damage(&mut self, damage_per_pick: u16, picks: u8) -> &mut Self {
+        self.emit(Instr::AllocateOppDamage {
+            damage_per_pick,
+            picks,
+        })
+    }
+
+    pub fn deal_scaled_damage_opts(
+        &mut self,
+        base: u16,
+        per_unit: u16,
+        scale: DamageScale,
+        apply_weakness: bool,
+        apply_resistance: bool,
+        ignore_defender_effects: bool,
+    ) -> &mut Self {
+        self.emit(Instr::DealScaledDamageOpts {
+            base,
+            per_unit,
+            scale,
+            apply_weakness,
+            apply_resistance,
+            ignore_defender_effects,
+        })
+    }
+
+    pub fn deal_active_damage_opts(
+        &mut self,
+        base: u16,
+        apply_weakness: bool,
+        apply_resistance: bool,
+        ignore_defender_effects: bool,
+    ) -> &mut Self {
+        self.emit(Instr::DealActiveDamageOpts {
+            base,
+            apply_weakness,
+            apply_resistance,
+            ignore_defender_effects,
+        })
+    }
+
+    pub fn ko_opp_active(&mut self) -> &mut Self {
+        self.emit(Instr::KoOppActive)
+    }
+
+    pub fn switch_active_filtered(
+        &mut self,
+        seat: RelSeat,
+        chooser: RelSeat,
+        filter: BoardFilter,
+    ) -> &mut Self {
+        self.emit(Instr::SwitchActiveFiltered {
+            seat,
+            chooser,
+            filter,
+        })
+    }
+
+    pub fn lock_chosen_opp_attack_slot(&mut self) -> &mut Self {
+        self.emit(Instr::LockChosenOppAttackSlot)
+    }
+
     pub fn multiply_opp_counters(&mut self, max_targets: u8, multiplier: u8) -> &mut Self {
+        self.multiply_opp_counters_with_min(0, max_targets, multiplier)
+    }
+
+    pub fn multiply_opp_counters_with_min(
+        &mut self,
+        min_targets: u8,
+        max_targets: u8,
+        multiplier: u8,
+    ) -> &mut Self {
         self.emit(Instr::MultiplyOppCounters {
+            min_targets,
             max_targets,
             multiplier,
         })
@@ -943,6 +1065,76 @@ impl ProgramBuilder {
         self.emit(Instr::HealBoard { seat, amount })
     }
 
+    pub fn discard_hand_down_to(&mut self, seat: RelSeat, target_size: u8) -> &mut Self {
+        self.emit(Instr::DiscardHandDownTo { seat, target_size })
+    }
+
+    pub fn discard_own_board_energy_filtered(
+        &mut self,
+        filter: CardFilter,
+        board_filter: BoardFilter,
+        min: u8,
+        max: u8,
+    ) -> &mut Self {
+        self.emit(Instr::DiscardOwnBoardEnergyFiltered {
+            filter,
+            board_filter,
+            min,
+            max,
+        })
+    }
+
+    pub fn discard_host_energy_by_units(&mut self, min_units: u8) -> &mut Self {
+        self.emit(Instr::DiscardHostEnergyByUnits { min_units })
+    }
+
+    pub fn move_host_energy_units_to_chosen_bench(&mut self, units: u8) -> &mut Self {
+        self.emit(Instr::MoveHostEnergyUnitsToChosenBench { units })
+    }
+
+    pub fn move_opp_energy_between_opp_slots(&mut self) -> &mut Self {
+        self.emit(Instr::MoveOppEnergyBetweenOppSlots)
+    }
+
+    pub fn move_attached_energy_filtered(&mut self, element: Element) -> &mut Self {
+        self.emit(Instr::MoveAttachedEnergyFiltered { element })
+    }
+
+    pub fn heal_board_filtered(&mut self, filter: BoardFilter, amount: u16) -> &mut Self {
+        self.emit(Instr::HealBoardFiltered { filter, amount })
+    }
+
+    pub fn search_and_evolve_host_from_deck(&mut self) -> &mut Self {
+        self.emit(Instr::SearchAndEvolveHostFromDeck)
+    }
+
+    pub fn clear_host_conditions(&mut self) -> &mut Self {
+        self.emit(Instr::ClearHostConditions)
+    }
+
+    pub fn search_and_evolve_from_deck(&mut self) -> &mut Self {
+        self.emit(Instr::SearchAndEvolveFromDeck)
+    }
+
+    pub fn search_attach_to_chosen_board(
+        &mut self,
+        board_filter: BoardFilter,
+        energy: Element,
+        max_hosts: u8,
+        active_condition: u8,
+    ) -> &mut Self {
+        self.emit(Instr::SearchAttachToChosenBoard {
+            board_filter,
+            energy,
+            max_hosts,
+            active_condition,
+        })
+    }
+
+    pub fn search_deck_pair_to_hand(&mut self, first: CardFilter, second: CardFilter) -> &mut Self {
+        self.emit(Instr::SearchDeckPairToHand { first, second })
+    }
+
     pub fn move_host_energy_to_bench(&mut self, basic_only: bool) -> &mut Self {
         self.emit(Instr::MoveHostEnergyToBench { basic_only })
     }
@@ -1027,6 +1219,18 @@ impl ProgramBuilder {
             ),
             EffectStmt::DealActiveDamage { base } => self.deal_active_damage(*base),
             EffectStmt::BenchSnipeDamage { damage } => self.bench_snipe_damage(*damage),
+            EffectStmt::BenchSnipeFiltered { damage, filter, ignore_wr_and_effects, max_targets } =>
+                self.bench_snipe_filtered(*damage, *filter, *ignore_wr_and_effects, *max_targets),
+            EffectStmt::AllocateOppDamage { damage_per_pick, picks } => self.allocate_opp_damage(*damage_per_pick, *picks),
+            EffectStmt::DealActiveDamageOpts { base, apply_weakness, apply_resistance, ignore_defender_effects } =>
+                self.deal_active_damage_opts(*base, *apply_weakness, *apply_resistance, *ignore_defender_effects),
+            EffectStmt::DealScaledDamageOpts { base, per_unit, scale, apply_weakness, apply_resistance, ignore_defender_effects } =>
+                self.deal_scaled_damage_opts(*base, *per_unit, *scale, *apply_weakness, *apply_resistance, *ignore_defender_effects),
+            EffectStmt::KoOppActive => self.ko_opp_active(),
+            EffectStmt::SwitchActiveFiltered { seat, chooser, filter } => self.switch_active_filtered(*seat, *chooser, *filter),
+            EffectStmt::LockChosenOppAttackSlot => self.lock_chosen_opp_attack_slot(),
+            EffectStmt::MultiplyOppCounters { min_targets, max_targets, multiplier } =>
+                self.multiply_opp_counters_with_min(*min_targets, *max_targets, *multiplier),
             EffectStmt::PlaceActiveCountersPerHand { counters_per_card } => {
                 self.place_active_counters_per_hand(*counters_per_card)
             }
@@ -1052,6 +1256,10 @@ impl ProgramBuilder {
             EffectStmt::FlipCoinsUntilTails => self.flip_coins_until_tails(),
             EffectStmt::DrawPerLastCount { per_card } => self.draw_per_last_count(*per_card),
             EffectStmt::HealActivePerLastCount { per_card } => self.heal_active_per_last_count(*per_card),
+            EffectStmt::CopyOppActiveAttackIfTera => self.copy_opp_active_attack_if_tera(),
+            EffectStmt::EndTurnAfterEffect => self.end_turn_after_effect(),
+            EffectStmt::HealActivePerDiscardedCopy { base, per_copy } => self.heal_active_per_discarded_copy(*base, *per_copy),
+            EffectStmt::ReplacePrizesFromDeck => self.replace_prizes_from_deck(),
             EffectStmt::SelfKoHost => self.self_ko_host(),
             EffectStmt::PlaceCountersOnChosenOppSlot { counters } => self.place_counters_on_chosen_opp_slot(*counters),
             EffectStmt::PlaceCountersOnSeatActive { seat, counters } => self.place_counters_on_seat_active(*seat, *counters),
