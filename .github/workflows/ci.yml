@@ -1,0 +1,34 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: test workspace (includes ip_firewall, workspace_policy, noninterference, oracle, puzzles)
+        run: cargo test --workspace --no-fail-fast
+      - name: release soak smoke
+        run: cargo run --release -p prizeline-cli -- soak --corpus standard-all --games 20000 --threads 4 --seed 20261206
+
+  miri:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+      - name: miri on prizeline-ffi
+        run: cargo +nightly miri test -p prizeline-ffi --lib

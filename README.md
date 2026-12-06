@@ -72,7 +72,7 @@ cargo +nightly miri test -p prizeline-ffi --lib
 
 ## architecture
 
-arrows point from a crate to its dependencies; the double-bordered crate is the only one permitted to name real cards. see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+arrows point from a crate to its dependencies; the double-bordered crate is the only one permitted to name real cards.
 
 ```mermaid
 flowchart TD
@@ -126,7 +126,6 @@ every row is a **measurement** pinned in [docs/BENCHMARKS.md](docs/BENCHMARKS.md
 | document | contents |
 |---|---|
 | [CONTRIBUTING.md](CONTRIBUTING.md) | local checks, Standard card authoring, engine/FFI rules, PR checklist |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | crate map and core invariants |
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | pinned measurements, correctness gates, and optimization keep/prune rules |
 | [docs/PROVENANCE.md](docs/PROVENANCE.md) | independent-authoring contract, author disclosure, crate-boundary IP firewall |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | locked scope decisions and v0.1–v0.4 milestones |

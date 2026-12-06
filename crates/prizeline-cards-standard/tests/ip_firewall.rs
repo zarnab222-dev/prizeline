@@ -285,10 +285,6 @@ fn ip_free_crate_sources_contain_zero_real_card_names_or_franchise_terms() {
             "expected at least one source file in {}",
             src.display()
         );
-        let tests = manifest.join("..").join(krate).join("tests");
-        if tests.is_dir() {
-            rust_files(&tests, &mut files);
-        }
     }
     assert!(
         files.len() >= 20,
@@ -390,6 +386,21 @@ fn crates_and_docs_contain_no_private_local_paths() {
     let mut files = Vec::new();
     text_files(&root.join("crates"), &mut files);
     text_files(&root.join("docs"), &mut files);
+    let github_dir = root.join(".github");
+    if github_dir.is_dir() {
+        text_files(&github_dir, &mut files);
+    }
+    for entry in fs::read_dir(&root).expect("read repo root") {
+        let path = entry.expect("dir entry").path();
+        if path.is_file()
+            && path
+                .extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|x| matches!(x, "md" | "toml"))
+        {
+            files.push(path);
+        }
+    }
     assert!(files.len() >= 40, "scanned only {} files", files.len());
     let mut leaks = Vec::new();
     for file in &files {

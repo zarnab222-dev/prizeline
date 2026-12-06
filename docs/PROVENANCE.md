@@ -34,6 +34,6 @@ keeping real-card data isolated inside `prizeline-cards-standard` ensures the fl
 
 ## 3. enforcement and reporting
 
-- **mechanical check:** `cargo test -p prizeline-cards-standard --test ip_firewall` scans the rust sources of every other crate for registered card names and a short list of franchise terms (under case, accent, camelCase, and snake_case normalization), and scans text files under `crates/` and `docs/` for private local filesystem paths. it runs as part of `cargo test --workspace`. it does not scan root-level documents, and it cannot catch a card name that is not in the registry, so it supplements review and does not replace it.
+- **mechanical check:** `cargo test -p prizeline-cards-standard --test ip_firewall` scans the rust sources of every other crate for registered card names and a short list of franchise terms (under case, accent, camelCase, and snake_case normalization), and scans tracked text files across `crates/`, `docs/`, `.github/`, and root `.md`/`.toml` files for private local filesystem paths. it runs in CI as part of `cargo test --workspace`. it cannot catch a card name that is not yet in the registry, so it supplements review and does not replace it.
 - **contributors:** the sourcing rules above apply to every pull request; [CONTRIBUTING.md](../CONTRIBUTING.md) turns them into a checklist.
 - **reporting:** if you believe the repository contains material that breaks this contract, report it privately as described in [SECURITY.md](../SECURITY.md) so that a public issue does not spread the material further.
