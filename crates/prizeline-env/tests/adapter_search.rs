@@ -94,6 +94,7 @@ fn with_world<R>(
         expiry_turn: 5,
         expiry_phase: Phase::TurnStartDraw,
         param: 0,
+        extra: 0,
         source_slot: Some(0),
     }];
     let snap = SettledMainSnapshot {
@@ -108,6 +109,7 @@ fn with_world<R>(
         effects: &effects,
         stadium: None,
         stadium_partner: None,
+        second_attack_only: false,
         board_slots: &slots,
         hand: [&hand0, &hand1],
         discard: [&disc0, &[]],

@@ -74,6 +74,10 @@ pub const REVEAL_KNOWN_NOT_PRIZE: u8 = 1 << 4;
 /// (e.g., shuffled from hand or top-deck look to bottom of deck). Never exposed to opponent
 /// or enforced when resampling from opponent's perspective.
 pub const REVEAL_OWNER_KNOWN_NOT_PRIZE: u8 = 1 << 5;
+/// Owner-private fact: this card is in a known shuffled bottom group of its owner's deck
+/// (strictly below upper concealed deck cards and not in Prizes). Cleared on full-deck shuffle
+/// and when leaving `Zone::Deck`/`Zone::TempReveal`. Never exposed to or enforced for opponent.
+pub const REVEAL_OWNER_KNOWN_BOTTOM: u8 = 1 << 6;
 
 /// Public event kinds stored in `MatchState::events`.
 pub const PUB_EVENT_SEARCH_REVEAL: u8 = 1;
@@ -666,10 +670,23 @@ impl MatchState {
                     if old_mask & REVEAL_OWNER_KNOWN_NOT_PRIZE != 0 {
                         m |= REVEAL_OWNER_KNOWN_NOT_PRIZE;
                     }
+                    if matches!(zone, Zone::Deck | Zone::TempReveal)
+                        && old_mask & REVEAL_OWNER_KNOWN_BOTTOM != 0
+                    {
+                        m |= REVEAL_OWNER_KNOWN_BOTTOM;
+                    }
+                }
+                if zone == Zone::Hand {
+                    m &= !REVEAL_OWNER_KNOWN_BOTTOM;
                 }
                 m
             }
-            Zone::Prizes => reveal_mask & !(REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_KNOWN_NOT_PRIZE),
+            Zone::Prizes => {
+                reveal_mask
+                    & !(REVEAL_KNOWN_NOT_PRIZE
+                        | REVEAL_OWNER_KNOWN_NOT_PRIZE
+                        | REVEAL_OWNER_KNOWN_BOTTOM)
+            }
             _ => reveal_mask,
         }
     }
@@ -792,6 +809,9 @@ impl MatchState {
         let len = self.piles[pile_idx].len as usize;
         if len <= 1 {
             if let Some(cid) = self.pop_pile_front(pile_idx) {
+                if zone == Zone::Deck {
+                    self.cards[cid.0 as usize].reveal_mask &= !REVEAL_OWNER_KNOWN_BOTTOM;
+                }
                 self.push_pile_back(pile_idx, cid, zone, 0);
             }
             return;
@@ -799,6 +819,9 @@ impl MatchState {
         let mut buf = [CardId(0); MAX_CARDS];
         let mut n = 0usize;
         while let Some(cid) = self.pop_pile_front(pile_idx) {
+            if zone == Zone::Deck {
+                self.cards[cid.0 as usize].reveal_mask &= !REVEAL_OWNER_KNOWN_BOTTOM;
+            }
             buf[n] = cid;
             n += 1;
         }
@@ -1766,7 +1789,8 @@ impl MatchState {
         seat: Seat,
         played: &crate::spec::CardDef,
     ) -> Option<CardId> {
-        let mut best: Option<(CardDefId, CardId)> = None;
+        let opp_bit = reveal_bit_for(seat.opponent());
+        let mut best: Option<(CardDefId, bool, CardId)> = None;
         let mut cur = self.piles[hand_pile(seat)].head;
         while cur != NONE_U8 {
             let cid = CardId(cur);
@@ -1774,13 +1798,22 @@ impl MatchState {
             if other.is_combined_stadium
                 && other.species_id == played.species_id
                 && other.id != played.id
-                && best.is_none_or(|(best_def, _)| other.id < best_def)
             {
-                best = Some((other.id, cid));
+                let is_pub =
+                    (self.cards[cur as usize].reveal_mask & (REVEAL_PUBLIC | opp_bit)) != 0;
+                let better = match best {
+                    None => true,
+                    Some((best_def, best_pub, _)) => {
+                        other.id < best_def || (other.id == best_def && is_pub && !best_pub)
+                    }
+                };
+                if better {
+                    best = Some((other.id, is_pub, cid));
+                }
             }
             cur = self.cards[cur as usize].next;
         }
-        best.map(|(_, cid)| cid)
+        best.map(|(_, _, cid)| cid)
     }
 
     pub(crate) fn play_combined_stadium(
@@ -2008,7 +2041,10 @@ impl MatchState {
         h.write_u8(self.header.pending_promote_mask);
         h.write_u8(self.header.checkup_stage);
         h.write_u8(self.header.setup_mulligan_phase);
-        if self.scratch[SECOND_ATTACK_STATE] != 0 {
+        if self.scratch[SECOND_ATTACK_STATE] != 0
+            || self.scratch[SECOND_ATTACK_INC_LO] != 0
+            || self.scratch[SECOND_ATTACK_INC_HI] != 0
+        {
             h.write_u8(0xB4);
             h.write_u8(self.scratch[SECOND_ATTACK_STATE]);
             h.write_u8(self.scratch[SECOND_ATTACK_INC_LO]);
@@ -2236,6 +2272,8 @@ impl MatchState {
         let known_mask = REVEAL_PUBLIC | reveal_bit_for(viewer);
         let mut hidden = [CardId(0); MAX_CARDS];
         let mut is_prize_pos = [false; MAX_CARDS];
+        let mut bottom_hidden = [CardId(0); MAX_CARDS];
+        let mut n_bottom = 0usize;
         let mut positions = [(CardId(0), 0u8); MAX_CARDS];
         let mut ends = [0; MAX_PILES];
         let mut n = 0;
@@ -2246,12 +2284,30 @@ impl MatchState {
                 positions[n] = (card, mask);
                 n += 1;
                 if mask & known_mask == 0 {
-                    hidden[n_hidden] = card;
-                    is_prize_pos[n_hidden] = zone == Zone::Prizes;
-                    n_hidden += 1;
+                    if zone == Zone::Deck
+                        && self.cards[card.0 as usize].owner == viewer as u8
+                        && (mask & REVEAL_OWNER_KNOWN_BOTTOM) != 0
+                    {
+                        bottom_hidden[n_bottom] = card;
+                        n_bottom += 1;
+                    } else {
+                        hidden[n_hidden] = card;
+                        is_prize_pos[n_hidden] = zone == Zone::Prizes;
+                        n_hidden += 1;
+                    }
                 }
             }
             ends[i] = n;
+        }
+        if n_bottom > 1 {
+            bottom_hidden[..n_bottom].sort_unstable_by_key(|&c| (spec.def_id_of(c), c.0));
+            deterministic_shuffle(
+                &mut bottom_hidden[..n_bottom],
+                perm_seed.wrapping_add(7),
+                0xDEAD_BEEF,
+                RngDomain::DeckShuffle,
+                ctr,
+            );
         }
         // Concealed pile position (traversal order) that must receive a card
         // matching the held-attachment constraint.
@@ -2481,16 +2537,28 @@ impl MatchState {
             }
         }
         let mut replacements = hidden[..n_hidden].iter();
+        let mut bottom_replacements = bottom_hidden[..n_bottom].iter();
         let mut start = 0;
         for (i, &(pile, zone)) in piles.iter().enumerate() {
             for &(original, mask) in &positions[start..ends[i]] {
                 let (card, out_mask) = if mask & known_mask == 0 {
-                    let c = *replacements
-                        .next()
-                        .expect("one replacement per hidden position");
-                    let not_prize_bits = REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_KNOWN_NOT_PRIZE;
-                    let keep_not_prize = self.cards[c.0 as usize].reveal_mask & not_prize_bits;
-                    (c, (mask & !not_prize_bits) | keep_not_prize)
+                    let is_own_bottom = zone == Zone::Deck
+                        && self.cards[original.0 as usize].owner == viewer as u8
+                        && (mask & REVEAL_OWNER_KNOWN_BOTTOM) != 0;
+                    if is_own_bottom {
+                        let c = *bottom_replacements
+                            .next()
+                            .expect("one replacement per known-bottom position");
+                        let c_mask = self.cards[c.0 as usize].reveal_mask;
+                        (c, c_mask)
+                    } else {
+                        let c = *replacements
+                            .next()
+                            .expect("one replacement per hidden position");
+                        let not_prize_bits = REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_KNOWN_NOT_PRIZE;
+                        let keep_not_prize = self.cards[c.0 as usize].reveal_mask & not_prize_bits;
+                        (c, (mask & !not_prize_bits) | keep_not_prize)
+                    }
                 } else {
                     (original, mask)
                 };
@@ -2701,6 +2769,8 @@ pub struct SettledEffect {
     pub expiry_turn: u16,
     pub expiry_phase: Phase,
     pub param: u16,
+    /// Auxiliary 16-bit payload (e.g. defining instruction PC for `TurnDamageBoost`).
+    pub extra: u16,
     /// Board slot of the creature that created the effect, when still in play.
     pub source_slot: Option<u8>,
 }
@@ -2737,6 +2807,9 @@ pub struct SettledMainSnapshot<'a> {
     pub stadium: Option<(CardDefId, i32, Seat)>,
     /// Second half of a combined 2-card Stadium in play (owned by the same seat as `stadium`).
     pub stadium_partner: Option<(CardDefId, i32)>,
+    /// True when the active player is inside a post-first-attack bonus attack window
+    /// (`AllowSecondAttackWhileConditionShieldStadium`: only `Attack` and `EndTurn` are legal).
+    pub second_attack_only: bool,
     pub board_slots: &'a [SettledBoardSlot<'a>; MAX_BOARD_SLOTS],
     pub hand: [&'a [(CardDefId, i32)]; 2],
     pub discard: [&'a [(CardDefId, i32)]; 2],
@@ -2856,6 +2929,7 @@ impl MatchState {
                 expiry_turn: e.expiry_turn,
                 expiry_phase: Phase::from_u8(e.expiry_phase),
                 param: e.param,
+                extra: u16::from_le_bytes([e.reserved[0], e.reserved[1]]),
                 source_slot: slot_of_card(e.source_card),
             })
             .collect()
@@ -2998,6 +3072,9 @@ impl MatchState {
         st.header.bench_limit = snap.bench_limit;
         st.header.ability_group_used = snap.ability_group_used;
         st.header.setup_done_mask = 0b11;
+        if snap.second_attack_only {
+            st.scratch[SECOND_ATTACK_STATE] = 1;
+        }
 
         let mut alloc = SettledCardAllocator {
             used: [false; MAX_CARDS],
@@ -3015,6 +3092,13 @@ impl MatchState {
         }
         for (slot, bs) in snap.board_slots.iter().enumerate() {
             st.place_settled_slot(spec, &mut alloc, slot, bs)?;
+        }
+        if snap.second_attack_only {
+            let [lo, hi] = st.board[active_slot(snap.active_seat)]
+                .incarnation
+                .to_le_bytes();
+            st.scratch[SECOND_ATTACK_INC_LO] = lo;
+            st.scratch[SECOND_ATTACK_INC_HI] = hi;
         }
 
         if let Some((def, ext, owner)) = snap.stadium {
@@ -3121,6 +3205,7 @@ impl MatchState {
                 }
             };
             let idx = st.header.effect_len as usize;
+            let [ex_lo, ex_hi] = e.extra.to_le_bytes();
             st.effects[idx] = Effect16 {
                 subject_incarnation,
                 expiry_turn: e.expiry_turn,
@@ -3130,7 +3215,7 @@ impl MatchState {
                 subject_seat: e.subject_seat as u8,
                 expiry_phase: e.expiry_phase as u8,
                 flags: 0,
-                reserved: [0; 5],
+                reserved: [ex_lo, ex_hi, 0, 0, 0],
             };
             st.header.effect_len += 1;
         }

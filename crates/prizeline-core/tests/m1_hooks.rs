@@ -258,6 +258,7 @@ fn with_settled<R>(run_seed: u64, f: impl FnOnce(&MatchSpec, SettledMainSnapshot
         effects: &[],
         stadium: None,
         stadium_partner: None,
+        second_attack_only: false,
         board_slots: &slots,
         hand: [&hand0, &hand1],
         discard: [&[], &[]],
@@ -335,6 +336,7 @@ fn from_settled_round_trip_and_rejections() {
             expiry_turn: 4,
             expiry_phase: Phase::TurnStartDraw,
             param: 0,
+            extra: 0,
             source_slot: None,
         };
         let one = [effect];
@@ -452,6 +454,7 @@ fn hp_settled(dmg0: u16, dmg1: u16, stadium: bool) -> Result<(), prizeline_core:
         effects: &[],
         stadium: stadium.then(|| (HP_STADIUM, 100 * i32::from(HP_STADIUM.0), Seat::P1)),
         stadium_partner: None,
+        second_attack_only: false,
         board_slots: &slots,
         hand: [&[], &[]],
         discard: [&[], &[]],

@@ -301,13 +301,17 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                         if matches!(
                             cond,
                             Condition::HasZoneMatching {
-                                zone: PickZone::Deck,
+                                zone: PickZone::Deck | PickZone::Hand,
                                 ..
-                            }
+                            } | Condition::CanEvolutionSkip
                         ) {
+                            let zone = match cond {
+                                Condition::HasZoneMatching { zone, .. } => zone,
+                                _ => PickZone::Hand,
+                            };
                             return Err(VerifyError::HiddenZoneReadViolation {
                                 site: HiddenReadSite::Instr { pc },
-                                zone: PickZone::Deck,
+                                zone,
                             });
                         }
                     }
@@ -719,6 +723,15 @@ fn verify_reveal_dataflow(instrs: &[Instr]) -> Result<(), VerifyError> {
                     });
                 }
                 reachable[pc + 1] |= STATE_CLOSED;
+            }
+            Instr::CopyBenchAttack { .. } => {
+                if (state & STATE_OPEN) != 0 {
+                    return Err(VerifyError::UnbalancedRevealOppHand {
+                        pc,
+                        reason: RevealBalanceError::NestedOpen,
+                    });
+                }
+                reachable[pc + 1] |= state;
             }
             Instr::ChooseMode {
                 count,

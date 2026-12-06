@@ -476,6 +476,9 @@ fn option_rows<'a>(
     push_all(&vis.opp_revealed_hand, CardSrc::OppHand, z.hand, 1, None);
     if let Some((r, owner)) = vis.stadium {
         push_all(&[r], CardSrc::Stadium, z.stadium, rel(owner), None);
+        if let Some(partner) = vis.stadium_partner {
+            push_all(&[partner], CardSrc::Stadium, z.stadium, rel(owner), None);
+        }
     }
     for (i, &(slot, body)) in bodies.iter().enumerate() {
         let owner = rel(prizeline_core::state::slot_owner(slot));

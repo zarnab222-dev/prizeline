@@ -748,10 +748,26 @@ impl MatchSpec {
                 return Err("is_combined_stadium requires TrainerKind::Stadium");
             }
             for atk in def.attacks.iter().flatten() {
-                if let Some(pid) = atk.program
-                    && (pid.0 as usize) >= programs.len()
-                {
-                    return Err("AttackDef references out-of-bounds ProgramId");
+                if let Some(pid) = atk.program {
+                    let Some(prog) = programs.get(pid.0 as usize) else {
+                        return Err("AttackDef references out-of-bounds ProgramId");
+                    };
+                    if prog
+                        .preconditions
+                        .iter()
+                        .chain(&prog.any_preconditions)
+                        .any(|c| {
+                            matches!(
+                                c,
+                                Condition::HasZoneMatching {
+                                    zone: PickZone::Deck | PickZone::Hand,
+                                    ..
+                                } | Condition::CanEvolutionSkip
+                            )
+                        })
+                    {
+                        return Err("attack preconditions must be public predicates");
+                    }
                 }
             }
             if let Some(pid) = def.trainer_program
@@ -916,11 +932,11 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                         if matches!(
                             cond,
                             Condition::HasZoneMatching {
-                                zone: PickZone::Deck,
+                                zone: PickZone::Deck | PickZone::Hand,
                                 ..
-                            }
+                            } | Condition::CanEvolutionSkip
                         ) {
-                            return Err("mode condition cannot inspect hidden deck");
+                            return Err("mode condition must be a public predicate");
                         }
                     }
                     let target = usize::from(target);
@@ -1052,6 +1068,9 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
             }
             Instr::DiscardTools { min, max, .. } if min > max => {
                 return Err("invalid pick bounds");
+            }
+            Instr::CopyBenchAttack { .. } if (states & OPEN) != 0 => {
+                return Err("CopyBenchAttack cannot run while opponent hand reveal is open");
             }
             Instr::MoveHostEnergy {
                 min,

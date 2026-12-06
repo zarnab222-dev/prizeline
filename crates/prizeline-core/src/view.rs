@@ -170,6 +170,7 @@ pub struct BoardSlotView {
     pub special_conditions: u8,
     pub turn_entered: u16,
     pub ability_used_mask: u8,
+    pub cant_evolve_this_turn: bool,
 }
 
 /// Strictly redacted player observation constructed solely from `MatchState` + `MatchSpec`.
@@ -188,6 +189,7 @@ pub struct PlayerView {
     pub prompt_context: Option<[u8; 3]>,
     pub outcome: Option<MatchOutcome>,
     pub viewer_flags: u8,
+    pub second_attack_only: bool,
     pub stadium: Option<(CardDefId, Seat)>,
     /// Second half of a combined 2-card Stadium in play, if any.
     pub stadium_partner: Option<CardDefId>,
@@ -241,6 +243,9 @@ impl PlayerView {
             h.write_u8(0);
         }
         h.write_u8(self.viewer_flags);
+        if self.second_attack_only {
+            h.write_u8(0xB4);
+        }
         h.write_u8(self.own_deck_len);
         h.write_u8(self.own_prizes_len);
         h.write_u8(self.opp_hand_len);
@@ -289,6 +294,9 @@ impl PlayerView {
                     h.write_u8(b.special_conditions);
                     h.write_u16(b.turn_entered);
                     h.write_u8(b.ability_used_mask);
+                    if b.cant_evolve_this_turn {
+                        h.write_u8(0xB5);
+                    }
                     h.write_u8(b.under_evolutions.len() as u8);
                     for &d in &b.under_evolutions {
                         h.write_u16(d.0);
@@ -393,6 +401,7 @@ impl MatchState {
                         special_conditions: 0,
                         turn_entered: 0,
                         ability_used_mask: 0,
+                        cant_evolve_this_turn: false,
                     });
                     continue;
                 }
@@ -428,6 +437,7 @@ impl MatchState {
                     special_conditions: s.special_conditions,
                     turn_entered: s.turn_entered,
                     ability_used_mask: s.ability_used_mask,
+                    cant_evolve_this_turn: (s.flags & crate::state::SLOT_CANT_EVOLVE_THIS_TURN) != 0,
                 });
             }
         }
@@ -480,6 +490,7 @@ impl MatchState {
             prompt_context: self.vm_prompt_context(spec),
             outcome: self.outcome(),
             viewer_flags: self.header.flags[viewer as usize],
+            second_attack_only: self.scratch[crate::state::SECOND_ATTACK_STATE] == 1,
             stadium,
             stadium_partner,
             own_hand,
@@ -589,6 +600,7 @@ pub struct VisibleBoardSlotRefs {
     pub special_conditions: u8,
     pub turn_entered: u16,
     pub ability_used_mask: u8,
+    pub cant_evolve_this_turn: bool,
 }
 
 /// Every card identity visible to one viewer plus anonymous hidden-zone counts.
@@ -687,6 +699,7 @@ impl MatchState {
                     special_conditions: 0,
                     turn_entered: 0,
                     ability_used_mask: 0,
+                    cant_evolve_this_turn: false,
                 });
                 continue;
             }
@@ -721,6 +734,7 @@ impl MatchState {
                 special_conditions: s.special_conditions,
                 turn_entered: s.turn_entered,
                 ability_used_mask: s.ability_used_mask,
+                cant_evolve_this_turn: (s.flags & crate::state::SLOT_CANT_EVOLVE_THIS_TURN) != 0,
             });
         }
 

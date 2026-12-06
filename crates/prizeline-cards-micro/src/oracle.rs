@@ -624,6 +624,7 @@ impl ReferenceOracle {
                         special_conditions: 0,
                         turn_entered: 0,
                         ability_used_mask: 0,
+                        cant_evolve_this_turn: false,
                     });
                     continue;
                 }
@@ -642,6 +643,7 @@ impl ReferenceOracle {
                     special_conditions: s.special_conditions,
                     turn_entered: s.turn_entered,
                     ability_used_mask: u8::from(s.ability_used),
+                    cant_evolve_this_turn: false,
                 });
             }
         }
@@ -681,6 +683,7 @@ impl ReferenceOracle {
             prompt_context: None,
             outcome: self.outcome,
             viewer_flags: self.flags[viewer as usize],
+            second_attack_only: false,
             stadium: self.stadium,
             stadium_partner: None,
             own_hand,

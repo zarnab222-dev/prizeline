@@ -1343,6 +1343,7 @@ mod tests {
             effects: &[],
             stadium: Some((stadium, 0, Seat::P1)),
             stadium_partner: None,
+            second_attack_only: false,
             board_slots: &board,
             hand: [&[]; 2],
             discard: [&[]; 2],

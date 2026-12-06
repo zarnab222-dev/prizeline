@@ -520,6 +520,7 @@ mod tests {
                 effects: &[],
                 stadium: None,
                 stadium_partner: None,
+                second_attack_only: false,
                 board_slots: board,
                 hand: hands,
                 discard: discards,

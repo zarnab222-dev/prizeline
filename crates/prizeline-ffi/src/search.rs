@@ -198,6 +198,7 @@ fn live_main(
     let mut bodies: [Body; MAX_BOARD_SLOTS] = Default::default();
     let mut piles: [Piles; 2] = Default::default();
     let mut stadium = None;
+    let mut stadium_partner = None;
     for i in 0..n {
         let owner = seat(owners[i])?;
         let pile = &mut piles[owner as usize];
@@ -249,8 +250,18 @@ fn live_main(
         } else if area == a.prize {
             pile.prizes.push(card)
         } else if area == a.stadium {
-            if stadium.replace((card.0, card.1, owner)).is_some() {
-                return Err(invalid("duplicate stadium"));
+            if let Some((first_def, _, first_owner)) = stadium {
+                if first_owner != owner || stadium_partner.is_some() {
+                    return Err(invalid("duplicate stadium"));
+                }
+                if card.0 < first_def {
+                    let prev = stadium.replace((card.0, card.1, owner)).expect("stadium");
+                    stadium_partner = Some((prev.0, prev.1));
+                } else {
+                    stadium_partner = Some((card.0, card.1));
+                }
+            } else {
+                stadium = Some((card.0, card.1, owner));
             }
         } else {
             return Err(invalid("unknown snapshot area"));
@@ -333,7 +344,8 @@ fn live_main(
         ability_group_used: [0; 2],
         effects: &[],
         stadium,
-        stadium_partner: None,
+        stadium_partner,
+        second_attack_only: false,
         board_slots: &board,
         deck: piles.each_ref().map(|p| p.deck.as_slice()),
         hand: piles.each_ref().map(|p| p.hand.as_slice()),

@@ -1848,14 +1848,12 @@ impl MatchState {
                         self.advance_vm_pc();
                         continue;
                     };
-                    let host_owner = slot_owner(host);
                     let total = self.count_host_matching_energy_cards(spec, host, filter);
                     if max == u8::MAX {
-                        let moved =
+                        let (moved, owner_mask) =
                             self.move_all_host_matching_energy(spec, host, filter, to_hand, to_deck);
                         self.top_frame_mut().expect("vm frame").flags[2] = moved;
-                        if to_deck && moved > 0 {
-                            self.queue_vm_deck_shuffle(host_owner);
+                        if to_deck && self.queue_next_moved_energy_shuffle(owner_mask) {
                             return;
                         }
                         self.advance_vm_pc();
@@ -1865,6 +1863,7 @@ impl MatchState {
                     } else {
                         let top = self.top_frame_mut().expect("vm frame");
                         top.flags[4] = 0;
+                        top.regs[1] = 0;
                         self.prompt_vm(actor, PromptKind::VmChooseCardDef, 1);
                         return;
                     }
@@ -3397,10 +3396,13 @@ impl MatchState {
                     && let Some(card) =
                         self.find_host_matching_energy_by_def(spec, host, filter, def_id)
                 {
+                    let card_owner = Seat::from_u8(self.cards[card.0 as usize].owner);
                     self.detach_card_from_slot(host, card);
                     self.push_moved_host_energy(card, to_hand, to_deck);
                     moved = moved.saturating_add(1);
-                    self.top_frame_mut().expect("vm frame").flags[4] = moved;
+                    let top = self.top_frame_mut().expect("vm frame");
+                    top.flags[4] = moved;
+                    top.regs[1] |= 1u16 << (card_owner as u8);
                     if moved < max
                         && self.count_host_matching_energy_cards(spec, host, filter) > 0
                     {
@@ -3408,12 +3410,9 @@ impl MatchState {
                         return;
                     }
                 }
+                let owner_mask = self.top_frame().expect("vm frame").regs[1];
                 self.top_frame_mut().expect("vm frame").flags[2] = moved;
-                if to_deck && moved > 0 {
-                    let shuffle_seat = self
-                        .resolve_host_slot(&frame_copy)
-                        .map_or(actor, slot_owner);
-                    self.queue_vm_deck_shuffle(shuffle_seat);
+                if to_deck && self.queue_next_moved_energy_shuffle(owner_mask) {
                     return;
                 }
                 self.advance_vm_pc();
@@ -3511,8 +3510,10 @@ impl MatchState {
                     let s = slot as usize;
                     let opp = actor.opponent();
                     let base = active_slot(opp);
-                    let cur_damage = self.board[s].damage;
-                    let add_damage = cur_damage.saturating_mul(u16::from(multiplier.saturating_sub(1)));
+                    let cur_counters = self.board[s].damage / 10;
+                    let add_damage = cur_counters
+                        .saturating_mul(u16::from(multiplier.saturating_sub(1)))
+                        .saturating_mul(10);
                     if add_damage > 0
                         && self.board[s].is_occupied()
                         && !self.vm_effect_blocked(spec, s)
@@ -3567,6 +3568,11 @@ impl MatchState {
             ChanceKind::ShuffleDeck => {
                 let target = Seat::from_u8(frame_copy.flags[4]);
                 self.shuffle_pile(deck_pile(target), Zone::Deck, RngDomain::DeckShuffle);
+                if matches!(ins, Instr::MoveHostEnergy { to_deck: true, .. })
+                    && self.queue_next_moved_energy_shuffle(frame_copy.regs[1])
+                {
+                    return;
+                }
                 if let Instr::PickFromZone {
                     dest: PickDest::ActorTopDeckOrdered,
                     ..
@@ -3583,7 +3589,8 @@ impl MatchState {
                 self.shuffle_pile(buf, Zone::TempReveal, RngDomain::DeckShuffle);
                 while let Some(cid) = self.pop_pile_front(buf) {
                     let owner_known = self.cards[cid.0 as usize].reveal_mask
-                        & crate::state::REVEAL_OWNER_KNOWN_NOT_PRIZE;
+                        & (crate::state::REVEAL_OWNER_KNOWN_NOT_PRIZE
+                            | crate::state::REVEAL_OWNER_KNOWN_BOTTOM);
                     self.push_pile_back(deck_pile(target), cid, Zone::Deck, owner_known);
                 }
                 self.advance_vm_pc();
@@ -3660,7 +3667,8 @@ impl MatchState {
                         shuffle_buf_pile(actor),
                         card,
                         Zone::TempReveal,
-                        crate::state::REVEAL_OWNER_KNOWN_NOT_PRIZE,
+                        crate::state::REVEAL_OWNER_KNOWN_NOT_PRIZE
+                            | crate::state::REVEAL_OWNER_KNOWN_BOTTOM,
                     );
                     moved_to_buf = moved_to_buf.saturating_add(1);
                 }
@@ -3871,6 +3879,20 @@ impl MatchState {
         }
     }
 
+    fn queue_next_moved_energy_shuffle(&mut self, owner_mask: u16) -> bool {
+        if (owner_mask & 1) != 0 {
+            self.top_frame_mut().expect("vm frame").regs[1] = owner_mask & !1;
+            self.queue_vm_deck_shuffle(Seat::P0);
+            true
+        } else if (owner_mask & 2) != 0 {
+            self.top_frame_mut().expect("vm frame").regs[1] = owner_mask & !2;
+            self.queue_vm_deck_shuffle(Seat::P1);
+            true
+        } else {
+            false
+        }
+    }
+
     fn move_all_host_matching_energy(
         &mut self,
         spec: &MatchSpec,
@@ -3878,7 +3900,7 @@ impl MatchState {
         filter: CardFilter,
         to_hand: bool,
         to_deck: bool,
-    ) -> u8 {
+    ) -> (u8, u16) {
         let mut list = [CardId(0); MAX_CARDS];
         let mut n = 0usize;
         for card in self.attachments(host) {
@@ -3887,11 +3909,13 @@ impl MatchState {
                 n += 1;
             }
         }
+        let mut owner_mask = 0u16;
         for &card in &list[..n] {
+            owner_mask |= 1u16 << self.cards[card.0 as usize].owner;
             self.detach_card_from_slot(host, card);
             self.push_moved_host_energy(card, to_hand, to_deck);
         }
-        n as u8
+        (n as u8, owner_mask)
     }
 
     fn pile_has_matching(
@@ -9946,50 +9970,66 @@ mod tests {
         };
         assert!(MatchSpec::with_programs(test_format(), defs, vec![], &deck, &deck).is_err());
 
-        // 2. Admission rejects ChooseMode inspecting hidden Deck.
-        assert!(try_expansion_spec(vec![
-            Instr::ChooseMode {
-                count: 2,
-                jump_targets: [1, 2, 0],
-                mode_conds: [
-                    Some(Condition::HasZoneMatching {
-                        seat: RelSeat::Actor,
-                        zone: PickZone::Deck,
-                        filter: CardFilter::BasicEnergy,
-                        min: 1,
-                    }),
-                    None,
-                    None,
-                ],
+        // 2. Admission rejects ChooseMode inspecting hidden Deck/Hand/CanEvolutionSkip,
+        // attack preconditions inspecting hidden Deck/Hand, and CopyBenchAttack inside RevealOppHand.
+        for bad_cond in [
+            Condition::HasZoneMatching {
+                seat: RelSeat::Actor,
+                zone: PickZone::Deck,
+                filter: CardFilter::BasicEnergy,
+                min: 1,
             },
-            Instr::Noop,
-            Instr::Noop,
+            Condition::HasZoneMatching {
+                seat: RelSeat::Actor,
+                zone: PickZone::Hand,
+                filter: CardFilter::BasicEnergy,
+                min: 1,
+            },
+            Condition::CanEvolutionSkip,
+        ] {
+            assert!(
+                try_expansion_spec(vec![
+                    Instr::ChooseMode {
+                        count: 2,
+                        jump_targets: [1, 2, 0],
+                        mode_conds: [Some(bad_cond), None, None],
+                    },
+                    Instr::Noop,
+                    Instr::Noop,
+                ])
+                .is_err(),
+                "{bad_cond:?} must be rejected in ChooseMode"
+            );
+        }
+        // Attack precondition reading Deck or Hand must be rejected by MatchSpec admission.
+        let mut atk_defs = expansion_spec(vec![]).card_defs;
+        atk_defs[0].attacks[0].as_mut().unwrap().program = Some(ProgramId(0));
+        let bad_atk_prog = CompiledProgram::from_instrs(
+            vec![Condition::HasZoneMatching {
+                seat: RelSeat::Actor,
+                zone: PickZone::Deck,
+                filter: CardFilter::BasicEnergy,
+                min: 1,
+            }],
+            vec![Instr::DealActiveDamage { base: 30 }, Instr::Halt],
+        );
+        assert!(MatchSpec::with_programs(
+            test_format(),
+            atk_defs,
+            vec![bad_atk_prog],
+            &deck,
+            &deck,
+        )
+        .is_err());
+        // CopyBenchAttack inside open RevealOppHand must be rejected.
+        assert!(try_expansion_spec(vec![
+            Instr::RevealOppHand { active: true },
+            Instr::CopyBenchAttack {
+                filter: BoardFilter::Any,
+            },
+            Instr::RevealOppHand { active: false },
         ])
         .is_err());
-
-        // 3. ChooseMode inspecting Hand sets HIDDEN_CONDITION_READ marker.
-        let spec_h = expansion_spec(vec![
-            Instr::ChooseMode {
-                count: 2,
-                jump_targets: [1, 2, 0],
-                mode_conds: [
-                    Some(Condition::HasZoneMatching {
-                        seat: RelSeat::Actor,
-                        zone: PickZone::Hand,
-                        filter: CardFilter::BasicEnergy,
-                        min: 1,
-                    }),
-                    None,
-                    None,
-                ],
-            },
-            Instr::Noop,
-            Instr::Noop,
-        ]);
-        let mut st_h = ready_main_state(&spec_h, 3);
-        st_h.scratch[crate::state::HIDDEN_CONDITION_READ] = 0;
-        run_main_program(&mut st_h, &spec_h);
-        assert_eq!(st_h.scratch[crate::state::HIDDEN_CONDITION_READ], 1);
     }
 
     #[test]
@@ -10051,37 +10091,78 @@ mod tests {
         assert_ne!(st_s.cards[c1.0 as usize].reveal_mask & reveal_bit_for(Seat::P0), 0);
         st_s.verify_invariants().unwrap();
 
-        // Declining on st_two leaves 2 cards -> ShuffleHandToBottom preserves REVEAL_OWNER_KNOWN_NOT_PRIZE!
+        // Declining on st_two leaves 2 cards -> ShuffleHandToBottom preserves REVEAL_OWNER_KNOWN_NOT_PRIZE
+        // AND REVEAL_OWNER_KNOWN_BOTTOM so neither card jumps to the top of deck or into Prizes!
         run_main_program(&mut st_two, &spec_s);
         st_two.apply_action(&spec_s, Action::Done).unwrap();
         st_two.apply_chance(&spec_s, 0).unwrap();
-        for seed in 1..=5u64 {
+        let top_before = st_two.piles[deck_pile(Seat::P0)].head;
+        assert_ne!(top_before, c1.0);
+        assert_ne!(top_before, e1.0);
+        for seed in 1..=10u64 {
             let resampled = st_two.clone_with_permuted_hidden(&spec_s, Seat::P0, seed);
             assert_eq!(resampled.cards[c1.0 as usize].zone, Zone::Deck as u8, "known bottom card never enters Prizes");
             assert_eq!(resampled.cards[e1.0 as usize].zone, Zone::Deck as u8, "known bottom card never enters Prizes");
+            let mut order = [CardId(0); MAX_CARDS];
+            let n = resampled.collect_pile(deck_pile(Seat::P0), &mut order);
+            let bottom_two = &order[n - 2..n];
+            assert!(bottom_two.contains(&c1), "c1 stays in bottom-2 group");
+            assert!(bottom_two.contains(&e1), "e1 stays in bottom-2 group");
         }
         assert_opp_noninterference(&st_two, &spec_s, Seat::P1);
         st_two.verify_invariants().unwrap();
+
+        // 3. Cross-owner attached Energy moved to deck shuffles the card owner's deck (P1), not P0's!
+        let spec_cross = expansion_spec(vec![Instr::MoveHostEnergy {
+            min: 1,
+            max: u8::MAX,
+            filter: CardFilter::BasicEnergy,
+            to_hand: false,
+            to_deck: true,
+        }]);
+        let mut st_cross = ready_main_state(&spec_cross, 3);
+        let p1_e = take_from_deck(&mut st_cross, &spec_cross, Seat::P1, 2);
+        st_cross.attach_card_to_slot(0, p1_e, Zone::AttachedEnergy);
+        run_main_program(&mut st_cross, &spec_cross);
+        assert_eq!(st_cross.phase(), Phase::AwaitChance);
+        assert_eq!(st_cross.pending_shuffle_seat(), Seat::P1, "must shuffle P1's deck, not P0's");
+        st_cross.apply_chance(&spec_cross, 0).unwrap();
+        assert_eq!(st_cross.cards[p1_e.0 as usize].zone, Zone::Deck as u8);
+        st_cross.verify_invariants().unwrap();
     }
 
     #[test]
     fn m7a_audit_p2_multiply_done_u16_energy_filter_switch_tera_and_settled() {
-        // 1. MultiplyOppCounters offers Done and uses u16 arithmetic (20 * 200 = 4000).
+        // 1. MultiplyOppCounters offers Done, uses u16 arithmetic, and operates on complete counters
+        // (15 damage = 1 counter -> doubling adds 10 -> 25; 20 damage * 200 -> 4000).
         let mut spec_m = expansion_spec(vec![Instr::MultiplyOppCounters {
             max_targets: 2,
-            multiplier: 200,
+            multiplier: 2,
         }]);
         spec_m.card_defs[0].attacks[0].as_mut().unwrap().program = Some(ProgramId(0));
         spec_m.card_defs[0].hp = 5000;
         let mut st_m = ready_main_state(&spec_m, 3);
         let _b = move_def_deck_to_bench(&mut st_m, &spec_m, Seat::P1, CardDefId(1));
-        st_m.board[9].damage = 20;
+        st_m.board[9].damage = 15;
         st_m.apply_action(&spec_m, Action::Attack { attack_idx: 0 }).unwrap();
         assert!(st_m.legal_actions(&spec_m).contains(&Action::Done));
         st_m.apply_action(&spec_m, Action::ChooseSlot { slot: 9 }).unwrap();
         st_m.apply_action(&spec_m, Action::Done).unwrap();
-        assert_eq!(st_m.board[9].damage, 4000, "u16 multiplication avoids u8 2550 cap");
+        assert_eq!(st_m.board[9].damage, 25, "15 damage has 1 complete counter -> +10 = 25");
         st_m.verify_invariants().unwrap();
+
+        let mut spec_m2 = expansion_spec(vec![Instr::MultiplyOppCounters {
+            max_targets: 2,
+            multiplier: 200,
+        }]);
+        spec_m2.card_defs[0].attacks[0].as_mut().unwrap().program = Some(ProgramId(0));
+        spec_m2.card_defs[0].hp = 5000;
+        let mut st_m2 = ready_main_state(&spec_m2, 3);
+        st_m2.board[9].damage = 20;
+        st_m2.apply_action(&spec_m2, Action::Attack { attack_idx: 0 }).unwrap();
+        st_m2.apply_action(&spec_m2, Action::ChooseSlot { slot: 9 }).unwrap();
+        assert_eq!(st_m2.board[9].damage, 4000, "u16 multiplication avoids u8 2550 cap");
+        st_m2.verify_invariants().unwrap();
 
         // 2. EnergyProviding off-board excludes Stage2AnyDual for non-Colorless elements.
         let mut neo = special_energy(4, 15, Element::Colorless);
@@ -10167,15 +10248,28 @@ mod tests {
         let p0: Vec<(CardDefId, i32)> = [0].iter().map(|&d| (CardDefId(d), 0)).collect();
         let d1: Vec<(CardDefId, i32)> = [1, 2, 3, 4, 5, 0, 1, 1, 1, 2, 2, 1].iter().map(|&d| (CardDefId(d), 0)).collect();
         let p1: Vec<(CardDefId, i32)> = [0].iter().map(|&d| (CardDefId(d), 0)).collect();
-        let effs = [crate::SettledEffect {
-            kind: EffectKind::ReduceDamageTakenHost,
-            subject_seat: Seat::P0,
-            subject_slot: Some(0),
-            expiry_turn: 5,
-            expiry_phase: Phase::TurnStartDraw,
-            param: 30,
-            source_slot: Some(0),
-        }];
+        let effs = [
+            crate::SettledEffect {
+                kind: EffectKind::ReduceDamageTakenHost,
+                subject_seat: Seat::P0,
+                subject_slot: Some(0),
+                expiry_turn: 5,
+                expiry_phase: Phase::TurnStartDraw,
+                param: 30,
+                extra: 0,
+                source_slot: Some(0),
+            },
+            crate::SettledEffect {
+                kind: EffectKind::TurnDamageBoost,
+                subject_seat: Seat::P0,
+                subject_slot: None,
+                expiry_turn: 4,
+                expiry_phase: Phase::TurnStartDraw,
+                param: 0,
+                extra: 7,
+                source_slot: None,
+            },
+        ];
         let snap = crate::SettledMainSnapshot {
             run_seed: 1,
             episode_id: 1,
@@ -10188,6 +10282,7 @@ mod tests {
             effects: &effs,
             stadium: Some((CardDefId(4), 40, Seat::P0)),
             stadium_partner: Some((CardDefId(5), 50)),
+            second_attack_only: true,
             board_slots: &slots,
             hand: [&[], &[]],
             discard: [&[], &[]],
@@ -10198,7 +10293,53 @@ mod tests {
         let (rebuilt, _) = MatchState::from_settled_main_snapshot(&spec_c, &snap).unwrap();
         assert_eq!(rebuilt.stadium_partner(&spec_c), Some(CardDefId(5)));
         assert_ne!(rebuilt.board[0].flags & crate::state::SLOT_CANT_EVOLVE_THIS_TURN, 0);
+        assert!(rebuilt.player_view(&spec_c, Seat::P0).board[0].as_ref().unwrap().cant_evolve_this_turn);
+        assert!(rebuilt.player_view(&spec_c, Seat::P0).second_attack_only);
         assert_eq!(rebuilt.active_effects_view()[0].kind, EffectKind::ReduceDamageTakenHost);
+        assert_eq!(rebuilt.active_effects_view()[1].extra, 7, "TurnDamageBoost PC preserved");
+        // Verify infoset_hash distinguishes second_attack_only Main from ordinary Main!
+        let snap_ordinary = crate::SettledMainSnapshot { second_attack_only: false, ..snap };
+        let (rebuilt_ord, _) = MatchState::from_settled_main_snapshot(&spec_c, &snap_ordinary).unwrap();
+        assert_ne!(
+            rebuilt.player_view(&spec_c, Seat::P0).infoset_hash(),
+            rebuilt_ord.player_view(&spec_c, Seat::P0).infoset_hash(),
+            "infoset_hash must distinguish bonus-attack Main from ordinary Main"
+        );
+        // Verify equal-definition combined Stadium partner prefers publicly revealed copy regardless of hand order!
+        let mut st_pub = ready_main_state(&spec_c, 3);
+        let l_hand = take_from_deck(&mut st_pub, &spec_c, Seat::P0, 4);
+        let r_priv = take_from_deck(&mut st_pub, &spec_c, Seat::P0, 5);
+        // Put a second copy of def 5 (from P1's deck? No, build a deck with 2 copies of def 5!).
+        let _ = (l_hand, r_priv);
+        let deck_dup = [0, 1, 2, 3, 4, 5, 5, 1, 1, 1, 2, 2, 0, 1].map(CardDefId);
+        let spec_dup = MatchSpec::with_programs(
+            test_format(),
+            spec_c.card_defs.clone(),
+            vec![],
+            &deck_dup,
+            &deck_dup,
+        )
+        .unwrap();
+        for rev_first in [false, true] {
+            let mut st_d = ready_main_state(&spec_dup, 3);
+            let lh = take_from_deck(&mut st_d, &spec_dup, Seat::P0, 4);
+            let r_a = take_from_deck(&mut st_d, &spec_dup, Seat::P0, 5);
+            let r_b = take_from_deck(&mut st_d, &spec_dup, Seat::P0, 5);
+            st_d.push_pile_back(hand_pile(Seat::P0), lh, Zone::Hand, reveal_bit_for(Seat::P0));
+            if rev_first {
+                st_d.push_pile_back(hand_pile(Seat::P0), r_a, Zone::Hand, REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1);
+                st_d.push_pile_back(hand_pile(Seat::P0), r_b, Zone::Hand, reveal_bit_for(Seat::P0));
+            } else {
+                st_d.push_pile_back(hand_pile(Seat::P0), r_b, Zone::Hand, reveal_bit_for(Seat::P0));
+                st_d.push_pile_back(hand_pile(Seat::P0), r_a, Zone::Hand, REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1);
+            }
+            st_d.apply_action(&spec_dup, Action::PlayTrainer { def_id: CardDefId(4) }).unwrap();
+            assert!(
+                st_d.player_view(&spec_dup, Seat::P1).opp_revealed_hand.is_empty(),
+                "publicly revealed partner copy must always be consumed first (rev_first={rev_first})"
+            );
+            st_d.verify_invariants().unwrap();
+        }
         rebuilt.verify_invariants().unwrap();
     }
 

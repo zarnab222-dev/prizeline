@@ -1226,7 +1226,13 @@ impl MatchState {
                 let act = active_slot(seat);
                 if self.scratch[crate::state::SECOND_ATTACK_STATE] == 1 {
                     self.scratch[crate::state::SECOND_ATTACK_STATE] = 2;
-                } else {
+                    self.scratch[crate::state::SECOND_ATTACK_INC_LO] = 0;
+                    self.scratch[crate::state::SECOND_ATTACK_INC_HI] = 0;
+                } else if self.stadium_passive(spec)
+                    == PassiveEffect::ClearAndPreventConditionsWithEnergyStadium
+                    && self.root_passive(spec, act)
+                        == PassiveEffect::AllowSecondAttackWhileConditionShieldStadium
+                {
                     let [lo, hi] = self.board[act].incarnation.to_le_bytes();
                     self.scratch[crate::state::SECOND_ATTACK_INC_LO] = lo;
                     self.scratch[crate::state::SECOND_ATTACK_INC_HI] = hi;
