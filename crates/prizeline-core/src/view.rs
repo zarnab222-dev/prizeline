@@ -691,6 +691,9 @@ impl MatchState {
     }
 
     fn mixed_prize_groups<T: Ord>(&self, owner: Seat, viewer: Seat, card_ref: impl Fn(CardId) -> T) -> Vec<MixedPrizeGroup<T>> {
+        if owner == viewer && self.deck_multiset_known(owner) {
+            return Vec::new();
+        }
         let mut groups: Vec<(u8, MixedPrizeGroup<T>)> = Vec::new();
         for (in_deck, pile) in [(true, deck_pile(owner)), (false, prize_pile(owner))] {
             let mut cur = self.piles[pile].head;
@@ -722,8 +725,11 @@ impl MatchState {
     }
 
     fn held_pair_card(&self, spec: &MatchSpec, viewer: Seat) -> Option<CardId> {
-        let card = self.piles[reveal_pile(viewer)].head;
-        (card != NONE_U8 && self.pending_pair_search(spec, viewer)).then_some(CardId(card))
+        if !self.pending_pair_search(spec, viewer) {
+            return None;
+        }
+        let card = self.top_frame()?.flags[1];
+        (card != NONE_U8).then_some(CardId(card))
     }
 
     fn known_prize_positions(&self, viewer: Seat, owner: Seat) -> impl Iterator<Item = (u8, CardId)> + '_ {
@@ -738,13 +744,8 @@ impl MatchState {
             (self.cards[card.0 as usize].reveal_mask & visible != 0).then_some((pos as u8, card)))
     }
 
-    fn observed_opponent_deck_len(&self, spec: &MatchSpec, opponent: Seat) -> u8 {
-        let held = if self.pending_pair_search(spec, opponent) {
-            self.piles[reveal_pile(opponent)].len
-        } else {
-            0
-        };
-        self.piles[deck_pile(opponent)].len + held
+    fn observed_opponent_deck_len(&self, _spec: &MatchSpec, opponent: Seat) -> u8 {
+        self.piles[deck_pile(opponent)].len
     }
 
     /// Held cards of `viewer`'s pending ordered top-of-deck placement, top first.

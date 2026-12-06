@@ -152,7 +152,9 @@ impl MatchState {
         } else {
             viewer.opponent()
         };
-        if !piles.iter().any(|&(p, _)| p == prize_pile(owner)) {
+        if !piles.iter().any(|&(p, _)| p == prize_pile(owner))
+            || !piles.iter().any(|&(p, _)| p == deck_pile(owner))
+        {
             return None;
         }
         let mut cur = self.piles[prize_pile(owner)].head;
