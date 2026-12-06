@@ -8,6 +8,10 @@ pub mod tier1a_dragapult_alakazam;
 pub mod tier1b_dark_psychic_techs;
 pub mod tier1b_fighting_rock_mega;
 pub mod tier1b_grass_tera_box;
+pub mod tier2a_dusknoir_psychic_techs;
+pub mod tier2b_talonflame_rayquaza_fighting;
+pub mod tier2c_basic_box_dhelmise;
+pub mod tier2d_zoroark_sharpedo_dark;
 pub mod worlds_2026;
 
 pub use author::compile_standard_card_pool;
@@ -1330,6 +1334,26 @@ const SHARDS: &[CardShard] = &[
         entries: tier1b_dark_psychic_techs::ENTRIES,
         aliases: tier1b_dark_psychic_techs::PRINTING_ALIASES,
         author_card: tier1b_dark_psychic_techs::author_card,
+    },
+    CardShard {
+        entries: tier2a_dusknoir_psychic_techs::ENTRIES,
+        aliases: tier2a_dusknoir_psychic_techs::PRINTING_ALIASES,
+        author_card: tier2a_dusknoir_psychic_techs::author_card,
+    },
+    CardShard {
+        entries: tier2b_talonflame_rayquaza_fighting::ENTRIES,
+        aliases: tier2b_talonflame_rayquaza_fighting::PRINTING_ALIASES,
+        author_card: tier2b_talonflame_rayquaza_fighting::author_card,
+    },
+    CardShard {
+        entries: tier2c_basic_box_dhelmise::ENTRIES,
+        aliases: tier2c_basic_box_dhelmise::PRINTING_ALIASES,
+        author_card: tier2c_basic_box_dhelmise::author_card,
+    },
+    CardShard {
+        entries: tier2d_zoroark_sharpedo_dark::ENTRIES,
+        aliases: tier2d_zoroark_sharpedo_dark::PRINTING_ALIASES,
+        author_card: tier2d_zoroark_sharpedo_dark::author_card,
     },
 ];
 

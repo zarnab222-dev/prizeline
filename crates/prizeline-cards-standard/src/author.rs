@@ -6,9 +6,9 @@ use crate::{
 };
 use prizeline_core::spec::EnergyProvision;
 use prizeline_core::{
-    AbilityDef, AttackDef, AttackEffect, CardDef, CardDefId, CardFilter, CompiledProgram, Element,
-    EnergyCost, EnergyKind, PassiveEffect, PickDest, PickZone, RelSeat, SimpleEffect, Stage,
-    Supertype, TrainerKind as TrainerDefKind, TriggerDef, TriggerKind,
+    AbilityDef, AttackDef, AttackEffect, CardDef, CardDefId, CardFilter, CompiledProgram,
+    Condition, Element, EnergyCost, EnergyKind, Instr, PassiveEffect, PickDest, PickZone, RelSeat,
+    SimpleEffect, Stage, Supertype, TrainerKind as TrainerDefKind, TriggerDef, TriggerKind,
 };
 use prizeline_dsl::{
     BuildError, CardSupertype, CreatureStage, ElementType, ProgramBuilder, ProgramRegistry,
@@ -83,7 +83,11 @@ pub(super) fn compile_shards(shards: &[CardShard]) -> Result<CompiledCardPool, W
         let mut ids = ids.into_iter();
 
         let mut compile_ability = |ab: &AbilityDraft| AbilityDef {
-            is_self_ko: false,
+            is_self_ko: ab
+                .program
+                .instrs
+                .iter()
+                .any(|i| matches!(i, Instr::SelfKoHost)),
             named_group_bit: ab.named_group_bit,
             requires_opp_ko_last_turn: ab.requires_opp_ko_last_turn,
             effect: PROGRAM_BACKED_ABILITY,
@@ -110,7 +114,7 @@ pub(super) fn compile_shards(shards: &[CardShard]) -> Result<CompiledCardPool, W
 
         let element = entry.element.map_or(Element::Colorless, to_core_element);
         let def = CardDef {
-            hand_bench_condition: None,
+            hand_bench_condition: draft.hand_bench_condition,
             id: CardDefId(idx as u16),
             species_id: species[card],
             supertype: to_core_supertype(entry.supertype),
@@ -186,6 +190,7 @@ pub struct CardDraft {
     pub(crate) resistance: Option<Element>,
     pub(crate) retreat: u8,
     pub(crate) evolves_from: Option<&'static str>,
+    pub(crate) hand_bench_condition: Option<Condition>,
     pub(crate) ability: Option<AbilityDraft>,
     pub(crate) stadium_ability: Option<AbilityDraft>,
     pub(crate) energy_provision: EnergyProvision,
@@ -202,6 +207,7 @@ impl Default for CardDraft {
             resistance: None,
             retreat: 0,
             evolves_from: None,
+            hand_bench_condition: None,
             ability: None,
             stadium_ability: None,
             energy_provision: EnergyProvision::Standard,
