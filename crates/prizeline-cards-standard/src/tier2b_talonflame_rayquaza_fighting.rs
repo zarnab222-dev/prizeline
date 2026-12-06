@@ -2382,6 +2382,7 @@ Energy: 30
                 // Seat P0:
                 // 1. Test Ethan's Adventure when legal.
                 if adventures < 8 && legal.contains(&Action::PlayTrainer { def_id: adventure }) {
+                    let opp_rev_before = d.view(Seat::P1).opp_revealed_hand;
                     d.act(Action::PlayTrainer { def_id: adventure });
                     let mut picked = Vec::new();
                     for _ in 0..3 {
@@ -2407,11 +2408,15 @@ Energy: 30
                     }
                     d.resolve_prompts();
                     if !picked.is_empty() {
-                        let opp_rev = d.view(Seat::P1).opp_revealed_hand;
-                        for &c in &picked {
-                            assert!(
-                                opp_rev.contains(&c),
-                                "seed {seed}: Ethan's Adventure must publicly reveal picked cards"
+                        let opp_rev_after = d.view(Seat::P1).opp_revealed_hand;
+                        for c in [hooh, fire] {
+                            let before_n = opp_rev_before.iter().filter(|&&x| x == c).count();
+                            let picked_n = picked.iter().filter(|&&x| x == c).count();
+                            let after_n = opp_rev_after.iter().filter(|&&x| x == c).count();
+                            assert_eq!(
+                                after_n,
+                                before_n + picked_n,
+                                "seed {seed}: Ethan's Adventure must publicly reveal every picked copy of {c:?}"
                             );
                         }
                         adventures += 1;
