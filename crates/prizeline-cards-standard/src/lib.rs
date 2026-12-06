@@ -12,6 +12,18 @@ pub mod tier2a_dusknoir_psychic_techs;
 pub mod tier2b_talonflame_rayquaza_fighting;
 pub mod tier2c_basic_box_dhelmise;
 pub mod tier2d_zoroark_sharpedo_dark;
+pub mod tier3a_rayquaza_zoroark_dark;
+pub mod tier3b_basic_box_bolt;
+pub mod tier3c_meganium_hydrapple_grass;
+pub mod tier3d_excadrill_metal_techs;
+pub mod tier3e_crustle_water_festival;
+pub mod tier3f_beedrill_grimmsnarl_support;
+pub mod tier3g_charizard_ceruledge_yanmega;
+pub mod tier3h_ethan_cynthia_core;
+pub mod tier3i_rocket_core;
+pub mod tier3j_trainers_and_techs;
+pub mod tier3k_hop_iono_lightning;
+pub mod tier3l_mega_and_misc_techs;
 pub mod worlds_2026;
 
 pub use author::compile_standard_card_pool;
@@ -1354,6 +1366,66 @@ const SHARDS: &[CardShard] = &[
         entries: tier2d_zoroark_sharpedo_dark::ENTRIES,
         aliases: tier2d_zoroark_sharpedo_dark::PRINTING_ALIASES,
         author_card: tier2d_zoroark_sharpedo_dark::author_card,
+    },
+    CardShard {
+        entries: tier3a_rayquaza_zoroark_dark::ENTRIES,
+        aliases: tier3a_rayquaza_zoroark_dark::PRINTING_ALIASES,
+        author_card: tier3a_rayquaza_zoroark_dark::author_card,
+    },
+    CardShard {
+        entries: tier3b_basic_box_bolt::ENTRIES,
+        aliases: tier3b_basic_box_bolt::PRINTING_ALIASES,
+        author_card: tier3b_basic_box_bolt::author_card,
+    },
+    CardShard {
+        entries: tier3c_meganium_hydrapple_grass::ENTRIES,
+        aliases: tier3c_meganium_hydrapple_grass::PRINTING_ALIASES,
+        author_card: tier3c_meganium_hydrapple_grass::author_card,
+    },
+    CardShard {
+        entries: tier3d_excadrill_metal_techs::ENTRIES,
+        aliases: tier3d_excadrill_metal_techs::PRINTING_ALIASES,
+        author_card: tier3d_excadrill_metal_techs::author_card,
+    },
+    CardShard {
+        entries: tier3e_crustle_water_festival::ENTRIES,
+        aliases: tier3e_crustle_water_festival::PRINTING_ALIASES,
+        author_card: tier3e_crustle_water_festival::author_card,
+    },
+    CardShard {
+        entries: tier3f_beedrill_grimmsnarl_support::ENTRIES,
+        aliases: tier3f_beedrill_grimmsnarl_support::PRINTING_ALIASES,
+        author_card: tier3f_beedrill_grimmsnarl_support::author_card,
+    },
+    CardShard {
+        entries: tier3g_charizard_ceruledge_yanmega::ENTRIES,
+        aliases: tier3g_charizard_ceruledge_yanmega::PRINTING_ALIASES,
+        author_card: tier3g_charizard_ceruledge_yanmega::author_card,
+    },
+    CardShard {
+        entries: tier3h_ethan_cynthia_core::ENTRIES,
+        aliases: tier3h_ethan_cynthia_core::PRINTING_ALIASES,
+        author_card: tier3h_ethan_cynthia_core::author_card,
+    },
+    CardShard {
+        entries: tier3i_rocket_core::ENTRIES,
+        aliases: tier3i_rocket_core::PRINTING_ALIASES,
+        author_card: tier3i_rocket_core::author_card,
+    },
+    CardShard {
+        entries: tier3j_trainers_and_techs::ENTRIES,
+        aliases: tier3j_trainers_and_techs::PRINTING_ALIASES,
+        author_card: tier3j_trainers_and_techs::author_card,
+    },
+    CardShard {
+        entries: tier3k_hop_iono_lightning::ENTRIES,
+        aliases: tier3k_hop_iono_lightning::PRINTING_ALIASES,
+        author_card: tier3k_hop_iono_lightning::author_card,
+    },
+    CardShard {
+        entries: tier3l_mega_and_misc_techs::ENTRIES,
+        aliases: tier3l_mega_and_misc_techs::PRINTING_ALIASES,
+        author_card: tier3l_mega_and_misc_techs::author_card,
     },
 ];
 
