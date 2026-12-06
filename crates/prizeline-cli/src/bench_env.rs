@@ -7,9 +7,16 @@ use prizeline_env::{
 };
 
 const TRACE_TICKS: usize = 8;
-const USAGE: &str = "bench-env [--workload micro|worlds2026] [--slots N] [--threads W] [--groups 1|2] [--obs-mode native|masked] [--seconds S] [--seed U64] [--ctde-priv]";
+const USAGE: &str = "bench-env [--workload micro|worlds2026] [--slots N] [--threads W] [--groups 1|2] [--api split|fused] [--obs-mode native|masked] [--seconds S] [--seed U64] [--ctde-priv]";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Api {
+    Split,
+    Fused,
+}
 
 struct Options {
+    api: Api,
     workload: String,
     config: PoolConfig,
     seconds: Duration,
@@ -20,7 +27,9 @@ impl Options {
     fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
         let mut config = PoolConfig::new(256, 12);
         config.obs_mode = ObsMode::ServedLiveMasked(Default::default());
+        let mut requested_api = None;
         let mut opts = Self {
+            api: Api::Split,
             workload: "worlds2026".into(),
             config,
             seconds: Duration::from_secs(5),
@@ -42,6 +51,8 @@ impl Options {
                 "--slots" => opts.config.n_slots = val.parse().map_err(|_| invalid())?,
                 "--threads" => opts.config.n_workers = val.parse().map_err(|_| invalid())?,
                 "--groups" => opts.config.n_groups = val.parse().map_err(|_| invalid())?,
+                "--api" if val == "split" => requested_api = Some(Api::Split),
+                "--api" if val == "fused" => requested_api = Some(Api::Fused),
                 "--seed" => opts.seed = val.parse().map_err(|_| invalid())?,
                 "--seconds" => {
                     opts.seconds = Duration::try_from_secs_f64(val.parse().map_err(|_| invalid())?)
@@ -59,6 +70,11 @@ impl Options {
                 "seconds must be positive and slots must fit i32\n{USAGE}"
             ));
         }
+        opts.api = requested_api.unwrap_or(if opts.config.n_groups == 1 {
+            Api::Split
+        } else {
+            Api::Fused
+        });
         Ok(opts)
     }
 }
@@ -112,7 +128,10 @@ impl Lane {
                     mix(slot_seed, self.games[local]),
                     record[rec::DECISION_INDEX] as u64,
                 );
-                *action = (draw % record[rec::VISIBLE_COUNT] as u64) as i32;
+                let visible_count = record[rec::VISIBLE_COUNT];
+                if visible_count > 0 {
+                    *action = (draw % visible_count as u64) as i32;
+                }
                 if trace {
                     digest = self.buf.row_digest(record[rec::BATCH_ROW] as usize);
                 }
@@ -165,6 +184,7 @@ struct Stats {
 }
 
 struct Driver {
+    pool_ruleset: prizeline_core::RulesetVersion,
     pool: VecEnvPool,
     lanes: Vec<Lane>,
     deck: Deck,
@@ -234,17 +254,18 @@ impl Driver {
         }
         Ok(Self {
             pool,
+            pool_ruleset: spec.format.ruleset,
             lanes,
             deck,
             seed: opts.seed,
         })
     }
 
-    fn tick(&mut self, stats: &mut Stats, split: bool, trace: bool) -> Result<(), EnvError> {
+    fn tick(&mut self, stats: &mut Stats, api: Api, trace: bool) -> Result<(), EnvError> {
         for lane in &mut self.lanes {
             stats.decisions += u64::from(lane.buf.meta.active_count);
             lane.prepare(&self.deck, self.seed, trace);
-            if split {
+            if api == Api::Split {
                 let start = Instant::now();
                 let mut finished = std::mem::take(&mut lane.finished);
                 self.pool
@@ -258,14 +279,14 @@ impl Driver {
         }
         for lane in &mut self.lanes {
             let start = Instant::now();
-            let result = if split {
+            let result = if api == Api::Split {
                 self.pool.encode_sync(lane.id, &mut lane.buf.view())
             } else {
                 self.pool
                     .wait_group(lane.id, &mut lane.finished, &mut lane.buf.view())
             };
             lane.accept(&mut self.pool, result, stats)?;
-            if split {
+            if api == Api::Split {
                 stats.encode += start.elapsed();
             }
             stats.games += lane.finished.len() as u64;
@@ -282,10 +303,10 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
 
 fn benchmark(opts: &Options) -> Result<u64, String> {
     let mut driver = Driver::new(opts)?;
-    let split = opts.config.n_groups == 1;
+    let api = opts.api;
     for _ in 0..TRACE_TICKS {
         driver
-            .tick(&mut Stats::default(), split, true)
+            .tick(&mut Stats::default(), api, true)
             .map_err(|e| e.to_string())?;
     }
     let hash = driver
@@ -298,7 +319,7 @@ fn benchmark(opts: &Options) -> Result<u64, String> {
     let start = Instant::now();
     loop {
         driver
-            .tick(&mut stats, split, false)
+            .tick(&mut stats, api, false)
             .map_err(|e| e.to_string())?;
         if start.elapsed() >= opts.seconds {
             break;
@@ -308,17 +329,17 @@ fn benchmark(opts: &Options) -> Result<u64, String> {
     // The fused async API exposes no worker phase timers. Sample split calls on
     // the same pool after timing so the probe cannot affect throughput.
     let mut probe = Stats::default();
-    let phases = if split {
+    let phases = if api == Api::Split {
         &stats
     } else {
         for _ in 0..TRACE_TICKS {
             driver
-                .tick(&mut probe, true, false)
+                .tick(&mut probe, Api::Split, false)
                 .map_err(|e| e.to_string())?;
         }
         &probe
     };
-    let mode = if split {
+    let mode = if api == Api::Split {
         "timed_sync"
     } else {
         "post_run_sync_probe"
@@ -328,14 +349,30 @@ fn benchmark(opts: &Options) -> Result<u64, String> {
     } else {
         "masked"
     };
+    let deck_corpus = if opts.workload == "micro" {
+        "tier 0a Volt vs Tide"
+    } else {
+        "Worlds 2026 Masters Finals: Hedrick vs Cassiraga"
+    };
+    let git_field = option_env!("PRIZELINE_GIT_REV")
+        .filter(|rev| (7..=64).contains(&rev.len()) && rev.bytes().all(|c| c.is_ascii_hexdigit()))
+        .map(|rev| format!(r#""git_rev":"{rev}","#))
+        .unwrap_or_default();
     println!(
         concat!(
-            "{{\"workload\":\"{}\",\"slots\":{},\"threads\":{},\"groups\":{},\"obs_mode\":\"{}\",\"ctde_priv\":{},\"seed\":{},",
+            "{{{}\"ruleset\":\"{:?}\",\"workload\":\"{}\",\"deck_corpus\":\"{}\",\"api\":\"{}\",\"slots\":{},\"threads\":{},\"groups\":{},\"obs_mode\":\"{}\",\"ctde_priv\":{},\"seed\":{},",
             "\"elapsed_s\":{:.6},\"decisions\":{},\"games\":{},\"ticks\":{},\"total_dec_s\":{:.3},\"games_s\":{:.3},\"ticks_s\":{:.3},",
             "\"mean_active_batch\":{:.3},\"encode_ms\":{:.6},\"step_ms\":{:.6},\"phase_ms_per_tick_source\":\"{}\",",
             "\"grow_events\":{},\"trace_ticks\":{},\"trace_hash\":\"{:016x}\"}}"
         ),
+        git_field,
+        driver.pool_ruleset,
         opts.workload,
+        deck_corpus,
+        match api {
+            Api::Split => "split",
+            Api::Fused => "fused",
+        },
         opts.config.n_slots,
         opts.config.n_workers,
         opts.config.n_groups,
@@ -365,6 +402,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn live_slot_with_zero_visible_actions_uses_sentinel() {
+        let opts = Options::parse(
+            ["--slots", "1", "--threads", "1"]
+                .into_iter()
+                .map(String::from),
+        )
+        .unwrap();
+        let mut driver = Driver::new(&opts).unwrap();
+        let lane = &mut driver.lanes[0];
+        lane.buf.records[rec::LIVE] = 1;
+        lane.buf.records[rec::VISIBLE_COUNT] = 0;
+        lane.actions[0] = 0;
+        lane.prepare(&driver.deck, driver.seed, false);
+        assert_eq!(lane.actions, [-1]);
+    }
+
+    #[test]
     fn timed_modes_report_the_same_trace() {
         let mut opts = Options::parse(
             [
@@ -392,7 +446,12 @@ mod tests {
     fn sync_and_async_match_through_refills() {
         for workload in ["micro", "worlds2026"] {
             let mut results = Vec::new();
-            for groups in ["1", "2"] {
+            for (groups, api) in [
+                ("1", "split"),
+                ("2", "split"),
+                ("2", "fused"),
+                ("1", "fused"),
+            ] {
                 let mut opts = Options::parse(
                     [
                         "--workload",
@@ -403,6 +462,8 @@ mod tests {
                         "2",
                         "--groups",
                         groups,
+                        "--api",
+                        api,
                         "--ctde-priv",
                     ]
                     .into_iter()
@@ -413,7 +474,7 @@ mod tests {
                 let mut driver = Driver::new(&opts).unwrap();
                 let mut stats = Stats::default();
                 for _ in 0..TRACE_TICKS {
-                    driver.tick(&mut stats, groups == "1", true).unwrap();
+                    driver.tick(&mut stats, opts.api, true).unwrap();
                 }
                 assert!(stats.games >= 5);
                 results.push((
@@ -427,7 +488,9 @@ mod tests {
                     stats.decisions,
                 ));
             }
-            assert_eq!(results[0], results[1]);
+            assert_eq!(results[0], results[1], "split across group counts");
+            assert_eq!(results[1], results[2], "split vs fused with two groups");
+            assert_eq!(results[0], results[3], "split vs fused with one group");
         }
     }
 }
