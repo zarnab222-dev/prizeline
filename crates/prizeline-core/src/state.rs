@@ -3251,7 +3251,9 @@ impl MatchState {
             );
         } else {
             let guess_species = self.announced_species(spec).filter(|_| self.chooser() == viewer);
-            let before_draw = guess_species.is_some().then(|| cloned.snapshot());
+            let enforce_pc0_hand_preconds = self.has_pc0_opp_hand_precondition(spec, opp);
+            let before_draw =
+                (guess_species.is_some() || enforce_pc0_hand_preconds).then(|| cloned.snapshot());
             loop {
                 cloned.permute_hidden_piles(
                     spec,
@@ -3304,7 +3306,7 @@ impl MatchState {
                         cloned.top_frame_mut().expect("guess frame").flags[4] = card.0;
                         break;
                     }
-                } else {
+                } else if !enforce_pc0_hand_preconds || cloned.satisfies_pc0_opp_hand_preconditions(spec, opp) {
                     break;
                 }
                 cloned = before_draw.as_ref().expect("conditional hidden draw").snapshot();
@@ -3348,6 +3350,116 @@ impl MatchState {
         }
         cloned.sample_group_picks(spec, viewer, perm_seed);
         cloned
+    }
+
+    fn has_pc0_opp_hand_precondition(&self, spec: &MatchSpec, opp: Seat) -> bool {
+        let Some(frame) = self.top_frame() else {
+            return false;
+        };
+        if self.phase() != Phase::AwaitPrompt
+            || self.chooser() != opp
+            || frame.resume_tag != crate::engine::ResumeTag::VmExec as u8
+            || frame.pc != 0
+        {
+            return false;
+        }
+        let prog = spec.program(crate::ProgramId(frame.program_id));
+        let Some(&ins) = prog.instrs.first() else {
+            return false;
+        };
+        prog.preconditions.iter().any(|&c| {
+            let crate::Condition::HasZoneMatching {
+                seat: crate::RelSeat::Actor,
+                zone: crate::PickZone::Hand,
+                filter,
+                min,
+            } = c
+            else {
+                return false;
+            };
+            if min == 0 || filter == crate::CardFilter::Any {
+                return false;
+            }
+            match ins {
+                crate::Instr::GuessHiddenStat => frame.stage == 1,
+                crate::Instr::PickFromZone {
+                    zone_owner: crate::RelSeat::Actor,
+                    src: crate::PickZone::Hand,
+                    dest: crate::PickDest::RevealInHand,
+                    ..
+                } => true,
+                crate::Instr::PickFromZone {
+                    zone_owner: crate::RelSeat::Actor,
+                    src: crate::PickZone::Hand,
+                    filter: pf,
+                    ..
+                } => pf == filter && min > frame.flags[4],
+                _ => false,
+            }
+        })
+    }
+
+    fn satisfies_pc0_opp_hand_preconditions(&self, spec: &MatchSpec, opp: Seat) -> bool {
+        let Some(frame) = self.top_frame() else {
+            return true;
+        };
+        let prog = spec.program(crate::ProgramId(frame.program_id));
+        let Some(&ins) = prog.instrs.first() else {
+            return true;
+        };
+        let source_species = self.vm_source_species(spec);
+        let hand_p = hand_pile(opp);
+        for &c in &prog.preconditions {
+            let crate::Condition::HasZoneMatching {
+                seat: crate::RelSeat::Actor,
+                zone: crate::PickZone::Hand,
+                filter,
+                min,
+            } = c
+            else {
+                continue;
+            };
+            if min == 0 || filter == crate::CardFilter::Any {
+                continue;
+            }
+            let needed = match ins {
+                crate::Instr::GuessHiddenStat if frame.stage == 1 => min,
+                crate::Instr::PickFromZone {
+                    zone_owner: crate::RelSeat::Actor,
+                    src: crate::PickZone::Hand,
+                    dest: crate::PickDest::RevealInHand,
+                    ..
+                } => min,
+                crate::Instr::PickFromZone {
+                    zone_owner: crate::RelSeat::Actor,
+                    src: crate::PickZone::Hand,
+                    filter: pf,
+                    ..
+                } if pf == filter => min.saturating_sub(frame.flags[4]),
+                _ => continue,
+            };
+            if needed == 0 {
+                continue;
+            }
+            let mut count = 0u8;
+            let mut cur = self.piles[hand_p].head;
+            while cur != NONE_U8 {
+                if spec
+                    .def_of(CardId(cur))
+                    .matches_in(spec, filter, source_species)
+                {
+                    count = count.saturating_add(1);
+                    if count >= needed {
+                        break;
+                    }
+                }
+                cur = self.cards[cur as usize].next;
+            }
+            if count < needed {
+                return false;
+            }
+        }
+        true
     }
 
     fn permute_hidden_piles(

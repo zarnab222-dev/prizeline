@@ -1454,6 +1454,9 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                     || matches!(dest, PickDest::AttachAllToOneChosenSlot(_)) && (zone_owner != RelSeat::Actor || src != PickZone::Deck)
                 { return Err("invalid source for joint selection"); }
                 if matches!(dest, PickDest::RevealInHand) && min > 0 && filter != CardFilter::Any {
+                    if pc != 0 || (distinct_elements && min > 1) {
+                        return Err("mandatory filtered hand reveal must run at pc 0 without distinct-element multi-picks");
+                    }
                     let guarded = prog.preconditions.iter().any(|&c| {
                         matches!(
                             c,
@@ -1552,6 +1555,9 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                 }
             }
             Instr::GuessHiddenStat => {
+                if pc != 0 {
+                    return Err("GuessHiddenStat must run at pc 0");
+                }
                 let guarded = prog.preconditions.iter().any(|&c| {
                     matches!(
                         c,

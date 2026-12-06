@@ -598,7 +598,7 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                             } if m > 0 && f != CardFilter::Any
                         )
                     }).count();
-                    if !guarded || count > 1 {
+                    if pc != 0 || (distinct_elements && min > 1) || !guarded || count > 1 {
                         return Err(VerifyError::ConstrainedPrivateTopDeck { pc });
                     }
                 }
@@ -654,7 +654,7 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                     .iter()
                     .filter(|i| matches!(i, Instr::GuessHiddenStat))
                     .count();
-                if !guarded || count > 1 {
+                if pc != 0 || !guarded || count > 1 {
                     return Err(VerifyError::ConstrainedPrivateTopDeck { pc });
                 }
             }

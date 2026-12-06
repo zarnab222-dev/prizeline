@@ -499,29 +499,42 @@ fn r17_w4_guess_couples_equal_public_hand_multisets() {
     let sp = MatchSpec::with_programs(
         proto.format,
         catalog,
-        vec![CompiledProgram::from_instrs(
-            vec![Condition::HasZoneMatching {
-                seat: RelSeat::Actor,
-                zone: PickZone::Hand,
-                filter: CardFilter::AnyCreature,
-                min: 2,
-            }],
-            vec![
-                Instr::PickFromZone {
-                    zone_owner: RelSeat::Actor,
-                    src: PickZone::Hand,
+        vec![
+            CompiledProgram::from_instrs(
+                vec![Condition::HasZoneMatching {
+                    seat: RelSeat::Actor,
+                    zone: PickZone::Hand,
                     filter: CardFilter::AnyCreature,
                     min: 2,
-                    max: 2,
-                    distinct_elements: false,
-                    dest: PickDest::RevealInHand,
-                    reveal_public: true,
-                },
-                Instr::GuessHiddenStat,
-                Instr::DrawPerLastCount { per_card: 1 },
-                Instr::Halt,
-            ],
-        )],
+                }],
+                vec![
+                    Instr::PickFromZone {
+                        zone_owner: RelSeat::Actor,
+                        src: PickZone::Hand,
+                        filter: CardFilter::AnyCreature,
+                        min: 2,
+                        max: 2,
+                        distinct_elements: false,
+                        dest: PickDest::RevealInHand,
+                        reveal_public: true,
+                    },
+                    Instr::Halt,
+                ],
+            ),
+            CompiledProgram::from_instrs(
+                vec![Condition::HasZoneMatching {
+                    seat: RelSeat::Actor,
+                    zone: PickZone::Hand,
+                    filter: CardFilter::AnyCreature,
+                    min: 1,
+                }],
+                vec![
+                    Instr::GuessHiddenStat,
+                    Instr::DrawPerLastCount { per_card: 1 },
+                    Instr::Halt,
+                ],
+            ),
+        ],
         deck,
         deck,
     )
@@ -532,9 +545,20 @@ fn r17_w4_guess_couples_equal_public_hand_multisets() {
             move_def_deck_to_hand(&mut s, &sp, A, CardDefId(d));
         }
         run_main_program(&mut s, &sp);
-        for d in [0, 1, 0] {
+        for d in [0, 1] {
             s.apply_action(&sp, Action::ChooseCardDef { def_id: CardDefId(d) }).unwrap();
         }
+        s.start_vm_program(
+            &sp,
+            ProgramId(1),
+            A,
+            NONE_U8,
+            NONE_U8,
+            0,
+            NONE_U8,
+            crate::vm::VmContext::Main,
+        );
+        s.apply_action(&sp, Action::ChooseCardDef { def_id: CardDefId(0) }).unwrap();
         s.verify_invariants().unwrap();
         s
     });
@@ -554,4 +578,106 @@ fn r17_w4_guess_couples_equal_public_hand_multisets() {
         });
         assert_eq!(revealed[0], revealed[1], "nonce={nonce}");
     }
+}
+
+#[test]
+fn r17_w2_w3_pc0_hand_precondition_preserved_under_opponent_sampling() {
+    let proto = expansion_spec(vec![]);
+    let mut catalog = proto.card_defs.clone();
+    catalog[3].trainer_kind = Some(TrainerKind::Item);
+    catalog[3].trainer_program = Some(ProgramId(0));
+    let deck = &proto.card_to_def[..usize::from(proto.format.deck_size_per_seat)];
+    for (prog, filter) in [
+        (
+            CompiledProgram::from_instrs(
+                vec![Condition::HasZoneMatching {
+                    seat: RelSeat::Actor,
+                    zone: PickZone::Hand,
+                    filter: CardFilter::AnyCreature,
+                    min: 1,
+                }],
+                vec![Instr::GuessHiddenStat, Instr::Halt],
+            ),
+            CardFilter::AnyCreature,
+        ),
+        (
+            CompiledProgram::from_instrs(
+                vec![Condition::HasZoneMatching {
+                    seat: RelSeat::Actor,
+                    zone: PickZone::Hand,
+                    filter: CardFilter::AnyCreature,
+                    min: 1,
+                }],
+                vec![
+                    Instr::PickFromZone {
+                        zone_owner: RelSeat::Actor,
+                        src: PickZone::Hand,
+                        filter: CardFilter::AnyCreature,
+                        min: 1,
+                        max: 1,
+                        distinct_elements: false,
+                        dest: PickDest::RevealInHand,
+                        reveal_public: true,
+                    },
+                    Instr::Halt,
+                ],
+            ),
+            CardFilter::AnyCreature,
+        ),
+    ] {
+        let sp = MatchSpec::with_programs(proto.format, catalog.clone(), vec![prog], deck, deck)
+            .unwrap();
+        let mut s = ready_main_state(&sp, 7);
+        // Strip A's hand down to 1 trainer (def 3) + 1 creature (def 0) + 1 non-creature (def 2)
+        // so opponent sampling would frequently swap out all creatures without conditioning.
+        while let Some(c) = s.pop_pile_front(hand_pile(A)) {
+            s.push_pile_back(deck_pile(A), c, Zone::Deck, 0);
+        }
+        move_def_deck_to_hand(&mut s, &sp, A, CardDefId(3));
+        move_def_deck_to_hand(&mut s, &sp, A, CardDefId(0));
+        move_def_deck_to_hand(&mut s, &sp, A, CardDefId(2));
+        s.verify_invariants().unwrap();
+        s.apply_action(&sp, Action::PlayTrainer { def_id: CardDefId(3) })
+            .unwrap();
+        assert_eq!(s.phase(), Phase::AwaitPrompt);
+        assert_eq!(s.chooser(), A);
+        let expected_view = s.player_view(&sp, V);
+        for seed in 0..64u64 {
+            let w = s.clone_with_permuted_hidden(&sp, V, seed);
+            w.verify_invariants().unwrap();
+            assert_eq!(w.player_view(&sp, V), expected_view);
+            let legal = w.legal_actions(&sp);
+            assert!(
+                !legal.as_slice().contains(&Action::Done)
+                    && legal.as_slice().iter().any(|a| matches!(a, Action::ChooseCardDef { def_id } if sp.def(*def_id).matches_in(&sp, filter, None))),
+                "seed={seed} sampled empty matching hand -> legal={legal:?}"
+            );
+        }
+    }
+    // Programs that run another instruction before GuessHiddenStat / mandatory RevealInHand are rejected.
+    assert!(
+        MatchSpec::with_programs(
+            proto.format,
+            proto.card_defs.clone(),
+            vec![CompiledProgram::from_instrs(
+                vec![Condition::HasZoneMatching {
+                    seat: RelSeat::Actor,
+                    zone: PickZone::Hand,
+                    filter: CardFilter::AnyCreature,
+                    min: 1,
+                }],
+                vec![
+                    Instr::Draw {
+                        seat: RelSeat::Actor,
+                        count: 1,
+                    },
+                    Instr::GuessHiddenStat,
+                    Instr::Halt,
+                ],
+            )],
+            deck,
+            deck,
+        )
+        .is_err()
+    );
 }
