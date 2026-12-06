@@ -100,6 +100,8 @@ pub enum MatchOutcome {
 pub enum ChanceSpec {
     /// Fair coin flip: `0` = tails (1/2), `1` = heads (1/2).
     FairCoin,
+    /// Exact uniform discrete choice over `0..outcomes` (e.g., random card from hand).
+    UniformChoice,
     /// Macro deck shuffle (sampled in simulation; factored/weighted in exact traversal).
     MacroShuffle { seat: Seat, pile_len: u8 },
     /// Opening setup shuffle & deal (sampled in simulation; factored in exact traversal).

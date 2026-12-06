@@ -88,6 +88,10 @@ pub enum BoardFilter {
     DamagedWithTrait(u32),
     /// Benched creature matching the specified species id.
     BenchHasSpecies(u16),
+    /// Active creature with damage > 0 and at least `min_energy` attached Energy units.
+    DamagedActiveWithMinEnergy(u8),
+    /// Evolved (has at least 1 card underneath) creature of the specified element.
+    EvolvedOfElement(Element),
 }
 
 /// Pure boolean predicate checked both at legality time (`preconditions`) and runtime (`JumpIf`).
@@ -138,6 +142,12 @@ pub enum Condition {
     /// Public hand-size check: actor's hand (excluding a Trainer currently being played from hand)
     /// contains strictly fewer than `count` cards.
     HandSizeBelow(u8),
+    /// Opponent has strictly `count` Prize cards remaining.
+    OppPrizesEqual(u8),
+    /// Effect host has at least `extra` attached Energy units beyond the current attack's effective total cost.
+    HostExtraEnergyAtLeast(u8),
+    /// Effect host has at least `min` attached Energy cards matching `filter`.
+    HostAttachedEnergyCardsAtLeast { filter: CardFilter, min: u8 },
 }
 
 /// Reactive trigger timing windows (pinned to Standard2026_02 deferral semantics).
@@ -184,6 +194,9 @@ pub enum DamageScale {
     OwnBoardEnergyOfElement(Option<Element>),
     /// Attached Energy units on the opponent's Active slot.
     OppActiveAttachedEnergy,
+    /// Attached Energy units across the actor's board providing either of two distinct elements
+    /// (wildcard units counted once).
+    OwnBoardEnergyOfTwoElements(Element, Element),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -191,6 +204,7 @@ pub enum TopDeckRest {
     Bottom,
     ShuffleIntoDeck,
     Discard,
+    ShuffleToBottom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -199,6 +213,7 @@ pub enum HostLockKind {
     CantAttack,
     CantUseAttackSlot,
     CantRetreatOppActive,
+    ReduceDamageTaken(u16),
 }
 
 /// Capability-checked flat bytecode instructions (zero heap allocation in execution).
@@ -232,6 +247,7 @@ pub enum Instr {
         filter: CardFilter,
         rest_dest: TopDeckRest,
         reveal_public: bool,
+        dest: PickDest,
     },
     MoveOppActiveEnergyToBench,
     MoveAttachedEnergy {
@@ -253,6 +269,7 @@ pub enum Instr {
     ChooseMode {
         count: u8,
         jump_targets: [u16; 3],
+        mode_conds: [Option<Condition>; 3],
     },
     Noop,
     Halt,
@@ -432,11 +449,62 @@ pub enum Instr {
         base: u16,
         ignore_defender_effects: bool,
     },
+    /// Choose 1 attack of a matching friendly Benched creature and execute it as this attack
+    /// (non-recursive: skips attacks whose program contains `CopyBenchAttack`).
+    CopyBenchAttack {
+        filter: BoardFilter,
+    },
+    /// Optionally switch host to Active (when `switch_host_to_active`), then move any number
+    /// of attached Energy cards from actor's other board slots onto host (`Done` finishes).
+    MoveOwnEnergyToHost {
+        switch_host_to_active: bool,
+    },
+    /// Move `min..=max` matching attached Energy cards from the effect host to Discard
+    /// (`!to_hand && !to_deck`), Hand (`to_hand`, publicly revealed), or Deck (`to_deck`, shuffled);
+    /// writes moved card count to `last_count`. When `max == u8::MAX`, moves all matching Energy.
+    MoveHostEnergy {
+        min: u8,
+        max: u8,
+        filter: CardFilter,
+        to_hand: bool,
+        to_deck: bool,
+    },
+    /// Choose `min_targets..=max_targets` distinct friendly board slots matching `board_filter`;
+    /// for each chosen slot, attach 1 matching Energy from `src` (deck/hand/discard), applying
+    /// optional side effects (`counters_on_attached`, `poison_if_active`, `heal_amount`).
+    /// When `src == Deck`, emits an explicit `ChanceKind::ShuffleDeck` at the end.
+    AttachToDistinctTargets {
+        src: PickZone,
+        card_filter: CardFilter,
+        board_filter: BoardFilter,
+        min_targets: u8,
+        max_targets: u8,
+        counters_on_attached: u8,
+        poison_if_active: bool,
+        heal_amount: u16,
+    },
+    /// Discard up to `count` cards from the top of `seat`'s deck; writes discarded count to `last_count`.
+    DiscardTopDeck {
+        seat: RelSeat,
+        count: u8,
+    },
+    /// Discard up to `count` random cards from `seat`'s hand (one exact uniform Chance node per card);
+    /// writes discarded count to `last_count`.
+    DiscardRandomHand {
+        seat: RelSeat,
+        count: u8,
+    },
+    /// Choose up to `max_targets` distinct opposing board slots and multiply their damage counters
+    /// by `multiplier` (adds `(multiplier - 1) * current_counters` via `place_vm_counters`).
+    MultiplyOppCounters {
+        max_targets: u8,
+        multiplier: u8,
+    },
 }
 
 impl Instr {
     /// Number of distinct opcodes; every `opcode_id()` is `< OPCODE_COUNT`.
-    pub const OPCODE_COUNT: u8 = 53;
+    pub const OPCODE_COUNT: u8 = 60;
 
     /// Dense opcode index (`0..OPCODE_COUNT`) for op-saturation tracking.
     pub const fn opcode_id(&self) -> u8 {
@@ -494,6 +562,13 @@ impl Instr {
             Self::PlaceCountersOnEachOppSlot { .. } => 50,
             Self::SelfAttackDamage { .. } => 51,
             Self::DealRawActiveDamage { .. } => 52,
+            Self::CopyBenchAttack { .. } => 53,
+            Self::MoveOwnEnergyToHost { .. } => 54,
+            Self::MoveHostEnergy { .. } => 55,
+            Self::AttachToDistinctTargets { .. } => 56,
+            Self::DiscardTopDeck { .. } => 57,
+            Self::DiscardRandomHand { .. } => 58,
+            Self::MultiplyOppCounters { .. } => 59,
         }
     }
 
@@ -517,8 +592,8 @@ impl Instr {
     }
 }
 
-// `CompiledProgram::op_mask` is a `u64`; keep headroom below 56 distinct opcodes.
-const _: () = assert!(Instr::OPCODE_COUNT <= 56);
+// `CompiledProgram::op_mask` is a `u64`; keep headroom within 64 distinct opcodes.
+const _: () = assert!(Instr::OPCODE_COUNT <= 64);
 
 /// Verified, flat compiled bytecode program stored in `MatchSpec::programs`.
 #[derive(Debug, Clone, PartialEq, Eq)]

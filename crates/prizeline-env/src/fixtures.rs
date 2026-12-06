@@ -47,6 +47,7 @@ const fn creature(
 ) -> CardDef {
     CardDef {
         hand_bench_condition: None,
+        is_combined_stadium: false,
         id,
         species_id: id.0,
         supertype: Supertype::Creature,
@@ -85,6 +86,7 @@ const fn trainer(
 ) -> CardDef {
     CardDef {
         hand_bench_condition: None,
+        is_combined_stadium: false,
         id,
         species_id: id.0,
         supertype: Supertype::Trainer,

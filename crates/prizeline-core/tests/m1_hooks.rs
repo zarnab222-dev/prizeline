@@ -24,6 +24,7 @@ const FORMAT: FormatConfig = FormatConfig {
 fn defs() -> Vec<CardDef> {
     let creature = CardDef {
         hand_bench_condition: None,
+        is_combined_stadium: false,
         id: CREATURE,
         species_id: 0,
         supertype: Supertype::Creature,

@@ -88,6 +88,18 @@ pub enum CardFilter {
     BasicCreatureOrBasicEnergyOfElement(Element),
     /// Creature whose `trait_mask` intersects `0`, or Basic Energy of `1`.
     CreatureWithTraitOrBasicEnergyOfElement(u32, Element),
+    /// Any creature of the specified element.
+    CreatureOfElement(Element),
+    /// Any Evolution (Stage 1 or Stage 2) creature of the specified element.
+    EvolutionOfElement(Element),
+    /// Creature of the specified element, or any Stadium card.
+    CreatureOrStadiumOfElement(Element),
+    /// Creature of the specified element, or Basic Energy of that same element.
+    CreatureOrBasicEnergyOfElement(Element),
+    /// Special Energy card.
+    SpecialEnergy,
+    /// Energy card providing the specified element (including wildcard Special Energy on qualifying hosts).
+    EnergyProviding(Element),
     RuleBoxCreature,
     Tool,
     Stadium,
@@ -324,6 +336,22 @@ pub enum PassiveEffect {
         trait_mask: u32,
         amount: u16,
     },
+    /// While this creature is in play, each Basic Energy of `Element` attached to its owner's
+    /// creatures provides 2 Energy units of that element (non-stacking across copies).
+    BasicEnergyProvidesDouble(Element),
+    /// Tool/creature passive: when the host's root does NOT match `excluded_host_trait`,
+    /// reduce attack damage taken from attackers matching `attacker_trait` by `amount` (after W/R).
+    DamageReductionFromTraitIfHostWithoutTrait {
+        attacker_trait: u32,
+        excluded_host_trait: u32,
+        amount: u16,
+    },
+    /// Stadium passive: creatures of `element` on both boards take `amount` less damage from
+    /// opponent's attacks (after W/R).
+    DamageReductionForElementStadium {
+        element: Element,
+        amount: u16,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -398,6 +426,9 @@ pub struct CardDef {
     /// hand may be put directly onto the actor's Bench during the Main phase
     /// (`Action::PlayBasicToBench`). It is not evolving and fires `OnBenchFromHand`.
     pub hand_bench_condition: Option<Condition>,
+    /// Combined 2-card Stadium half: must be played together with a second distinct `CardDefId`
+    /// sharing the same `species_id` from hand. Both cards occupy `Zone::Stadium` and discard together.
+    pub is_combined_stadium: bool,
 }
 
 impl CardDef {
@@ -444,6 +475,7 @@ impl CardDef {
             trigger: None,
             passive: PassiveEffect::None,
             hand_bench_condition: None,
+            is_combined_stadium: false,
         }
     }
 
@@ -506,6 +538,34 @@ impl CardDef {
             CardFilter::CreatureWithTraitOrBasicEnergyOfElement(mask, elem) => {
                 (self.supertype == Supertype::Creature && self.trait_mask & mask != 0)
                     || (self.element == elem && self.energy_kind == Some(EnergyKind::Basic))
+            }
+            CardFilter::CreatureOfElement(elem) => {
+                self.supertype == Supertype::Creature && self.element == elem
+            }
+            CardFilter::EvolutionOfElement(elem) => {
+                self.supertype == Supertype::Creature
+                    && matches!(self.stage, Some(Stage::Stage1 | Stage::Stage2))
+                    && self.element == elem
+            }
+            CardFilter::CreatureOrStadiumOfElement(elem) => {
+                (self.supertype == Supertype::Creature && self.element == elem)
+                    || self.trainer_kind == Some(TrainerKind::Stadium)
+            }
+            CardFilter::CreatureOrBasicEnergyOfElement(elem) => {
+                (self.supertype == Supertype::Creature && self.element == elem)
+                    || (self.element == elem && self.energy_kind == Some(EnergyKind::Basic))
+            }
+            CardFilter::SpecialEnergy => {
+                self.supertype == Supertype::Energy
+                    && self.energy_kind == Some(EnergyKind::Special)
+            }
+            CardFilter::EnergyProviding(elem) => {
+                self.supertype == Supertype::Energy
+                    && (self.energy_provides == elem
+                        || matches!(
+                            self.energy_provision,
+                            EnergyProvision::AnyElement(_) | EnergyProvision::Stage2AnyDual
+                        ))
             }
             CardFilter::AnyEnergy => self.supertype == Supertype::Energy,
         }
@@ -814,6 +874,7 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                     crate::EffectKind::None
                         | crate::EffectKind::ItemLock
                         | crate::EffectKind::AceSpecLock
+                        | crate::EffectKind::ExtraPrizeOnActiveKoIfTera
                 ) =>
             {
                 return Err("invalid seat lock");
@@ -821,21 +882,58 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
             Instr::ChooseMode {
                 count,
                 jump_targets,
+                mode_conds,
             } => {
                 if !(2..=3).contains(&count) {
                     return Err("mode count must be two or three");
                 }
-                for &target in &jump_targets[..count as usize] {
+                if mode_conds[count as usize..].iter().any(Option::is_some) {
+                    return Err("unused mode condition must be None");
+                }
+                for (i, &target) in jump_targets[..count as usize].iter().enumerate() {
+                    if let Some(cond) = mode_conds[i] {
+                        validate_condition(cond)?;
+                    }
                     let target = usize::from(target);
                     if target <= pc || target >= len {
                         return Err("invalid mode target");
                     }
                     incoming[target] |= states;
                 }
+                if mode_conds[..count as usize].iter().all(Option::is_some) && pc + 1 < len {
+                    incoming[pc + 1] |= states;
+                }
                 continue;
             }
-            Instr::TopDeckPick { look, min, max, .. }
-            | Instr::BottomDeckPick { look, min, max, .. }
+            Instr::TopDeckPick {
+                look,
+                min,
+                max,
+                filter,
+                dest,
+                ..
+            } => {
+                if max == 0 || min > max || max > look {
+                    return Err("invalid top deck bounds");
+                }
+                match dest {
+                    PickDest::ActorHand => {}
+                    PickDest::AttachToHost | PickDest::AttachToChosenActorSlots => {
+                        if !matches!(
+                            filter,
+                            CardFilter::AnyEnergy
+                                | CardFilter::BasicEnergy
+                                | CardFilter::BasicEnergyOfElement(_)
+                                | CardFilter::SpecialEnergy
+                                | CardFilter::EnergyProviding(_)
+                        ) {
+                            return Err("top deck attach destination requires an energy filter");
+                        }
+                    }
+                    _ => return Err("unsupported top deck pick destination"),
+                }
+            }
+            Instr::BottomDeckPick { look, min, max, .. }
                 if max == 0 || min > max || max > look =>
             {
                 return Err("invalid top deck bounds");
@@ -926,6 +1024,53 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
             Instr::DiscardTools { min, max, .. } if min > max => {
                 return Err("invalid pick bounds");
             }
+            Instr::MoveHostEnergy {
+                min,
+                max,
+                filter,
+                to_hand,
+                to_deck,
+            } => {
+                if max == 0 || min > max || (to_hand && to_deck) {
+                    return Err("invalid host energy move bounds or destination");
+                }
+                if !matches!(
+                    filter,
+                    CardFilter::AnyEnergy
+                        | CardFilter::BasicEnergy
+                        | CardFilter::BasicEnergyOfElement(_)
+                        | CardFilter::SpecialEnergy
+                        | CardFilter::EnergyProviding(_)
+                ) {
+                    return Err("host energy move requires an energy filter");
+                }
+            }
+            Instr::AttachToDistinctTargets {
+                card_filter,
+                min_targets,
+                max_targets,
+                ..
+            } => {
+                if max_targets == 0 || min_targets > max_targets {
+                    return Err("invalid distinct attach target bounds");
+                }
+                if !matches!(
+                    card_filter,
+                    CardFilter::AnyEnergy
+                        | CardFilter::BasicEnergy
+                        | CardFilter::BasicEnergyOfElement(_)
+                        | CardFilter::SpecialEnergy
+                        | CardFilter::EnergyProviding(_)
+                ) {
+                    return Err("distinct attach requires an energy filter");
+                }
+            }
+            Instr::MultiplyOppCounters {
+                max_targets,
+                multiplier,
+            } if max_targets == 0 || multiplier < 2 => {
+                return Err("invalid counter multiplier");
+            }
             Instr::DrawPerLastCount { per_card: 0 }
             | Instr::HealActivePerLastCount { per_card: 0 }
             | Instr::PlaceCountersOnChosenOppSlot { counters: 0 }
@@ -945,7 +1090,9 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
             | Instr::SelfAttackDamage { damage: 0 }
             | Instr::DiscardTools { max: 0, .. }
             | Instr::DiscardOwnBoardEnergy { max: 0, .. }
-            | Instr::MoveOppDamageCounters { max_counters: 0 } => {
+            | Instr::MoveOppDamageCounters { max_counters: 0 }
+            | Instr::DiscardTopDeck { count: 0, .. }
+            | Instr::DiscardRandomHand { count: 0, .. } => {
                 return Err("instruction count must be positive");
             }
             _ => {}

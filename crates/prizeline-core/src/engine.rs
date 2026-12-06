@@ -217,6 +217,7 @@ impl MatchState {
                     pile_len: self.piles[shuffle_buf_pile(seat)].len,
                 }
             }
+            ChanceKind::VmRandomHandDiscard => ChanceSpec::UniformChoice,
             _ => ChanceSpec::FairCoin,
         }
     }
@@ -324,6 +325,7 @@ impl MatchState {
                         for slot_idx in seat_slot_range(seat) {
                             let s = &self.board[slot_idx];
                             if s.is_occupied()
+                                && s.flags & crate::state::SLOT_CANT_EVOLVE_THIS_TURN == 0
                                 && ((turn > 2 && s.turn_entered < turn)
                                     || matches!(self.stadium_passive(spec), PassiveEffect::AllowSameTurnEvolution { element } if turn > 2 && def.element == element && spec.def_of(CardId(s.root_card)).element == element))
                             {
@@ -403,7 +405,11 @@ impl MatchState {
                             let same_stadium = self.header.stadium_card != NONE_U8
                                 && spec.def_of(CardId(self.header.stadium_card)).species_id
                                     == def.species_id;
-                            if can_play_stadium && !same_stadium {
+                            let has_partner = !def.is_combined_stadium
+                                || self
+                                    .find_combined_stadium_partner(spec, seat, def)
+                                    .is_some_and(|partner| def.id < spec.def_id_of(partner));
+                            if can_play_stadium && !same_stadium && has_partner {
                                 list.push(Action::PlayTrainer { def_id });
                             }
                         }
@@ -891,6 +897,9 @@ impl MatchState {
             ChanceKind::ShuffleHandToBottom => {
                 self.apply_vm_chance(spec, ChanceKind::ShuffleHandToBottom, outcome_idx);
             }
+            ChanceKind::VmRandomHandDiscard => {
+                self.apply_vm_chance(spec, ChanceKind::VmRandomHandDiscard, outcome_idx);
+            }
             ChanceKind::CheckupBurnFlip => {
                 self.header.rng_counter = self.header.rng_counter.wrapping_add(1);
                 let frame = self.pop_frame().expect("burn flip frame");
@@ -1024,6 +1033,7 @@ impl MatchState {
         self.header.ability_group_used[seat as usize] = 0;
         for slot_idx in seat_slot_range(seat) {
             self.board[slot_idx].ability_used_mask = 0;
+            self.board[slot_idx].flags &= !crate::state::SLOT_CANT_EVOLVE_THIS_TURN;
         }
 
         if let Some(cid) = self.pop_pile_front(deck_pile(seat)) {
@@ -1099,7 +1109,15 @@ impl MatchState {
                 match def.trainer_kind {
                     Some(TrainerKind::Stadium) => {
                         self.header.flags[seat as usize] |= SEAT_FLAG_STADIUM_PLAYED;
-                        self.play_stadium(spec, seat, cid);
+                        if def.is_combined_stadium {
+                            let partner = self
+                                .find_combined_stadium_partner(spec, seat, &def)
+                                .expect("combined stadium partner in hand");
+                            self.remove_from_pile(hand_pile(seat), partner);
+                            self.play_combined_stadium(spec, seat, cid, partner);
+                        } else {
+                            self.play_stadium(spec, seat, cid);
+                        }
                         if self.stadium_passive(spec) == PassiveEffect::ClearAndPreventConditionsWithEnergyStadium {
                             for s in 0..self.board.len() {
                                 if self.condition_shield(spec, s) { self.board[s].special_conditions = 0; }
@@ -1668,6 +1686,36 @@ impl MatchState {
                 }
             }
         }
+        if !ignore_defender_effects && slot_owner(target) != actor {
+            for p in self.host_passives(spec, target) {
+                if let PassiveEffect::DamageReductionFromTraitIfHostWithoutTrait {
+                    attacker_trait,
+                    excluded_host_trait,
+                    amount,
+                } = p
+                    && attacker.trait_mask & attacker_trait != 0
+                    && defender.trait_mask & excluded_host_trait == 0
+                {
+                    damage = damage.saturating_sub(amount);
+                }
+            }
+            if let PassiveEffect::DamageReductionForElementStadium { element, amount } =
+                self.stadium_passive(spec)
+                && defender.element == element
+            {
+                damage = damage.saturating_sub(amount);
+            }
+            let target_owner = slot_owner(target) as u8;
+            let target_inc = self.board[target].incarnation;
+            for effect in &self.effects[..self.header.effect_len as usize] {
+                if effect.kind == EffectKind::ReduceDamageTakenHost as u8
+                    && effect.subject_seat == target_owner
+                    && effect.subject_incarnation == target_inc
+                {
+                    damage = damage.saturating_sub(effect.param);
+                }
+            }
+        }
         let hp = self.effective_hp(spec, target);
         let prior = self.board[target].damage;
         self.board[target].damage = prior.saturating_add(damage);
@@ -1675,8 +1723,14 @@ impl MatchState {
             // Record the cause of this lethal crossing, or clear a stale marker.
             if self.board[target].damage >= hp {
                 self.board[target].flags |= crate::state::SLOT_KO_BY_ATTACK_DAMAGE;
+                if attacker.is_tera {
+                    self.board[target].flags |= crate::state::SLOT_KO_BY_TERA_ATTACK_DAMAGE;
+                } else {
+                    self.board[target].flags &= !crate::state::SLOT_KO_BY_TERA_ATTACK_DAMAGE;
+                }
             } else {
-                self.board[target].flags &= !crate::state::SLOT_KO_BY_ATTACK_DAMAGE;
+                self.board[target].flags &= !(crate::state::SLOT_KO_BY_ATTACK_DAMAGE
+                    | crate::state::SLOT_KO_BY_TERA_ATTACK_DAMAGE);
             }
         }
         if damage > 0 && is_active_slot(target) {
@@ -2027,8 +2081,17 @@ impl MatchState {
                         matches!(p, PassiveEffect::ReducePrizeTakenByOneForTrait { trait_mask }
                             if def.trait_mask & trait_mask != 0)
                     });
+                let extra_tera_prize = s.flags & crate::state::SLOT_KO_BY_TERA_ATTACK_DAMAGE != 0
+                    && owner != self.active_seat()
+                    && is_active_slot(slot_idx)
+                    && self.has_lasting_effect(
+                        EffectKind::ExtraPrizeOnActiveKoIfTera,
+                        self.active_seat(),
+                        0,
+                    );
                 ko_prizes[ko_len] = def
                     .prize_value
+                    .saturating_add(u8::from(extra_tera_prize))
                     .saturating_sub(u8::from(reduce))
                     .saturating_sub(u8::from(trait_reduce));
                 reduction_used[owner as usize] |= reduce;
@@ -2037,7 +2100,8 @@ impl MatchState {
         }
 
         for slot in &mut self.board {
-            slot.flags &= !crate::state::SLOT_KO_BY_ATTACK_DAMAGE;
+            slot.flags &= !(crate::state::SLOT_KO_BY_ATTACK_DAMAGE
+                | crate::state::SLOT_KO_BY_TERA_ATTACK_DAMAGE);
         }
         for (seat, used) in reduction_used.into_iter().enumerate() {
             if used {
@@ -2298,6 +2362,9 @@ impl MatchState {
             self.set_terminal(MatchOutcome::Draw);
             return;
         }
+        for slot in &mut self.board {
+            slot.flags &= !crate::state::SLOT_CANT_EVOLVE_THIS_TURN;
+        }
         self.header.turn = self.header.turn.saturating_add(1);
         self.header.active_seat = next_seat as u8;
         self.header.chooser = next_seat as u8;
@@ -2387,6 +2454,12 @@ pub(crate) fn encode_filter(filter: CardFilter) -> (u8, u32) {
         CardFilter::CreatureWithTraitOrBasicEnergyOfElement(mask, elem) => {
             (21 + elem as u8, mask)
         }
+        CardFilter::CreatureOfElement(elem) => (31, elem as u32),
+        CardFilter::EvolutionOfElement(elem) => (32, elem as u32),
+        CardFilter::CreatureOrStadiumOfElement(elem) => (33, elem as u32),
+        CardFilter::CreatureOrBasicEnergyOfElement(elem) => (34, elem as u32),
+        CardFilter::SpecialEnergy => (35, 0),
+        CardFilter::EnergyProviding(elem) => (36, elem as u32),
     }
 }
 
@@ -2440,6 +2513,12 @@ pub(crate) fn decode_filter(tag: u8, param: u32) -> CardFilter {
             param,
             element_of(u32::from(tag - 21)),
         ),
+        31 => CardFilter::CreatureOfElement(element),
+        32 => CardFilter::EvolutionOfElement(element),
+        33 => CardFilter::CreatureOrStadiumOfElement(element),
+        34 => CardFilter::CreatureOrBasicEnergyOfElement(element),
+        35 => CardFilter::SpecialEnergy,
+        36 => CardFilter::EnergyProviding(element),
         _ => CardFilter::Any,
     }
 }

@@ -639,6 +639,7 @@ impl ProgramBuilder {
             filter,
             rest_dest,
             reveal_public: false,
+            dest: PickDest::ActorHand,
         })
     }
 
@@ -657,6 +658,29 @@ impl ProgramBuilder {
             filter,
             rest_dest,
             reveal_public: true,
+            dest: PickDest::ActorHand,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn top_deck_pick_to(
+        &mut self,
+        look: u8,
+        min: u8,
+        max: u8,
+        filter: CardFilter,
+        rest_dest: TopDeckRest,
+        reveal_public: bool,
+        dest: PickDest,
+    ) -> &mut Self {
+        self.emit(Instr::TopDeckPick {
+            look,
+            min,
+            max,
+            filter,
+            rest_dest,
+            reveal_public,
+            dest,
         })
     }
 
@@ -713,10 +737,103 @@ impl ProgramBuilder {
         self.choose_mode(labels.len() as u8, [0; 3])
     }
 
+    pub fn choose_mode_to_when(&mut self, branches: &[(Option<Condition>, Label)]) -> &mut Self {
+        let pc = self.instrs.len();
+        if !(2..=3).contains(&branches.len()) {
+            self.record_error(BuildError::Verify(VerifyError::InvalidModeCount {
+                pc,
+                count: u8::try_from(branches.len()).unwrap_or(u8::MAX),
+            }));
+            return self;
+        }
+        let mut mode_conds = [None; 3];
+        for (index, &(cond, label)) in branches.iter().enumerate() {
+            mode_conds[index] = cond;
+            self.check_forward_label(label);
+            self.patches.push(PatchSite {
+                instr_idx: pc,
+                label,
+                kind: PatchKind::Mode(index),
+            });
+        }
+        self.emit(Instr::ChooseMode {
+            count: branches.len() as u8,
+            jump_targets: [0; 3],
+            mode_conds,
+        })
+    }
+
     pub fn choose_mode(&mut self, count: u8, jump_targets: [u16; 3]) -> &mut Self {
         self.emit(Instr::ChooseMode {
             count,
             jump_targets,
+            mode_conds: [None; 3],
+        })
+    }
+
+    pub fn copy_bench_attack(&mut self, filter: BoardFilter) -> &mut Self {
+        self.emit(Instr::CopyBenchAttack { filter })
+    }
+
+    pub fn move_own_energy_to_host(&mut self, switch_host_to_active: bool) -> &mut Self {
+        self.emit(Instr::MoveOwnEnergyToHost {
+            switch_host_to_active,
+        })
+    }
+
+    pub fn move_host_energy(
+        &mut self,
+        min: u8,
+        max: u8,
+        filter: CardFilter,
+        to_hand: bool,
+        to_deck: bool,
+    ) -> &mut Self {
+        self.emit(Instr::MoveHostEnergy {
+            min,
+            max,
+            filter,
+            to_hand,
+            to_deck,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn attach_to_distinct_targets(
+        &mut self,
+        src: PickZone,
+        card_filter: CardFilter,
+        board_filter: BoardFilter,
+        min_targets: u8,
+        max_targets: u8,
+        counters_on_attached: u8,
+        poison_if_active: bool,
+        heal_amount: u16,
+    ) -> &mut Self {
+        self.emit(Instr::AttachToDistinctTargets {
+            src,
+            card_filter,
+            board_filter,
+            min_targets,
+            max_targets,
+            counters_on_attached,
+            poison_if_active,
+            heal_amount,
+        })
+    }
+
+    pub fn discard_top_deck(&mut self, seat: RelSeat, count: u8) -> &mut Self {
+        self.emit(Instr::DiscardTopDeck { seat, count })
+    }
+
+    pub fn discard_random_hand(&mut self, seat: RelSeat, count: u8) -> &mut Self {
+        self.emit(Instr::DiscardRandomHand { seat, count })
+    }
+
+    pub fn multiply_opp_counters(&mut self, max_targets: u8, multiplier: u8) -> &mut Self {
+        self.emit(Instr::MultiplyOppCounters {
+            max_targets,
+            multiplier,
         })
     }
 

@@ -326,6 +326,7 @@ impl ReferenceOracle {
                 def.supertype == Supertype::Energy && def.energy_kind == Some(EnergyKind::Basic)
             }
             CardFilter::AnyEnergy => def.supertype == Supertype::Energy,
+            other => def.matches_filter(other),
         }
     }
 

@@ -915,6 +915,7 @@ mod tests {
     fn creature(id: CardDefId, hp: u16, attacks: [Option<AttackDef>; 2]) -> CardDef {
         CardDef {
             hand_bench_condition: None,
+            is_combined_stadium: false,
             id,
             species_id: id.0,
             supertype: Supertype::Creature,
@@ -948,6 +949,7 @@ mod tests {
     fn trainer(id: CardDefId, kind: TrainerKind, effect: SimpleEffect) -> CardDef {
         CardDef {
             hand_bench_condition: None,
+            is_combined_stadium: false,
             supertype: Supertype::Trainer,
             stage: None,
             trainer_kind: Some(kind),
@@ -1197,7 +1199,7 @@ mod tests {
             for event in &log.events {
                 match event {
                     ReplayEvent::Chance {
-                        spec: ChanceSpec::FairCoin,
+                        spec: ChanceSpec::FairCoin | ChanceSpec::UniformChoice,
                         ..
                     } => coins += 1,
                     ReplayEvent::Chance {

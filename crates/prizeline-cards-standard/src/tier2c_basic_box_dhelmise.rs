@@ -1444,6 +1444,7 @@ Total Cards: 60
                     filter: CardFilter::Supporter,
                     rest_dest: TopDeckRest::ShuffleIntoDeck,
                     reveal_public: true,
+                    dest: PickDest::ActorHand,
                 },
                 Instr::Halt,
             ]

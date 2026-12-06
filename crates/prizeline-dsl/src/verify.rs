@@ -277,6 +277,7 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                     prizeline_core::EffectKind::None
                         | prizeline_core::EffectKind::ItemLock
                         | prizeline_core::EffectKind::AceSpecLock
+                        | prizeline_core::EffectKind::ExtraPrizeOnActiveKoIfTera
                 ) =>
             {
                 return Err(VerifyError::InvalidSeatLock { pc });
@@ -284,11 +285,20 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
             Instr::ChooseMode {
                 count,
                 jump_targets,
+                mode_conds,
             } => {
                 if !(2..=3).contains(&count) {
                     return Err(VerifyError::InvalidModeCount { pc, count });
                 }
-                for &target_pc in &jump_targets[..count as usize] {
+                for (i, &target_pc) in jump_targets[..count as usize].iter().enumerate() {
+                    if let Some(cond) = mode_conds[i]
+                        && let Some(zone) = hidden_zone_read_by_condition(cond)
+                    {
+                        return Err(VerifyError::HiddenZoneReadViolation {
+                            site: HiddenReadSite::Instr { pc },
+                            zone,
+                        });
+                    }
                     if usize::from(target_pc) <= pc {
                         return Err(VerifyError::NonForwardJump { pc, target_pc });
                     }
@@ -311,8 +321,109 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                     zone,
                 });
             }
-            Instr::TopDeckPick { look, min, max, .. }
-            | Instr::BottomDeckPick { look, min, max, .. }
+            Instr::TopDeckPick {
+                look,
+                min,
+                max,
+                filter,
+                dest,
+                ..
+            } => {
+                if max == 0 || min > max || max > look {
+                    return Err(VerifyError::InvalidPickBounds { pc, min, max });
+                }
+                match dest {
+                    PickDest::ActorHand => {}
+                    PickDest::AttachToHost | PickDest::AttachToChosenActorSlots => {
+                        if !matches!(
+                            filter,
+                            CardFilter::AnyEnergy
+                                | CardFilter::BasicEnergy
+                                | CardFilter::BasicEnergyOfElement(_)
+                                | CardFilter::SpecialEnergy
+                                | CardFilter::EnergyProviding(_)
+                        ) {
+                            return Err(VerifyError::IncompatibleFilterForDest { pc, filter, dest });
+                        }
+                    }
+                    _ => return Err(VerifyError::IncompatibleFilterForDest { pc, filter, dest }),
+                }
+            }
+            Instr::MoveHostEnergy {
+                min,
+                max,
+                filter,
+                to_hand,
+                to_deck,
+            } => {
+                if max == 0 || min > max || (to_hand && to_deck) {
+                    return Err(VerifyError::InvalidPickBounds { pc, min, max });
+                }
+                if !matches!(
+                    filter,
+                    CardFilter::AnyEnergy
+                        | CardFilter::BasicEnergy
+                        | CardFilter::BasicEnergyOfElement(_)
+                        | CardFilter::SpecialEnergy
+                        | CardFilter::EnergyProviding(_)
+                ) {
+                    return Err(VerifyError::IncompatibleFilterForDest {
+                        pc,
+                        filter,
+                        dest: PickDest::AttachToHost,
+                    });
+                }
+            }
+            Instr::AttachToDistinctTargets {
+                card_filter,
+                min_targets,
+                max_targets,
+                ..
+            } => {
+                if max_targets == 0 || min_targets > max_targets {
+                    return Err(VerifyError::InvalidPickBounds {
+                        pc,
+                        min: min_targets,
+                        max: max_targets,
+                    });
+                }
+                if !matches!(
+                    card_filter,
+                    CardFilter::AnyEnergy
+                        | CardFilter::BasicEnergy
+                        | CardFilter::BasicEnergyOfElement(_)
+                        | CardFilter::SpecialEnergy
+                        | CardFilter::EnergyProviding(_)
+                ) {
+                    return Err(VerifyError::IncompatibleFilterForDest {
+                        pc,
+                        filter: card_filter,
+                        dest: PickDest::AttachToChosenActorSlots,
+                    });
+                }
+            }
+            Instr::DiscardTopDeck { count: 0, .. } => {
+                return Err(VerifyError::NonPositiveCount {
+                    pc,
+                    op: "DiscardTopDeck",
+                });
+            }
+            Instr::DiscardRandomHand { count: 0, .. } => {
+                return Err(VerifyError::NonPositiveCount {
+                    pc,
+                    op: "DiscardRandomHand",
+                });
+            }
+            Instr::MultiplyOppCounters {
+                max_targets,
+                multiplier,
+            } if max_targets == 0 || multiplier < 2 => {
+                return Err(VerifyError::NonPositiveCount {
+                    pc,
+                    op: "MultiplyOppCounters",
+                });
+            }
+            Instr::BottomDeckPick { look, min, max, .. }
                 if max == 0 || min > max || max > look =>
             {
                 return Err(VerifyError::InvalidPickBounds { pc, min, max });
@@ -502,7 +613,10 @@ fn hidden_zone_read_by_condition(cond: Condition) -> Option<PickZone> {
         | Condition::HostIsActive
         | Condition::HostHasCondition(_)
         | Condition::HostDamaged
-        | Condition::HandSizeBelow(_) => None,
+        | Condition::HandSizeBelow(_)
+        | Condition::OppPrizesEqual(_)
+        | Condition::HostExtraEnergyAtLeast(_)
+        | Condition::HostAttachedEnergyCardsAtLeast { .. } => None,
     }
 }
 
@@ -594,7 +708,7 @@ fn verify_reveal_dataflow(instrs: &[Instr]) -> Result<(), VerifyError> {
                 }
                 reachable[pc + 1] |= STATE_CLOSED;
             }
-            Instr::ChooseMode { count, jump_targets } => {
+            Instr::ChooseMode { count, jump_targets, .. } => {
                 for &target in &jump_targets[..count as usize] { reachable[target as usize] |= state; }
             }
             Instr::Jump { target_pc } => {

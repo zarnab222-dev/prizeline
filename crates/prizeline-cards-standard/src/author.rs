@@ -142,6 +142,7 @@ pub(super) fn compile_shards(shards: &[CardShard]) -> Result<CompiledCardPool, W
             trainer_program,
             trigger,
             passive: draft.passive,
+            is_combined_stadium: draft.is_combined_stadium,
         };
         card_text.push(render_card_text(entry, &def, registry.programs()));
         card_defs.push(def);
@@ -198,6 +199,7 @@ pub struct CardDraft {
     pub(crate) trainer: Option<CompiledProgram>,
     pub(crate) trigger: Option<TriggerDraft>,
     pub(crate) passive: PassiveEffect,
+    pub(crate) is_combined_stadium: bool,
 }
 
 impl Default for CardDraft {
@@ -215,6 +217,7 @@ impl Default for CardDraft {
             trainer: None,
             trigger: None,
             passive: PassiveEffect::None,
+            is_combined_stadium: false,
         }
     }
 }

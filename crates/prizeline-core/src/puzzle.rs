@@ -430,7 +430,7 @@ fn chance_children(
     remaining_nodes: u64,
 ) -> Result<Vec<(MatchState, StepOutcome)>, ChanceFailure> {
     match chance {
-        ChanceSpec::FairCoin => (0..outcomes)
+        ChanceSpec::FairCoin | ChanceSpec::UniformChoice => (0..outcomes)
             .map(|i| {
                 let mut child = st.snapshot();
                 child
@@ -1173,6 +1173,7 @@ mod tests {
     fn creature(id: u16, hp: u16, retreat: u8, atk: Option<AttackDef>) -> CardDef {
         CardDef {
             hand_bench_condition: None,
+            is_combined_stadium: false,
             id: CardDefId(id),
             species_id: 10 + id,
             supertype: Supertype::Creature,
@@ -1215,6 +1216,7 @@ mod tests {
     fn item(id: u16, effect: SimpleEffect) -> CardDef {
         CardDef {
             hand_bench_condition: None,
+            is_combined_stadium: false,
             supertype: Supertype::Trainer,
             stage: None,
             trainer_kind: Some(TrainerKind::Item),

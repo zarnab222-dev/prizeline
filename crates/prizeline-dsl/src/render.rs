@@ -108,6 +108,14 @@ pub fn render_condition(cond: Condition) -> String {
         }
         Condition::HostDamaged => "this creature has any damage counters on it".into(),
         Condition::HandSizeBelow(n) => format!("you have fewer than {n} cards in hand"),
+        Condition::OppPrizesEqual(n) => format!("opponent has exactly {n} Prize cards remaining"),
+        Condition::HostExtraEnergyAtLeast(n) => {
+            format!("this creature has at least {n} extra Energy attached")
+        }
+        Condition::HostAttachedEnergyCardsAtLeast { filter, min } => format!(
+            "this creature has at least {min} attached {}",
+            render_card_filter(filter)
+        ),
     }
 }
 
@@ -124,6 +132,18 @@ pub fn render_card_filter(filter: CardFilter) -> String {
             "creature with a trait in mask {mask:#x} or Basic {} Energy",
             render_element(e)
         ),
+        CardFilter::CreatureOfElement(e) => format!("{} creature", render_element(e)),
+        CardFilter::EvolutionOfElement(e) => format!("Evolution {} creature", render_element(e)),
+        CardFilter::CreatureOrStadiumOfElement(e) => {
+            format!("{} creature or Stadium card", render_element(e))
+        }
+        CardFilter::CreatureOrBasicEnergyOfElement(e) => format!(
+            "{} creature or Basic {} Energy",
+            render_element(e),
+            render_element(e)
+        ),
+        CardFilter::SpecialEnergy => "Special Energy card".to_string(),
+        CardFilter::EnergyProviding(e) => format!("{} Energy", render_element(e)),
         CardFilter::RuleBoxCreature => "creature with a rule box".into(),
         CardFilter::Tool => "Tool card".into(),
         CardFilter::Stadium => "Stadium card".into(),
@@ -196,6 +216,10 @@ pub fn render_board_filter(filter: BoardFilter) -> String {
             format!("damaged creature with a trait in mask {mask:#x}")
         }
         BoardFilter::BenchHasSpecies(id) => format!("Benched creature of species {id}"),
+        BoardFilter::DamagedActiveWithMinEnergy(min_e) => {
+            format!("damaged Active creature with at least {min_e} Energy attached")
+        }
+        BoardFilter::EvolvedOfElement(e) => format!("evolved {} creature", render_element(e)),
     }
 }
 
@@ -352,7 +376,7 @@ fn is_self_contained(instrs: &[Instr], start: usize, end: usize) -> bool {
     }
     for (pc, &instr) in instrs.iter().enumerate().take(end).skip(start) {
         let target = match instr {
-            Instr::ChooseMode { count, jump_targets } => {
+            Instr::ChooseMode { count, jump_targets, .. } => {
                 if jump_targets[..usize::from(count.min(3))].iter().any(|&target| usize::from(target) <= pc || usize::from(target) > end) { return false; }
                 continue;
             }
@@ -452,6 +476,11 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
                 DamageScale::OppActiveAttachedEnergy => {
                     format!(" plus {per_unit} per Energy attached to opponent's Active creature")
                 }
+                DamageScale::OwnBoardEnergyOfTwoElements(e1, e2) => format!(
+                    " plus {per_unit} per {} or {} Energy attached to your creatures",
+                    render_element(e1),
+                    render_element(e2)
+                ),
             };
             let bypass = if ignore_defender_effects { ", ignoring effects on the defender" } else { "" };
             format!("Deal {base} damage{units}{bypass}.")
@@ -471,19 +500,36 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
             filter,
             rest_dest,
             reveal_public,
+            dest,
         } => {
-            let rest = match rest_dest { TopDeckRest::Bottom => "put the rest on the bottom", TopDeckRest::Discard => "discard the rest", TopDeckRest::ShuffleIntoDeck => "shuffle the rest into the deck" };
+            let rest = match rest_dest {
+                TopDeckRest::Bottom => "put the rest on the bottom",
+                TopDeckRest::Discard => "discard the rest",
+                TopDeckRest::ShuffleIntoDeck => "shuffle the rest into the deck",
+                TopDeckRest::ShuffleToBottom => "shuffle the rest and put them on the bottom",
+            };
             let rev = if reveal_public { ", reveal it," } else { "" };
-            format!("Look at the top {look} cards. Take {min} to {max} matching {}{rev} into hand and {rest}.", render_card_filter(filter))
+            let dest_str = match dest {
+                PickDest::AttachToHost => "attached to this creature",
+                PickDest::AttachToChosenActorSlots => "attached to your creatures",
+                _ => "into hand",
+            };
+            format!("Look at the top {look} cards. Take {min} to {max} matching {}{rev} {dest_str} and {rest}.", render_card_filter(filter))
         }
         Instr::DiscardStadium => "Discard the Stadium in play.".into(),
         Instr::DevolveOwnSlot { element } => format!("Return the top evolution of one of your {}creatures to hand.", element.map_or_else(String::new, |e|format!("{} ",render_element(e)))),
         Instr::ApplyHostLock { kind, turns_ahead } => {
-            let effect = match kind { HostLockKind::PreventDamageAndEffects => "Prevent opposing attack damage and effects on this creature", HostLockKind::CantAttack => "This creature cannot attack", HostLockKind::CantUseAttackSlot => "This creature cannot use this attack", HostLockKind::CantRetreatOppActive => "The opposing Active cannot retreat" };
+            let effect = match kind {
+                HostLockKind::PreventDamageAndEffects => "Prevent opposing attack damage and effects on this creature".to_string(),
+                HostLockKind::CantAttack => "This creature cannot attack".to_string(),
+                HostLockKind::CantUseAttackSlot => "This creature cannot use this attack".to_string(),
+                HostLockKind::CantRetreatOppActive => "The opposing Active cannot retreat".to_string(),
+                HostLockKind::ReduceDamageTaken(amt) => format!("This creature takes {amt} less damage from attacks"),
+            };
             format!("{effect} (duration +{turns_ahead} turns).")
         }
         Instr::AddTurnDamageBoost { attacker_filter, defender_filter, amount } => format!("This turn your {} deals {amount} extra damage to an opposing {}.",render_board_filter(attacker_filter),render_board_filter(defender_filter)),
-        Instr::ChooseMode { count, jump_targets } => format!("Choose a mode and continue at the corresponding step {:?}.", &jump_targets[..usize::from(count.min(3))]),
+        Instr::ChooseMode { count, jump_targets, .. } => format!("Choose a mode and continue at the corresponding step {:?}.", &jump_targets[..usize::from(count.min(3))]),
         Instr::DealActiveDamage { base } => {
             format!("Deal {base} damage to opponent's Active creature.")
         }
@@ -551,7 +597,10 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
                 "Opponent cannot play ACE SPEC cards (duration +{turns_ahead} {}).",
                 plural(turns_ahead as usize, "turn", "turns")
             ),
-            EffectKind::CantRetreat | EffectKind::CantAttack | EffectKind::TurnDamageBoost | EffectKind::CantUseAttackSlot | EffectKind::PreventDamageAndEffectsHost => "Invalid seat lock.".into(),
+            EffectKind::ExtraPrizeOnActiveKoIfTera => {
+                "This turn, if opponent's Active creature is Knocked Out by damage from an attack by your Tera creature, take 1 more Prize card.".to_string()
+            }
+            EffectKind::CantRetreat | EffectKind::CantAttack | EffectKind::TurnDamageBoost | EffectKind::CantUseAttackSlot | EffectKind::PreventDamageAndEffectsHost | EffectKind::ReduceDamageTakenHost => "Invalid seat lock.".into(),
             EffectKind::None => "Apply no seat lock.".to_string(),
         },
         Instr::HealActive { amount } => {
@@ -565,7 +614,12 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
             rest_dest,
             reveal_public,
         } => {
-            let rest = match rest_dest { TopDeckRest::Bottom => "put the rest on the bottom", TopDeckRest::Discard => "discard the rest", TopDeckRest::ShuffleIntoDeck => "shuffle the rest into the deck" };
+            let rest = match rest_dest {
+                TopDeckRest::Bottom => "put the rest on the bottom",
+                TopDeckRest::Discard => "discard the rest",
+                TopDeckRest::ShuffleIntoDeck => "shuffle the rest into the deck",
+                TopDeckRest::ShuffleToBottom => "shuffle the rest and put them on the bottom",
+            };
             let rev = if reveal_public { ", reveal it," } else { "" };
             format!("Look at the bottom {look} cards. Take {min} to {max} matching {}{rev} into hand and {rest}.", render_card_filter(filter))
         }
@@ -623,6 +677,41 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
         } => format!(
             "Deal {base} damage to opponent's Active creature (ignoring Weakness and Resistance{}).",
             if ignore_defender_effects { " and defender effects" } else { "" }
+        ),
+        Instr::CopyBenchAttack { filter } => format!(
+            "Choose 1 of your Benched {}'s attacks and use it as this attack.",
+            render_board_filter(filter)
+        ),
+        Instr::MoveOwnEnergyToHost { switch_host_to_active } => format!(
+            "{}Move any number of Energy from your other creatures to this creature.",
+            if switch_host_to_active { "Switch this creature into the Active slot. " } else { "" }
+        ),
+        Instr::MoveHostEnergy { min, max, filter, to_hand, to_deck } => {
+            let dest = if to_hand { "into your hand" } else if to_deck { "into your deck and shuffle" } else { "to discard" };
+            if max == u8::MAX {
+                format!("Move all {} from this creature {dest}.", render_card_filter(filter))
+            } else {
+                format!("Move {min} to {max} {} from this creature {dest}.", render_card_filter(filter))
+            }
+        }
+        Instr::AttachToDistinctTargets { src, card_filter, board_filter, min_targets, max_targets, .. } => format!(
+            "Attach {} from {} to {min_targets} to {max_targets} distinct {}.",
+            render_card_filter(card_filter),
+            seat_zone(RelSeat::Actor, src),
+            render_board_filter(board_filter)
+        ),
+        Instr::DiscardTopDeck { seat, count } => format!(
+            "Discard the top {count} {} of {} deck.",
+            plural(count as usize, "card", "cards"),
+            seat_possessive(seat)
+        ),
+        Instr::DiscardRandomHand { seat, count } => format!(
+            "Discard {count} random {} from {} hand.",
+            plural(count as usize, "card", "cards"),
+            seat_possessive(seat)
+        ),
+        Instr::MultiplyOppCounters { max_targets, multiplier } => format!(
+            "Choose up to {max_targets} of opponent's creatures and multiply their damage counters by {multiplier}."
         ),
     };
     Some(text)

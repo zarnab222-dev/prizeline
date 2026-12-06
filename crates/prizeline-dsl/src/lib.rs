@@ -204,18 +204,22 @@ mod tests {
             Instr::ChooseMode {
                 count: 1,
                 jump_targets: [1, 1, 0],
+                mode_conds: [None; 3],
             },
             Instr::ChooseMode {
                 count: 4,
                 jump_targets: [1, 1, 1],
+                mode_conds: [None; 3],
             },
             Instr::ChooseMode {
                 count: 2,
                 jump_targets: [1, 0, 0],
+                mode_conds: [None; 3],
             },
             Instr::ChooseMode {
                 count: 3,
                 jump_targets: [1, 1, 99],
+                mode_conds: [None; 3],
             },
         ] {
             assert!(
@@ -233,6 +237,7 @@ mod tests {
                 Instr::ChooseMode {
                     count: 2,
                     jump_targets: [2, 3, 0],
+                    mode_conds: [None; 3],
                 },
                 Instr::RevealOppHand { active: false },
                 Instr::Halt,
@@ -358,6 +363,7 @@ mod tests {
                 filter: CardFilter::Any,
                 rest_dest: TopDeckRest::Bottom,
                 reveal_public: false,
+                dest: PickDest::ActorHand,
             },
             Instr::PickFromZone {
                 zone_owner: RelSeat::Actor,

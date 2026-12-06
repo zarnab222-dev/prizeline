@@ -804,6 +804,9 @@ fn render_passive(p: PassiveEffect) -> Option<String> {
         PassiveEffect::PreventOppAttackEffectsIfElement { element } => return Some(format!("Prevent all effects of opponent's attacks (except damage) done to this {element:?} host.")),
         PassiveEffect::PreventOppAttackAndAbilityEffects => Some("Prevent all effects of opponent's attacks and Abilities (except damage) done to this creature."),
         PassiveEffect::DamageBoostForTraitExcludingSelf { trait_mask, amount } => return Some(format!("Your other creatures with a trait in mask {trait_mask:#x} deal {amount} more damage to the opposing Active.")),
+        PassiveEffect::BasicEnergyProvidesDouble(elem) => return Some(format!("Each Basic {elem:?} Energy attached to your creatures provides 2 {elem:?} Energy.")),
+        PassiveEffect::DamageReductionFromTraitIfHostWithoutTrait { attacker_trait, excluded_host_trait, amount } => return Some(format!("If this creature lacks trait mask {excluded_host_trait:#x}, it takes {amount} less damage from opposing attacks with trait mask {attacker_trait:#x}.")),
+        PassiveEffect::DamageReductionForElementStadium { element, amount } => return Some(format!("{element:?} creatures in play take {amount} less damage from opponent's attacks.")),
     }.map(str::to_owned)
 }
 
