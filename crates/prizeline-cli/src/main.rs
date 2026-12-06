@@ -1,5 +1,6 @@
 mod bench_env;
 mod bench_undo;
+mod soak;
 
 use prizeline_cards_micro::TIER_0A_TARGET_MAX_NODES;
 use prizeline_cards_standard::CardVerificationStatus;
@@ -13,8 +14,9 @@ fn main() {
             "bench-undo" => bench_undo::run(args),
             "bench-env" => bench_env::run(args),
             "export-catalog" => export_catalog(args).map(|json| println!("{json}")),
+            "soak" => soak::run(args),
             _ => Err(format!(
-                "unknown command {command:?}; expected bench-env, bench-undo, or export-catalog"
+                "unknown command {command:?}; expected bench-env, bench-undo, export-catalog, or soak"
             )),
         };
         if let Err(error) = result {
