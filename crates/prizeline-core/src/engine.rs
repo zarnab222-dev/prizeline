@@ -1054,6 +1054,7 @@ impl MatchState {
         }
 
         if let Some(cid) = self.pop_pile_front(deck_pile(seat)) {
+            self.on_private_deck_pop(seat, cid);
             self.push_pile_back(hand_pile(seat), cid, Zone::Hand, reveal_bit_for(seat));
             self.header.phase = Phase::Main as u8;
             self.header.chooser = seat as u8;
@@ -1067,6 +1068,7 @@ impl MatchState {
         let mut drawn = 0usize;
         for _ in 0..count {
             if let Some(cid) = self.pop_pile_front(deck_pile(seat)) {
+                self.on_private_deck_pop(seat, cid);
                 self.push_pile_back(hand_pile(seat), cid, Zone::Hand, reveal_bit_for(seat));
                 drawn += 1;
             } else {
@@ -1396,6 +1398,7 @@ impl MatchState {
                 let mut moved = 0u8;
                 for _ in 0..look {
                     if let Some(cid) = self.pop_pile_front(deck_pile(seat)) {
+                        self.on_private_deck_pop(seat, cid);
                         self.push_pile_back(
                             reveal_pile(seat),
                             cid,

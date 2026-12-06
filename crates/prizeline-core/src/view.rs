@@ -205,8 +205,8 @@ pub struct PlayerView {
     /// Cards the viewer has picked to put on top of its deck in order, top first, while
     /// that placement is still pending (multi-pick prompt or the shuffle before it).
     pub own_pending_top: Vec<CardDefId>,
-    /// Known deck cards/groups below `own_deck_known_top`: `(deck_pos_from_top, sorted_defs)`.
-    pub own_deck_known_bottom_groups: Vec<(u8, Vec<CardDefId>)>,
+    /// Known deck cards/groups below `own_deck_known_top`: `(pos_from_top, span_len, sorted_defs)`.
+    pub own_deck_known_bottom_groups: Vec<(u8, u8, Vec<CardDefId>)>,
     pub own_prizes_len: u8,
     pub own_discard: Vec<CardDefId>,
     pub own_lost: Vec<CardDefId>,
@@ -218,8 +218,10 @@ pub struct PlayerView {
     pub opp_deck_len: u8,
     /// Viewer-known cards at the top of the opponent's deck, top first.
     pub opp_deck_known_top: Vec<CardDefId>,
-    /// Viewer-known deck cards/groups below `opp_deck_known_top`: `(deck_pos_from_top, sorted_defs)`.
-    pub opp_deck_known_bottom_groups: Vec<(u8, Vec<CardDefId>)>,
+    /// Viewer-known deck cards/groups below `opp_deck_known_top`: `(pos_from_top, span_len, sorted_defs)`.
+    pub opp_deck_known_bottom_groups: Vec<(u8, u8, Vec<CardDefId>)>,
+    /// Opponent cards currently in `shuffle_buf_pile` whose identity is known to `viewer`.
+    pub opp_pending_bottom_revealed: Vec<CardDefId>,
     pub opp_prizes_len: u8,
     pub opp_discard: Vec<CardDefId>,
     pub opp_lost: Vec<CardDefId>,
@@ -349,6 +351,7 @@ impl PlayerView {
         }
         if !self.own_deck_known_bottom_groups.is_empty()
             || !self.opp_deck_known_bottom_groups.is_empty()
+            || !self.opp_pending_bottom_revealed.is_empty()
         {
             h.write_u8(0xA9);
             for groups in [
@@ -356,12 +359,20 @@ impl PlayerView {
                 &self.opp_deck_known_bottom_groups,
             ] {
                 h.write_u8(groups.len() as u8);
-                for (pos, defs) in groups {
+                for (pos, span_len, defs) in groups {
                     h.write_u8(*pos);
+                    h.write_u8(*span_len);
                     h.write_u8(defs.len() as u8);
                     for &d in defs {
                         h.write_u16(d.0);
                     }
+                }
+            }
+            if !self.opp_pending_bottom_revealed.is_empty() {
+                h.write_u8(0xAA);
+                h.write_u8(self.opp_pending_bottom_revealed.len() as u8);
+                for &d in &self.opp_pending_bottom_revealed {
+                    h.write_u16(d.0);
                 }
             }
         }
@@ -534,6 +545,19 @@ impl MatchState {
             opp_deck_len: self.piles[deck_pile(opp)].len,
             opp_deck_known_top: self.known_deck_top(spec, opp, viewer).map(|c| spec.def_id_of(c)).collect(),
             opp_deck_known_bottom_groups: self.known_deck_bottom_groups(spec, opp, viewer),
+            opp_pending_bottom_revealed: {
+                let mut v = Vec::new();
+                let mut cur = self.piles[crate::state::shuffle_buf_pile(opp)].head;
+                while cur != NONE_U8 {
+                    let mask = self.cards[cur as usize].reveal_mask;
+                    if (mask & (REVEAL_PUBLIC | viewer_bit)) != 0 {
+                        v.push(spec.def_id_of(CardId(cur)));
+                    }
+                    cur = self.cards[cur as usize].next;
+                }
+                v.sort_unstable();
+                v
+            },
             opp_prizes_len: self.piles[prize_pile(opp)].len,
             opp_discard,
             opp_lost,
@@ -586,13 +610,14 @@ impl MatchState {
     }
 
     /// Viewer-known deck singletons and bottom-shuffle groups strictly past `known_deck_top`,
-    /// represented as `(pos_from_top, sorted_defs)` so internal shuffle order is never leaked.
+    /// represented as `(pos_from_top, span_len, sorted_known_defs)` so internal shuffle order
+    /// is never leaked.
     fn known_deck_bottom_groups(
         &self,
         spec: &MatchSpec,
         owner: Seat,
         viewer: Seat,
-    ) -> Vec<(u8, Vec<CardDefId>)> {
+    ) -> Vec<(u8, u8, Vec<CardDefId>)> {
         if owner != viewer && self.is_private_deck_search_in_progress(spec, owner) {
             return Vec::new();
         }
@@ -608,17 +633,16 @@ impl MatchState {
         while cur != NONE_U8 {
             let row = &self.cards[cur as usize];
             if (row.reveal_mask & known) != 0 {
-                out.push((pos, vec![spec.def_id_of(CardId(cur))]));
+                out.push((pos, 1, vec![spec.def_id_of(CardId(cur))]));
                 cur = row.next;
                 pos = pos.saturating_add(1);
                 continue;
             }
             let btag = row.flags;
             let gid = btag & crate::state::BOTTOM_GROUP_ID_MASK;
-            let visible_group = gid != 0
-                && (owner == viewer || (btag & crate::state::BOTTOM_GROUP_PUBLIC) != 0);
-            if visible_group {
+            if gid != 0 {
                 let start_pos = pos;
+                let mut span_len = 0u8;
                 let mut defs = Vec::new();
                 while cur != NONE_U8 {
                     let r = &self.cards[cur as usize];
@@ -627,12 +651,22 @@ impl MatchState {
                     {
                         break;
                     }
-                    defs.push(spec.def_id_of(CardId(cur)));
+                    if owner == viewer
+                        || (r.flags
+                            & (crate::state::BOTTOM_GROUP_PUBLIC
+                                | crate::state::BOTTOM_GROUP_MEMBER_PUBLIC))
+                            != 0
+                    {
+                        defs.push(spec.def_id_of(CardId(cur)));
+                    }
+                    span_len = span_len.saturating_add(1);
                     cur = r.next;
                     pos = pos.saturating_add(1);
                 }
-                defs.sort_unstable();
-                out.push((start_pos, defs));
+                if !defs.is_empty() {
+                    defs.sort_unstable();
+                    out.push((start_pos, span_len, defs));
+                }
             } else {
                 cur = row.next;
                 pos = pos.saturating_add(1);

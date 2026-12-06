@@ -235,7 +235,7 @@ impl ReferenceOracle {
             .collect()
     }
 
-    fn deck_known_bottom_groups(&self, owner: Seat, viewer: Seat) -> Vec<(u8, Vec<CardDefId>)> {
+    fn deck_known_bottom_groups(&self, owner: Seat, viewer: Seat) -> Vec<(u8, u8, Vec<CardDefId>)> {
         if owner != viewer {
             return Vec::new();
         }
@@ -248,7 +248,7 @@ impl ReferenceOracle {
             .zip(&self.deck_known[owner as usize])
             .enumerate()
             .skip(prefix)
-            .filter_map(|(pos, (&d, &known))| known.then_some((pos as u8, vec![d])))
+            .filter_map(|(pos, (&d, &known))| known.then_some((pos as u8, 1u8, vec![d])))
             .collect()
     }
 
@@ -726,6 +726,7 @@ impl ReferenceOracle {
             opp_deck_len: self.deck[opp as usize].len() as u8,
             opp_deck_known_top: self.deck_known_top(opp, viewer),
             opp_deck_known_bottom_groups: self.deck_known_bottom_groups(opp, viewer),
+            opp_pending_bottom_revealed: Vec::new(),
             opp_prizes_len: self.prizes[opp as usize].len() as u8,
             opp_discard,
             opp_lost,

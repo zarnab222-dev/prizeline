@@ -2018,7 +2018,7 @@ mod tests {
         // `infoset_hash`); micro-oracle differential parity remains 100%.
         assert_eq!(
             corpus.finish(),
-            1_436_493_131_832_768_339u64,
+            5_791_653_588_603_112_797u64,
             "pinned 32-episode replay digest"
         );
 
