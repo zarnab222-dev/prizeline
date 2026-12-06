@@ -12,12 +12,13 @@ use prizeline_cards_standard::all_standard_cards;
 use prizeline_dsl::EnergyKind;
 
 /// Crates whose sources must contain zero real card names or franchise terms.
-const IP_FREE_CRATES: [&str; 5] = [
+const IP_FREE_CRATES: [&str; 6] = [
     "prizeline-core",
     "prizeline-dsl",
     "prizeline-cards-micro",
     "prizeline-cli",
     "prizeline-env",
+    "prizeline-ffi",
 ];
 
 /// Franchise vocabulary banned outside the Standard card crate.

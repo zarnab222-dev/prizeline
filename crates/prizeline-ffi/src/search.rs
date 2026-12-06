@@ -1,0 +1,351 @@
+use super::*;
+use prizeline_core::{
+    CardDefId, MAX_BOARD_SLOTS, Seat, SettledBoardSlot, SettledMainSnapshot, active_slot, state::*,
+};
+
+/// # Safety
+/// All nonempty buffers must satisfy the crate-level allocation and access contract.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prizeline_search_end_context(search: *mut c_void, ctx: u32) -> i32 {
+    unsafe {
+        boundary(|_g| {
+            SEARCH.with(search, |s| {
+                s.env.end_context(ctx);
+                s.live_hands.retain(|_, (c, _)| *c != ctx);
+                Ok(())
+            })
+        })
+    }
+}
+/// # Safety
+/// All nonempty buffers must satisfy the crate-level allocation and access contract.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prizeline_search_fork_vec_slot(
+    search: *mut c_void,
+    pool: *mut c_void,
+    slot: u32,
+    ctx: u32,
+    out: *mut i64,
+) -> i32 {
+    unsafe {
+        boundary(|g| {
+            SEARCH.with(search, |s| {
+                POOLS.with(pool, |p| {
+                    p.reserve(g)?;
+                    let out = g.output(out, 1)?;
+                    out.set(s.env.fork_from_slot(&p.env, slot as usize, ctx)?)
+                })
+            })
+        })
+    }
+}
+/// # Safety
+/// All nonempty buffers must satisfy the crate-level allocation and access contract.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prizeline_search_get_legal_actions(
+    search: *mut c_void,
+    node: i64,
+    actions: *mut PrizelineLegalActionC,
+    cap: u32,
+    count: *mut u32,
+) -> i32 {
+    unsafe {
+        boundary(|g| {
+            SEARCH.with(search, |s| {
+                let out = g.output(actions, cap as usize)?;
+                let len = g.output(count, 1)?;
+                let opts = s.env.legal_options(node)?;
+                len.set(opts.len() as u32)?;
+                if opts.len() > cap as usize {
+                    return Err(Error::BufferTooSmall { req_cap: [0; 6] });
+                }
+                let hand = s.live_hands.get(&node);
+                let options: Vec<_> = opts
+                    .iter()
+                    .map(|a| {
+                        let index = if a.area == s.schema.area_codes.hand {
+                            hand.and_then(|(_, h)| h.get(a.index as usize))
+                                .copied()
+                                .unwrap_or(a.index)
+                        } else {
+                            a.index
+                        };
+                        PrizelineLegalActionC {
+                            f4_type: a.kind,
+                            area: a.area,
+                            index,
+                            in_play_area: a.in_play_area,
+                            in_play_index: a.in_play_index,
+                            attack_id: a.attack_id,
+                        }
+                    })
+                    .collect();
+                out.write(&options)
+            })
+        })
+    }
+}
+/// # Safety
+/// All nonempty buffers must satisfy the crate-level allocation and access contract.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prizeline_search_step_many(
+    search: *mut c_void,
+    nodes: *const i64,
+    actions: *const i32,
+    honest: *const u8,
+    nonces: *const u64,
+    n: u32,
+    records: *mut PrizelineSearchRecord,
+    view: *const PrizelineOutView,
+) -> i32 {
+    unsafe {
+        boundary(|g| {
+            SEARCH.with(search, |s| {
+                let n = n as usize;
+                let ids = g.read(nodes, n)?;
+                let actions = g.read(actions, n)?;
+                let flags = g
+                    .read(honest, n)?
+                    .iter()
+                    .copied()
+                    .map(config::flag)
+                    .collect::<Result<Vec<_>>>()?;
+                let nonces = g.read(nonces, n)?;
+                let out = g.output(records, n)?;
+                let result = View::check(g, view, n, false)?
+                    .encode(|out| s.env.step_many(ids, actions, &flags, nonces, Some(out)))?;
+                let records: Vec<_> = result
+                    .into_iter()
+                    .map(|r| PrizelineSearchRecord {
+                        status: r.status,
+                        terminal: r.terminal,
+                        winner: r.winner,
+                        select_player: r.select_player,
+                        option_count: r.option_count,
+                        can_submit: r.can_submit,
+                        batch_row: r.batch_row,
+                        turn: r.turn,
+                        context: r.context,
+                        _pad: 0,
+                        child_id: r.child_id,
+                    })
+                    .collect();
+                out.write(&records)
+            })
+        })
+    }
+}
+
+type Card = (CardDefId, i32);
+#[derive(Default)]
+struct Body {
+    root: Option<Card>,
+    under: Vec<Card>,
+    energy: Vec<Card>,
+    tools: Vec<Card>,
+    damage: u16,
+    entered: u16,
+    used: u8,
+}
+#[derive(Default)]
+struct Piles {
+    defs: Vec<u16>,
+    hand: Vec<Card>,
+    discard: Vec<Card>,
+    deck: Vec<Card>,
+    prizes: Vec<Card>,
+    benched: usize,
+}
+
+fn seat(v: i32) -> Result<Seat> {
+    match v {
+        0 => Ok(Seat::P0),
+        1 => Ok(Seat::P1),
+        _ => Err(invalid("invalid seat")),
+    }
+}
+
+fn live_main(
+    g: &mut Guard<'_>,
+    s: &mut Search,
+    ctx: u32,
+    snap: PrizelineLiveMainSnapshotC,
+) -> Result<i64> {
+    let n = snap.n_cards as usize;
+    let per = s.format.deck_size_per_seat as usize;
+    if n != 2 * per {
+        return Err(invalid("snapshot card count"));
+    }
+    let turn = u16::try_from(snap.turn)
+        .ok()
+        .filter(|&t| t > 0)
+        .ok_or(invalid("turn out of range"))?;
+    let first = seat(snap.first_player)?;
+    let active = if turn % 2 == 1 {
+        first
+    } else {
+        first.opponent()
+    };
+    let defs = g.read(snap.card_def_ptr, n)?;
+    let exts = g.read(snap.card_ext_ptr, n)?;
+    let owners = g.read(snap.owner_ptr, n)?;
+    let areas = g.read(snap.area_ptr, n)?;
+    let parents = g.read(snap.parent_slot_ptr, n)?;
+    let damages = g.read(snap.damage_ptr, n)?;
+    let appear = g.read(snap.appear_flag_ptr, n)?;
+    let used = g.read(snap.ability_used_ptr, n)?;
+    let a = s.schema.area_codes;
+    let mut bodies: [Body; MAX_BOARD_SLOTS] = Default::default();
+    let mut piles: [Piles; 2] = Default::default();
+    let mut stadium = None;
+    for i in 0..n {
+        let owner = seat(owners[i])?;
+        let pile = &mut piles[owner as usize];
+        pile.defs.push(defs[i]);
+        let card = (CardDefId(defs[i]), exts[i]);
+        let area = areas[i];
+        if [a.energy, a.tool, a.pre_evo].contains(&area) {
+            let local = usize::try_from(parents[i])
+                .ok()
+                .filter(|&x| x < MAX_BOARD_SLOTS / 2)
+                .ok_or(invalid("invalid attachment slot"))?;
+            let b = &mut bodies[active_slot(owner) + local];
+            if area == a.energy {
+                b.energy.push(card)
+            } else if area == a.tool {
+                b.tools.push(card)
+            } else {
+                b.under.push(card)
+            }
+            continue;
+        }
+        if parents[i] != -1 {
+            return Err(invalid("unexpected parent slot"));
+        }
+        if area == a.active || area == a.bench {
+            let mut slot = active_slot(owner);
+            if area == a.bench {
+                pile.benched += 1;
+                if pile.benched >= MAX_BOARD_SLOTS / 2 {
+                    return Err(invalid("too many bench roots"));
+                }
+                slot += pile.benched;
+            }
+            let b = &mut bodies[slot];
+            if b.root.replace(card).is_some() {
+                return Err(invalid("duplicate root"));
+            }
+            b.damage = damages[i]
+                .try_into()
+                .map_err(|_| invalid("invalid damage"))?;
+            b.entered = if appear[i] != 0 { turn } else { turn - 1 };
+            b.used = u8::try_from(used[i]).map_err(|_| invalid("invalid ability mask"))?;
+        } else if area == a.hand {
+            pile.hand.push(card)
+        } else if area == a.trash {
+            pile.discard.push(card)
+        } else if area == a.deck {
+            pile.deck.push(card)
+        } else if area == a.prize {
+            pile.prizes.push(card)
+        } else if area == a.stadium {
+            if stadium.replace((card.0, card.1, owner)).is_some() {
+                return Err(invalid("duplicate stadium"));
+            }
+        } else {
+            return Err(invalid("unknown snapshot area"));
+        }
+    }
+    if piles.iter().any(|p| p.defs.len() != per) {
+        return Err(invalid("owner card count"));
+    }
+    let mut board = std::array::from_fn(|i| {
+        let b = &bodies[i];
+        SettledBoardSlot {
+            root: b.root,
+            under_evolutions: &b.under,
+            attached_energy: &b.energy,
+            attached_tools: &b.tools,
+            damage: b.damage,
+            special_conditions: 0,
+            turn_entered: b.entered,
+            ability_used_mask: b.used,
+        }
+    });
+    for seat in [Seat::P0, Seat::P1] {
+        let i = seat as usize;
+        let bad = match snap.bad_status[i] {
+            0 => 0,
+            1 => COND_ASLEEP,
+            2 => COND_PARALYZED,
+            3 => COND_CONFUSED,
+            _ => return Err(invalid("unknown condition")),
+        };
+        board[active_slot(seat)].special_conditions = bad
+            | if snap.burned[i] != 0 { COND_BURNED } else { 0 }
+            | if snap.poisoned[i] != 0 {
+                COND_POISONED
+            } else {
+                0
+            };
+    }
+    let mut flags = [0; 2];
+    for (b, mask) in [
+        (snap.energy_attached, SEAT_FLAG_ENERGY_ATTACHED),
+        (snap.supporter_played, SEAT_FLAG_SUPPORTER_PLAYED),
+        (snap.stadium_played, SEAT_FLAG_STADIUM_PLAYED),
+        (snap.retreated, SEAT_FLAG_RETREATED),
+        (snap.ko_last_turn, SEAT_FLAG_KO_DURING_OPP_LAST_TURN),
+    ] {
+        if config::flag(b)? {
+            flags[active as usize] |= mask
+        }
+    }
+    let snapshot = SettledMainSnapshot {
+        run_seed: snap.seed,
+        episode_id: 0,
+        turn,
+        first_seat: first,
+        active_seat: active,
+        flags,
+        bench_limit: [s.format.bench_limit; 2],
+        ability_group_used: [0; 2],
+        effects: &[],
+        stadium,
+        board_slots: &board,
+        deck: piles.each_ref().map(|p| p.deck.as_slice()),
+        hand: piles.each_ref().map(|p| p.hand.as_slice()),
+        discard: piles.each_ref().map(|p| p.discard.as_slice()),
+        prizes: piles.each_ref().map(|p| p.prizes.as_slice()),
+        lost: [&[]; 2],
+    };
+    let defs: Vec<_> = piles.iter().flat_map(|p| p.defs.iter().copied()).collect();
+    let id = s.env.begin_live_main(ctx, &defs, &snapshot)?;
+    // The public encoder sorts hand rows by definition and printing. Root
+    // options must instead point back into the supplied live hand.
+    let hand = &piles[active as usize].hand;
+    let mut order: Vec<_> = (0..hand.len() as i32).collect();
+    order.sort_by_key(|&i| hand[i as usize]);
+    s.live_hands.insert(id, (ctx, order));
+    Ok(id)
+}
+
+/// # Safety
+/// All nonempty buffers must satisfy the crate-level allocation and access contract.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prizeline_search_begin_live_main(
+    search: *mut c_void,
+    ctx: u32,
+    snap: *const PrizelineLiveMainSnapshotC,
+    out: *mut i64,
+) -> i32 {
+    unsafe {
+        boundary(|g| {
+            SEARCH.with(search, |s| {
+                let out = g.output(out, 1)?;
+                let snap = g.one(snap)?;
+                out.set(live_main(g, s, ctx, snap)?)
+            })
+        })
+    }
+}

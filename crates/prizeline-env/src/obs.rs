@@ -232,24 +232,31 @@ fn b(v: bool) -> f64 {
     if v { 1.0 } else { 0.0 }
 }
 
-/// Encode one decision for its chooser.
-pub(crate) fn encode_decision(
-    schema: &ResolvedSchema,
-    vocab: &VocabRemap,
-    mode: &ObsMode,
-    dv: &DecisionView<'_>,
-) -> EncodedObs {
-    let d = &schema.desc;
-    let (st, spec, viewer) = (dv.st, dv.spec, dv.viewer);
-    let opp = viewer.opponent();
-    let vis = st.visible_card_refs(spec, viewer, dv.ext);
-    let masked = match mode {
-        ObsMode::ServedLiveMasked(c) => Some(*c),
-        ObsMode::NativePlayerView => None,
-    };
-    let draws = live_mask_draws(dv.key.seed, dv.key.seat, dv.key.dec_idx);
-    let rel = |seat: Seat| if seat == viewer { 0 } else { 1 };
+struct OptionRows<'a> {
+    bodies: Vec<(usize, &'a VisibleBoardSlotRefs)>,
+    cards: Vec<CardRow>,
+    f4: Vec<F4Row>,
+    slot_row: [usize; MAX_BOARD_SLOTS],
+}
 
+fn board_row(rows: &[usize; MAX_BOARD_SLOTS], slot: usize) -> Option<RowRef> {
+    let &idx = rows.get(slot)?;
+    (idx != usize::MAX).then_some(RowRef {
+        fam: Family::F2,
+        idx,
+    })
+}
+
+fn option_rows<'a>(
+    d: &crate::SchemaDescriptor,
+    vocab: &VocabRemap,
+    dv: &DecisionView<'_>,
+    vis: &'a prizeline_core::VisibleCardRefs,
+) -> OptionRows<'a> {
+    let st = dv.st;
+    let viewer = dv.viewer;
+    let opp = viewer.opponent();
+    let rel = |seat: Seat| if seat == viewer { 0 } else { 1 };
     // ---- F2 bodies: viewer's Active, Bench, then opponent's.
     let mut bodies: Vec<(usize, &VisibleBoardSlotRefs)> = Vec::with_capacity(MAX_BOARD_SLOTS);
     let mut slot_row = [usize::MAX; MAX_BOARD_SLOTS];
@@ -294,36 +301,10 @@ pub(crate) fn encode_decision(
     push_all(&vis.own_lost, CardSrc::OwnLost, z.discard, 0, None);
     push_all(&vis.opp_lost, CardSrc::OppLost, z.discard, 1, None);
 
-    // ---- F1a anonymous hidden-zone counts.
-    // A full own-deck search reveals the whole deck in `own_revealed` (LOOKING rows).
-    let searching_own_deck = matches!(
-        st.prompt_kind(),
-        PromptKind::ChooseDeckSearchCard | PromptKind::VmChooseCardDef
-    ) && vis.own_deck_len > 0
-        && vis.own_revealed.len() == vis.own_deck_len as usize;
-    let snapshot = masked.is_some_and(|m| m.snapshot_belief);
-    let own_deck_shown = if snapshot && searching_own_deck {
-        0
-    } else {
-        vis.own_deck_len
-    };
-    let hidden: [(i32, i32, u8); 5] = [
-        (z.deck, 0, own_deck_shown),
-        (z.prizes, 0, vis.own_prizes_len),
-        (z.hand, 1, vis.opp_hand_len),
-        (z.deck, 1, vis.opp_deck_len),
-        (z.prizes, 1, vis.opp_prizes_len),
-    ];
-
     // ---- F4 options.
     let prompt = st.prompt_kind();
     let own_act = active_slot(viewer);
-    let body_ref = |slot: usize| {
-        (slot < MAX_BOARD_SLOTS && slot_row[slot] != usize::MAX).then(|| RowRef {
-            fam: Family::F2,
-            idx: slot_row[slot],
-        })
-    };
+    let body_ref = |slot| board_row(&slot_row, slot);
     let card_ref = |pred: &dyn Fn(&CardRow) -> bool| {
         cards.iter().position(pred).map(|idx| RowRef {
             fam: Family::F1b,
@@ -492,6 +473,126 @@ pub(crate) fn encode_decision(
             ..F4Row::default()
         });
     }
+
+    OptionRows { bodies, cards, f4, slot_row }
+}
+
+/// One adapter column in public area-relative coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LegalOption {
+    pub kind: i32,
+    pub area: i32,
+    pub index: i32,
+    pub in_play_area: i32,
+    pub in_play_index: i32,
+    pub attack_id: i32,
+}
+
+pub(crate) fn legal_options(
+    d: &crate::SchemaDescriptor,
+    vocab: &VocabRemap,
+    dv: &DecisionView<'_>,
+) -> Vec<LegalOption> {
+    let vis = dv.st.visible_card_refs(dv.spec, dv.viewer, dv.ext);
+    let rows = option_rows(d, vocab, dv, &vis);
+    let body = |i: usize| {
+        let slot = rows.bodies[i].0;
+        let local = slot - active_slot(prizeline_core::state::slot_owner(slot));
+        if local == 0 {
+            (d.area_codes.active, 0)
+        } else {
+            (d.area_codes.bench, local as i32 - 1)
+        }
+    };
+    rows.f4
+        .iter()
+        .map(|r| {
+            let mut target = r.tgt.map(|t| body(t.idx));
+            let index = match r.src {
+                Some(RowRef {
+                    fam: Family::F1b,
+                    idx,
+                }) => {
+                    let card = &rows.cards[idx];
+                    target = target.or_else(|| card.parent.map(body));
+                    rows.cards[..idx]
+                        .iter()
+                        .filter(|c| c.src == card.src)
+                        .count() as i32
+                }
+                Some(RowRef {
+                    fam: Family::F2,
+                    idx,
+                }) => body(idx).1,
+                _ => r.ordinal.or(r.number).unwrap_or(0),
+            };
+            let (in_play_area, in_play_index) = target.unwrap_or((-1, -1));
+            let area = if r.src.is_some() { r.area } else { -1 };
+            let area = if r.ty == d.f4_types.retreat { -1 } else { area };
+            let index = if area == -1 && r.number.is_none() {
+                -1
+            } else {
+                index
+            };
+            let attack_id = if r.ty == d.f4_types.attack {
+                r.attack_id
+            } else {
+                -1
+            };
+            LegalOption {
+                kind: r.ty,
+                area,
+                index,
+                in_play_area,
+                in_play_index,
+                attack_id,
+            }
+        })
+        .collect()
+}
+
+/// Encode one decision for its chooser.
+pub(crate) fn encode_decision(
+    schema: &ResolvedSchema,
+    vocab: &VocabRemap,
+    mode: &ObsMode,
+    dv: &DecisionView<'_>,
+) -> EncodedObs {
+    let d = &schema.desc;
+    let (st, spec, viewer) = (dv.st, dv.spec, dv.viewer);
+    let opp = viewer.opponent();
+    let vis = st.visible_card_refs(spec, viewer, dv.ext);
+    let masked = match mode {
+        ObsMode::ServedLiveMasked(c) => Some(*c),
+        ObsMode::NativePlayerView => None,
+    };
+    let draws = live_mask_draws(dv.key.seed, dv.key.seat, dv.key.dec_idx);
+    let rel = |seat: Seat| if seat == viewer { 0 } else { 1 };
+
+    let OptionRows { bodies, cards, f4, slot_row } = option_rows(d, vocab, dv, &vis);
+    let z = d.zone_codes;
+    let prompt = st.prompt_kind();
+    let body_ref = |slot| board_row(&slot_row, slot);
+    // ---- F1a anonymous hidden-zone counts.
+    // A full own-deck search reveals the whole deck in `own_revealed` (LOOKING rows).
+    let searching_own_deck = matches!(
+        st.prompt_kind(),
+        PromptKind::ChooseDeckSearchCard | PromptKind::VmChooseCardDef
+    ) && vis.own_deck_len > 0
+        && vis.own_revealed.len() == vis.own_deck_len as usize;
+    let snapshot = masked.is_some_and(|m| m.snapshot_belief);
+    let own_deck_shown = if snapshot && searching_own_deck {
+        0
+    } else {
+        vis.own_deck_len
+    };
+    let hidden: [(i32, i32, u8); 5] = [
+        (z.deck, 0, own_deck_shown),
+        (z.prizes, 0, vis.own_prizes_len),
+        (z.hand, 1, vis.opp_hand_len),
+        (z.deck, 1, vis.opp_deck_len),
+        (z.prizes, 1, vis.opp_prizes_len),
+    ];
 
     // ---- F3 body attacks.
     struct AtkRow {

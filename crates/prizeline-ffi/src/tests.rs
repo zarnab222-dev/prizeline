@@ -1,0 +1,602 @@
+use super::*;
+use prizeline_env::{ArrayBuf, ArrayId, OutBuffers, PoolConfig, fixtures::*};
+use std::ptr::{null, null_mut};
+
+fn config_c(n: u32, groups: u32) -> PrizelinePoolConfigC {
+    PrizelinePoolConfigC {
+        n_slots: n,
+        n_groups: groups,
+        n_workers: 1,
+        ctde_priv: 1,
+        tight_seq_len: 1,
+        ..Default::default()
+    }
+}
+fn schema_c() -> PrizelineSchemaDescriptorC {
+    PrizelineSchemaDescriptorC {
+        token_family_order: [0, 1, 2, 3, 4],
+        area_codes: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        f4_types: std::array::from_fn(|i| i as i32),
+        f4_eligible_col: 6,
+        ..Default::default()
+    }
+}
+fn create_pair() -> (*mut c_void, *mut c_void) {
+    let r = synthetic_card_pool();
+    let n = r.card_defs.len();
+    let ids: Vec<_> = (0..n as i32).map(|i| 100 + i).collect();
+    let meta = vec![PrizelineCardObsMetaC::default(); n];
+    let vocab = PrizelineVocabMapC {
+        card_def_to_ext_ptr: ids.as_ptr(),
+        n_defs: n as u32,
+        card_meta_ptr: meta.as_ptr(),
+        n_card_meta: n as u32,
+        ..Default::default()
+    };
+    let reg = REG.insert(r).unwrap();
+    let (mut p, mut s) = (null_mut(), null_mut());
+    unsafe {
+        assert_eq!(
+            prizeline_pool_create(reg, &config_c(1, 1), &schema_c(), &vocab, &mut p),
+            0
+        );
+        assert_eq!(
+            prizeline_search_create(reg, &config_c(1, 1), &schema_c(), &vocab, &mut s),
+            0
+        );
+        assert_eq!(prizeline_registry_destroy(reg), 0);
+    }
+    (p, s)
+}
+fn decks() -> (Vec<u16>, Vec<i32>) {
+    let defs = match_decks(&deck_fire(), &deck_water());
+    let ext = ext_ids_for(&defs);
+    (defs, ext)
+}
+fn buffers(n: usize, caps: [u32; 6]) -> OutBuffers {
+    OutBuffers::new(ArrayId::ALL.map(ArrayId::reference_width), n, caps, true)
+}
+fn wire(buf: &mut OutBuffers, meta: &mut PrizelineOutMeta) -> PrizelineOutView {
+    let mut view = buf.view();
+    let arrays = std::array::from_fn(|i| match &mut view.arrays[i] {
+        ArrayBuf::I8(a) => a.as_mut_ptr().cast(),
+        ArrayBuf::I16(a) => a.as_mut_ptr().cast(),
+        ArrayBuf::I32(a) => a.as_mut_ptr().cast(),
+        ArrayBuf::F16(a) => a.as_mut_ptr().cast(),
+        ArrayBuf::F32(a) => a.as_mut_ptr().cast(),
+    });
+    PrizelineOutView {
+        meta,
+        records_ptr: view.records.as_mut_ptr(),
+        active_slots_ptr: view.active_slots.as_mut_ptr(),
+        acting_seats_ptr: view.acting_seats.as_mut_ptr(),
+        family_count_ptr: view.family_count.as_mut_ptr(),
+        arrays,
+        array_row_caps: view.row_caps,
+        priv_opp_hand_ptr: view.priv_opp_hand.unwrap().as_mut_ptr(),
+        priv_own_prizes_ptr: view.priv_own_prizes.unwrap().as_mut_ptr(),
+    }
+}
+
+#[test]
+fn registry_printings_and_stale_handles() {
+    unsafe {
+        let mut reg = null_mut();
+        assert_eq!(prizeline_registry_create_standard(null_mut()), -1);
+        assert_eq!(prizeline_registry_create_standard(&mut reg), 0);
+        let cards = prizeline_cards_standard::all_standard_cards();
+        let mut n = 0;
+        assert_eq!(prizeline_registry_card_count(reg, &mut n), 0);
+        assert_eq!(n as usize, cards.len());
+        let example = &cards[n as usize - 1];
+        let resolve = |set: &[u8], number: &[u8], id: &mut u16| {
+            prizeline_registry_resolve_printing(
+                reg,
+                set.as_ptr(),
+                set.len() as u32,
+                number.as_ptr(),
+                number.len() as u32,
+                id,
+            )
+        };
+        let mut id = 0;
+        assert_eq!(
+            resolve(
+                example.canonical_set.as_bytes(),
+                example.canonical_number.as_bytes(),
+                &mut id
+            ),
+            0
+        );
+        assert_eq!(u32::from(id), n - 1);
+        assert_eq!(resolve(b"?", b"?", &mut id), -5);
+        assert_eq!(resolve(b"", b"1", &mut id), -1);
+        assert_eq!(prizeline_pool_destroy(reg), -1);
+        assert_eq!(prizeline_registry_destroy(reg), 0);
+        assert_eq!(prizeline_registry_card_count(reg, &mut n), -1);
+        assert_eq!(prizeline_registry_destroy(reg), -1);
+        assert_eq!(boundary(|_| panic!("test panic boundary")), -7);
+    }
+}
+
+#[test]
+fn malformed_schema_and_buffers() {
+    let mut schema = schema_c();
+    let mut field = PrizelineFieldSlotSpecC {
+        semantic_field: u16::MAX,
+        valid_col_idx: -1,
+        ..Default::default()
+    };
+    schema.field_slots_len = 1;
+    schema.field_slots_ptr = &raw const field;
+    let decode =
+        |s: &PrizelineSchemaDescriptorC| unsafe { boundary(|g| config::schema(g, s).map(|_| ())) };
+    assert_eq!(decode(&schema), -1);
+    field.semantic_field = 0;
+    field.array_id = 24;
+    schema.field_slots_ptr = &field;
+    assert_eq!(decode(&schema), -1);
+    field.array_id = 0;
+    schema.field_slots_ptr = &field;
+    assert_eq!(decode(&schema), 0);
+    let mut zero = PrizelineStaticZeroGroupC {
+        token_filter: -1,
+        ..Default::default()
+    };
+    schema.static_zero_groups_ptr = &raw const zero;
+    schema.static_zero_groups_len = 1;
+    assert_eq!(decode(&schema), -1);
+    zero.mask_flag = 16;
+    schema.static_zero_groups_ptr = &zero;
+    assert_eq!(decode(&schema), 0);
+    let mut m = PrizelineOutMeta::default();
+    let mut b = buffers(1, [1; 6]);
+    let mut v = wire(&mut b, &mut m);
+    let check =
+        |v: &PrizelineOutView| unsafe { boundary(|g| View::check(g, v, 1, true).map(|_| ())) };
+    assert_eq!(check(&v), 0);
+    v.priv_own_prizes_ptr = null_mut();
+    assert_eq!(check(&v), -1);
+    v.priv_own_prizes_ptr = v.priv_opp_hand_ptr;
+    assert_eq!(check(&v), -1);
+    let mut bad = wire(&mut b, &mut m);
+    bad.records_ptr = bad.records_ptr.cast::<u8>().wrapping_add(1).cast();
+    assert_eq!(check(&bad), -1);
+    bad.records_ptr = null_mut();
+    assert_eq!(check(&bad), -1);
+    assert_eq!(
+        unsafe {
+            boundary(|g| {
+                g.output::<i64>(std::ptr::dangling_mut(), usize::MAX)?;
+                Ok(())
+            })
+        },
+        -1
+    );
+}
+
+#[test]
+fn async_completion_resize_retry_and_destroy() {
+    let cards = synthetic_card_pool();
+    let schema = SchemaDescriptor::reference_v4();
+    let vocab = synthetic_vocab();
+    let mut config = PoolConfig::new(4, 1);
+    config.n_groups = 2;
+    config.decision_limit = 1;
+    config.ctde_priv = true;
+    let pool = POOLS
+        .insert(Pool {
+            env: VecEnvPool::new(cards, schema, vocab.clone(), config).unwrap(),
+            pending: [None, None],
+            vocab,
+            cards: 120,
+        })
+        .unwrap();
+    let (defs, ext) = decks();
+    let mut large = buffers(2, [10, 18, 5, 30, 32, 36]);
+    let mut tiny = buffers(2, [0; 6]);
+    let (mut m, mut small) = (PrizelineOutMeta::default(), PrizelineOutMeta::default());
+    let full = wire(&mut large, &mut m);
+    let view = wire(&mut tiny, &mut small);
+    let mut finished = [PrizelineFinishedGame::default(); 2];
+    let fp = finished.as_mut_ptr();
+    let submit = |id: u32, actions: *const i32, cap: u32, v: &PrizelineOutView| unsafe {
+        prizeline_pool_step_and_encode_async_submit(
+            pool,
+            id,
+            actions,
+            2,
+            null(),
+            null(),
+            null(),
+            null(),
+            0,
+            fp,
+            cap,
+            v,
+        )
+    };
+    unsafe {
+        assert_eq!(
+            prizeline_pool_reset_all(
+                pool,
+                defs.repeat(4).as_ptr(),
+                ext.repeat(4).as_ptr(),
+                [11, 12, 13, 14].as_ptr(),
+                4
+            ),
+            0
+        );
+        assert_eq!(prizeline_pool_encode_sync(pool, 0, &full), 0);
+        let mut actions = [0, -1];
+        assert_eq!(submit(0, actions.as_ptr(), 1, &view), -1);
+        let mut overlap = [0i32; 28];
+        let alias = PrizelineOutView {
+            records_ptr: overlap.as_mut_ptr(),
+            ..view
+        };
+        assert_eq!(submit(0, overlap.as_ptr(), 2, &alias), -1);
+        assert_eq!(submit(0, [i32::MAX, -1].as_ptr(), 2, &view), -4);
+        assert_eq!(submit(0, actions.as_ptr(), 2, &view), 0);
+        actions.fill(12345);
+        assert_eq!(submit(0, actions.as_ptr(), 2, &view), -3);
+        assert_eq!(prizeline_pool_encode_sync(pool, 0, &full), -3);
+        assert_eq!(
+            prizeline_pool_reset_slot(pool, 3, defs.as_ptr(), ext.as_ptr(), 2),
+            -3
+        );
+        assert_eq!(prizeline_pool_encode_sync(pool, 1, &view), -1);
+        assert_eq!(prizeline_pool_encode_sync(pool, 1, &full), 0);
+        let mut n = 99;
+        assert_eq!(
+            prizeline_pool_step_and_encode_async_wait(pool, 0, fp.cast()),
+            -1
+        );
+        assert_eq!(
+            prizeline_pool_step_and_encode_async_wait(pool, 0, &mut n),
+            -2
+        );
+        assert_eq!(n, 1);
+        assert_eq!(
+            (
+                finished[0].slot,
+                finished[0].censored,
+                finished[0].decisions,
+                finished[0].seed
+            ),
+            (0, 1, 1, 11)
+        );
+        assert_eq!(small.active_count, 1);
+        assert_eq!(small.req_cap[0], 9);
+        assert!(small.req_cap[3] > 0 && small.req_cap[4] > 0);
+        let mut grown = buffers(2, small.req_cap);
+        let mut m = PrizelineOutMeta::default();
+        let retry = wire(&mut grown, &mut m);
+        assert_eq!(prizeline_pool_encode_sync(pool, 0, &retry), 0);
+        assert_eq!(m.req_cap, small.req_cap);
+        assert_eq!(grown.record(0)[prizeline_env::obs::rec::DECISION_INDEX], 1);
+        assert_eq!(
+            prizeline_pool_step_and_encode_async_wait(pool, 0, &mut n),
+            -1
+        );
+        let noops = [-1, -1];
+        {
+            // Every input allocation dies before wait, including the refill decks.
+            let (defs, ext) = decks();
+            assert_eq!(
+                prizeline_pool_step_and_encode_async_submit(
+                    pool,
+                    0,
+                    noops.as_ptr(),
+                    2,
+                    &0,
+                    defs.as_ptr(),
+                    ext.as_ptr(),
+                    &456,
+                    1,
+                    fp,
+                    2,
+                    &full
+                ),
+                0
+            );
+        }
+        assert_eq!(
+            prizeline_pool_step_and_encode_async_wait(pool, 0, &mut n),
+            0
+        );
+        assert_eq!(n, 0);
+        assert_eq!(
+            POOLS
+                .with(pool, |p| Ok(p.env.snapshot_slot(0)?.seed))
+                .unwrap(),
+            456
+        );
+        // Destroy must join workers without borrowing retained caller buffers.
+        assert_eq!(submit(1, noops.as_ptr(), 2, &view), 0);
+        assert_eq!(prizeline_pool_destroy(pool), 0);
+        assert_eq!(prizeline_pool_destroy(pool), -1);
+    }
+}
+
+#[test]
+fn synchronous_pool_search_and_live_root() {
+    let (pool, search) = create_pair();
+    let (defs, ext) = decks();
+    let mut buf = buffers(1, [10, 18, 5, 30, 32, 36]);
+    let mut m = PrizelineOutMeta::default();
+    let v = wire(&mut buf, &mut m);
+    let mut node = 0;
+    unsafe {
+        assert_eq!(
+            prizeline_pool_reset_slot(pool, 0, defs.as_ptr(), ext.as_ptr(), 5),
+            0
+        );
+        assert_eq!(prizeline_pool_encode_sync(pool, -1, &v), 0);
+        let mut fin = PrizelineFinishedGame::default();
+        let mut n = 88;
+        let step = |a: &i32, fin: &mut PrizelineFinishedGame, n: &mut u32| {
+            prizeline_pool_step_sync(pool, -1, a, 1, null(), null(), null(), null(), 0, fin, 1, n)
+        };
+        assert_eq!(step(&-2, &mut fin, &mut n), -4);
+        assert_eq!(
+            prizeline_search_fork_vec_slot(search, pool, 0, 7, &mut node),
+            0
+        );
+        assert_eq!(step(&0, &mut fin, &mut n), 0);
+        assert_eq!(n, 0);
+        let mut h = [0; 60];
+        let mut p = [0; 6];
+        assert_eq!(
+            prizeline_pool_priv_bags(pool, &0, 1, 60, 6, h.as_mut_ptr(), p.as_mut_ptr()),
+            0
+        );
+        assert_eq!(
+            prizeline_pool_priv_bags(pool, null(), 0, 60, 6, null_mut(), null_mut()),
+            0
+        );
+        assert_eq!(
+            prizeline_pool_priv_bags(pool, &0, 1, 0, 0, null_mut(), null_mut()),
+            -2
+        );
+        assert_eq!(
+            prizeline_search_get_legal_actions(search, node, null_mut(), 0, &mut n),
+            -2
+        );
+        assert!(n > 0);
+        let mut options = vec![PrizelineLegalActionC::default(); n as usize];
+        assert_eq!(
+            prizeline_search_get_legal_actions(search, node, options.as_mut_ptr(), n, &mut n),
+            0
+        );
+        let mut rec = PrizelineSearchRecord::default();
+        assert_eq!(
+            prizeline_search_step_many(search, &node, &0, &2, &99, 1, &mut rec, &v),
+            -1
+        );
+        let mut tiny = buffers(1, [0; 6]);
+        let mut tm = PrizelineOutMeta::default();
+        let tv = wire(&mut tiny, &mut tm);
+        assert_eq!(
+            prizeline_search_step_many(search, &node, &0, &0, &99, 1, &mut rec, &tv),
+            -2
+        );
+        assert_eq!(tm.req_cap[0], 9);
+        assert_eq!(
+            prizeline_search_step_many(search, &node, &0, &0, &99, 1, &mut rec, &v),
+            0
+        );
+        assert_eq!(rec.child_id, node + 1);
+        assert_eq!(rec.batch_row, 0);
+        assert_eq!(prizeline_search_end_context(search, 7), 0);
+        assert_eq!(
+            prizeline_search_get_legal_actions(search, node, null_mut(), 0, &mut n),
+            -1
+        );
+        let mut areas = [1; 120];
+        areas[0] = 4;
+        areas[60] = 4;
+        areas[1..3].fill(2);
+        areas[30] = 8;
+        areas[54..60].fill(6);
+        areas[114..120].fill(6);
+        let mut parents = [-1; 120];
+        parents[30] = 0;
+        let mut owners = [0; 120];
+        owners[60..].fill(1);
+        let mut ids = [0u16; 120];
+        ids[30] = FX_FIRE_ENERGY.0;
+        let mut prints = [10; 120];
+        prints[1] = 95;
+        prints[2] = 54;
+        let zeros = [0; 120];
+        let mut snap = PrizelineLiveMainSnapshotC {
+            turn: 3,
+            first_player: 0,
+            n_cards: 120,
+            seed: 27,
+            card_def_ptr: ids.as_ptr(),
+            card_ext_ptr: prints.as_ptr(),
+            owner_ptr: owners.as_ptr(),
+            area_ptr: areas.as_ptr(),
+            parent_slot_ptr: parents.as_ptr(),
+            damage_ptr: zeros.as_ptr(),
+            appear_flag_ptr: zeros.as_ptr(),
+            ability_used_ptr: zeros.as_ptr(),
+            ..Default::default()
+        };
+        snap.bad_status = [4, 0];
+        assert_eq!(
+            prizeline_search_begin_live_main(search, 9, &snap, &mut node),
+            -1
+        );
+        let mut missing = areas;
+        missing[60] = 1;
+        snap.bad_status = [0, 1];
+        snap.area_ptr = missing.as_ptr();
+        assert_eq!(
+            prizeline_search_begin_live_main(search, 9, &snap, &mut node),
+            -6
+        );
+        snap.area_ptr = areas.as_ptr();
+        assert_eq!(
+            prizeline_search_begin_live_main(search, 9, &snap, &mut node),
+            0
+        );
+        let mut opts = [PrizelineLegalActionC::default(); 64];
+        assert_eq!(
+            prizeline_search_get_legal_actions(search, node, opts.as_mut_ptr(), 64, &mut n),
+            0
+        );
+        let play = opts[..n as usize].iter().find(|a| a.f4_type == 7).unwrap();
+        assert_eq!(
+            (play.area, play.index, play.in_play_area, play.attack_id),
+            (2, 1, -1, -1)
+        );
+        assert_eq!(prizeline_search_end_context(search, 9), 0);
+        assert_eq!(prizeline_search_destroy(search), 0);
+        assert_eq!(prizeline_pool_destroy(pool), 0);
+    }
+}
+
+#[test]
+fn null_entrypoints() {
+    unsafe {
+        assert_eq!(prizeline_registry_create_standard(null_mut()), -1);
+        assert_eq!(prizeline_registry_destroy(null_mut()), -1);
+        assert_eq!(prizeline_registry_card_count(null_mut(), null_mut()), -1);
+        assert_eq!(
+            prizeline_registry_resolve_printing(null_mut(), null(), 0, null(), 0, null_mut()),
+            -1
+        );
+        assert_eq!(
+            prizeline_pool_create(null_mut(), null(), null(), null(), null_mut()),
+            -1
+        );
+        assert_eq!(
+            prizeline_search_create(null_mut(), null(), null(), null(), null_mut()),
+            -1
+        );
+        assert_eq!(prizeline_pool_destroy(null_mut()), -1);
+        assert_eq!(prizeline_search_destroy(null_mut()), -1);
+        assert_eq!(
+            prizeline_pool_reset_all(null_mut(), null(), null(), null(), 0),
+            -1
+        );
+        assert_eq!(
+            prizeline_pool_reset_slot(null_mut(), 0, null(), null(), 0),
+            -1
+        );
+        assert_eq!(prizeline_pool_encode_sync(null_mut(), 0, null()), -1);
+        assert_eq!(
+            prizeline_pool_step_sync(
+                null_mut(),
+                0,
+                null(),
+                0,
+                null(),
+                null(),
+                null(),
+                null(),
+                0,
+                null_mut(),
+                0,
+                null_mut()
+            ),
+            -1
+        );
+        assert_eq!(
+            prizeline_pool_step_and_encode_async_submit(
+                null_mut(),
+                0,
+                null(),
+                0,
+                null(),
+                null(),
+                null(),
+                null(),
+                0,
+                null_mut(),
+                0,
+                null()
+            ),
+            -1
+        );
+        assert_eq!(
+            prizeline_pool_step_and_encode_async_wait(null_mut(), 0, null_mut()),
+            -1
+        );
+        assert_eq!(
+            prizeline_pool_priv_bags(null_mut(), null(), 0, 0, 0, null_mut(), null_mut()),
+            -1
+        );
+        assert_eq!(prizeline_search_end_context(null_mut(), 0), -1);
+        assert_eq!(
+            prizeline_search_fork_vec_slot(null_mut(), null_mut(), 0, 0, null_mut()),
+            -1
+        );
+        assert_eq!(
+            prizeline_search_get_legal_actions(null_mut(), 0, null_mut(), 0, null_mut()),
+            -1
+        );
+        assert_eq!(
+            prizeline_search_step_many(
+                null_mut(),
+                null(),
+                null(),
+                null(),
+                null(),
+                0,
+                null_mut(),
+                null()
+            ),
+            -1
+        );
+        assert_eq!(
+            prizeline_search_begin_live_main(null_mut(), 0, null(), null_mut()),
+            -1
+        );
+    }
+}
+
+#[test]
+fn vocabulary_and_mask_configuration() {
+    let ids = [11];
+    let meta = [PrizelineCardObsMetaC {
+        energy_provides: 0x700,
+        ..Default::default()
+    }];
+    let mut vocab = PrizelineVocabMapC {
+        card_def_to_ext_ptr: ids.as_ptr(),
+        n_defs: 1,
+        card_meta_ptr: meta.as_ptr(),
+        n_card_meta: 0,
+        ..Default::default()
+    };
+    let read = |v: &PrizelineVocabMapC| unsafe {
+        boundary(|g| {
+            let mapped = config::vocab(g, v, 1)?;
+            assert_eq!(mapped.card_meta[0].energy_provides, 0x700);
+            Ok(())
+        })
+    };
+    assert_eq!(read(&vocab), -1);
+    vocab.n_card_meta = 1;
+    assert_eq!(read(&vocab), 0);
+    let mut cfg = config_c(2, 2);
+    cfg.obs_mode = 1;
+    cfg.mask_flags = 16 | 256 | 512;
+    cfg.unknown_opponent_rate = 0.25;
+    let prizeline_env::ObsMode::ServedLiveMasked(mask) = config::config(cfg).unwrap().obs_mode
+    else {
+        panic!("missing mask")
+    };
+    assert!(mask.selection_context && mask.snapshot_belief);
+    assert_eq!(mask.mask_flags, 16);
+    assert_eq!(
+        f64::from(mask.opp_discard_dropout.0) / f64::from(mask.opp_discard_dropout.1),
+        0.25
+    );
+    cfg.unknown_opponent_rate = f32::NAN;
+    assert!(config::config(cfg).is_err());
+}

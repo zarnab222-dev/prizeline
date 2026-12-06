@@ -181,6 +181,22 @@ impl SearchPool {
             .build_map(n.adapter_state, &n.st.legal_actions(&n.spec)))
     }
 
+    /// Legal columns using the same visible rows and external ids as the encoder.
+    pub fn legal_options(&self, id: i64) -> Result<Vec<crate::obs::LegalOption>, EnvError> {
+        let n = self.node(id)?;
+        let map = self.get_legal_actions(id)?;
+        let view = DecisionView {
+            st: &n.st,
+            spec: &n.spec,
+            ext: &n.ext,
+            viewer: n.st.chooser(),
+            map: &map,
+            key: MaskKey::default(),
+            dec_idx: n.rollout_step,
+        };
+        Ok(crate::obs::legal_options(&self.schema.desc, &self.vocab, &view))
+    }
+
     /// Step `node_ids[i]` by column `actions[i]` (`-1` = no action) into new child
     /// nodes. Inputs are fully validated before any child is created.
     pub fn step_many(

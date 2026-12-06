@@ -1,0 +1,16 @@
+[package]
+name = "prizeline-ffi"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+prizeline-core = { path = "../prizeline-core" }
+prizeline-env = { path = "../prizeline-env" }
+prizeline-cards-standard = { path = "../prizeline-cards-standard" }
+
+[lints]
+workspace = true
