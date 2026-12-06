@@ -1,0 +1,13 @@
+[package]
+name = "prizeline-env"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure safe-Rust vectorized and search runtime over prizeline-core."
+
+[dependencies]
+prizeline-core = { path = "../prizeline-core", features = ["ctde-privileged"] }
+
+[lints]
+workspace = true

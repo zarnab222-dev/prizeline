@@ -154,7 +154,14 @@ impl EnergyCost {
         self.satisfied_with_wildcards(provided, 0)
     }
 
-    pub(crate) fn satisfied_with_wildcards(
+    /// Check whether an `attached_energy_pool` (10 elements + wildcard unit slot) satisfies this cost.
+    pub fn is_satisfied_by_pool(&self, pool: &[u8; Element::COUNT + 1]) -> bool {
+        let mut provided = [0u8; Element::COUNT];
+        provided.copy_from_slice(&pool[..Element::COUNT]);
+        self.satisfied_with_wildcards(&provided, pool[Element::COUNT])
+    }
+
+    pub fn satisfied_with_wildcards(
         &self,
         provided: &[u8; Element::COUNT],
         wild: u8,

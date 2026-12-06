@@ -476,3 +476,171 @@ impl MatchState {
         out
     }
 }
+
+// ---------------------------------------------------------------------------
+// M1: strictly redacted visible-card identity accessor (no physical `CardId`).
+// ---------------------------------------------------------------------------
+
+/// Viewer-visible card identity: rules definition plus caller-supplied external
+/// printing id. Ordered by `(def_id, ext_id)`, never by physical id or pile order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VisibleCardRef {
+    pub def_id: CardDefId,
+    pub ext_id: i32,
+}
+
+/// Visible-identity analogue of `BoardSlotView`. Face-down setup placements keep
+/// `root`/`incarnation` as `None` and every list empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisibleBoardSlotRefs {
+    pub slot: u8,
+    pub incarnation: Option<IncarnationId>,
+    pub root: Option<VisibleCardRef>,
+    /// Public evolution chain, most recent first.
+    pub under_evolutions: Vec<VisibleCardRef>,
+    pub attached_energy: Vec<VisibleCardRef>,
+    pub attached_tools: Vec<VisibleCardRef>,
+    pub damage: u16,
+    pub special_conditions: u8,
+    pub turn_entered: u16,
+    pub ability_used_mask: u8,
+}
+
+/// Every card identity visible to one viewer plus anonymous hidden-zone counts.
+/// Hidden-order zones are sorted by `(def_id, ext_id)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisibleCardRefs {
+    pub own_hand: Vec<VisibleCardRef>,
+    pub own_discard: Vec<VisibleCardRef>,
+    pub opp_discard: Vec<VisibleCardRef>,
+    pub own_lost: Vec<VisibleCardRef>,
+    pub opp_lost: Vec<VisibleCardRef>,
+    pub own_revealed: Vec<VisibleCardRef>,
+    pub opp_revealed_hand: Vec<VisibleCardRef>,
+    pub board: [Option<VisibleBoardSlotRefs>; MAX_BOARD_SLOTS],
+    pub stadium: Option<(VisibleCardRef, Seat)>,
+    /// Anonymous hidden-zone sizes (identical to the `PlayerView` counts).
+    pub own_deck_len: u8,
+    pub own_prizes_len: u8,
+    pub opp_hand_len: u8,
+    pub opp_deck_len: u8,
+    pub opp_prizes_len: u8,
+}
+
+impl MatchState {
+    /// Viewer-visible card identities with external printing ids taken from
+    /// `deck_ext_ids[CardId]`. Exposes exactly the zones `player_view` exposes:
+    /// never hidden deck/prize contents, face-down setup slots, or unrevealed
+    /// opponent hand cards.
+    pub fn visible_card_refs(
+        &self,
+        spec: &MatchSpec,
+        viewer: Seat,
+        deck_ext_ids: &[i32; crate::MAX_CARDS],
+    ) -> VisibleCardRefs {
+        let opp = viewer.opponent();
+        let viewer_bit = reveal_bit_for(viewer);
+        let card_ref = |cur: u8| VisibleCardRef {
+            def_id: spec.def_id_of(CardId(cur)),
+            ext_id: deck_ext_ids[cur as usize],
+        };
+        let pile_refs = |pile: usize, only_revealed: bool| {
+            let mut out = Vec::with_capacity(self.piles[pile].len as usize);
+            let mut cur = self.piles[pile].head;
+            while cur != NONE_U8 {
+                let mask = self.cards[cur as usize].reveal_mask;
+                if !only_revealed || (mask & (REVEAL_PUBLIC | viewer_bit)) != 0 {
+                    out.push(card_ref(cur));
+                }
+                cur = self.cards[cur as usize].next;
+            }
+            out.sort_unstable();
+            out
+        };
+
+        let own_revealed = match self.active_deck_search_owner(spec, viewer) {
+            Some(deck_owner) => pile_refs(deck_pile(deck_owner), false),
+            None => pile_refs(reveal_pile(viewer), false),
+        };
+
+        let mut board: [Option<VisibleBoardSlotRefs>; MAX_BOARD_SLOTS] =
+            core::array::from_fn(|_| None);
+        for (slot_idx, s) in self.board.iter().enumerate() {
+            if !s.is_occupied() {
+                continue;
+            }
+            let root_mask = self.cards[s.root_card as usize].reveal_mask;
+            if (root_mask & (REVEAL_PUBLIC | viewer_bit)) == 0 {
+                board[slot_idx] = Some(VisibleBoardSlotRefs {
+                    slot: slot_idx as u8,
+                    incarnation: None,
+                    root: None,
+                    under_evolutions: Vec::new(),
+                    attached_energy: Vec::new(),
+                    attached_tools: Vec::new(),
+                    damage: 0,
+                    special_conditions: 0,
+                    turn_entered: 0,
+                    ability_used_mask: 0,
+                });
+                continue;
+            }
+            let mut under_evolutions = Vec::new();
+            let mut cur = s.evo_head;
+            while cur != NONE_U8 {
+                under_evolutions.push(card_ref(cur));
+                cur = self.cards[cur as usize].next;
+            }
+            let mut attached_energy = Vec::new();
+            let mut attached_tools = Vec::new();
+            let mut cur = s.attach_head;
+            while cur != NONE_U8 {
+                let row = &self.cards[cur as usize];
+                if row.zone == Zone::AttachedEnergy as u8 {
+                    attached_energy.push(card_ref(cur));
+                } else if row.zone == Zone::AttachedTool as u8 {
+                    attached_tools.push(card_ref(cur));
+                }
+                cur = row.next;
+            }
+            attached_energy.sort_unstable();
+            attached_tools.sort_unstable();
+            board[slot_idx] = Some(VisibleBoardSlotRefs {
+                slot: slot_idx as u8,
+                incarnation: Some(IncarnationId(s.incarnation)),
+                root: Some(card_ref(s.root_card)),
+                under_evolutions,
+                attached_energy,
+                attached_tools,
+                damage: s.damage,
+                special_conditions: s.special_conditions,
+                turn_entered: s.turn_entered,
+                ability_used_mask: s.ability_used_mask,
+            });
+        }
+
+        let stadium = (self.header.stadium_card != NONE_U8).then(|| {
+            (
+                card_ref(self.header.stadium_card),
+                Seat::from_u8(self.header.stadium_owner),
+            )
+        });
+
+        VisibleCardRefs {
+            own_hand: pile_refs(hand_pile(viewer), false),
+            own_discard: pile_refs(discard_pile(viewer), false),
+            opp_discard: pile_refs(discard_pile(opp), false),
+            own_lost: pile_refs(lost_pile(viewer), false),
+            opp_lost: pile_refs(lost_pile(opp), false),
+            own_revealed,
+            opp_revealed_hand: pile_refs(hand_pile(opp), true),
+            board,
+            stadium,
+            own_deck_len: self.piles[deck_pile(viewer)].len,
+            own_prizes_len: self.piles[prize_pile(viewer)].len,
+            opp_hand_len: self.piles[hand_pile(opp)].len,
+            opp_deck_len: self.piles[deck_pile(opp)].len,
+            opp_prizes_len: self.piles[prize_pile(opp)].len,
+        }
+    }
+}

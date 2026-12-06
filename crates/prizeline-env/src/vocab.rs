@@ -1,0 +1,145 @@
+//! Opaque external vocabulary: `CardDefId -> ext_id` fallback, per-printing attack
+//! ids, and per-definition observation metadata. All values are caller-supplied
+//! integers; this crate never embeds an external card table.
+
+use prizeline_core::{CardDef, CardDefId, Supertype};
+
+use crate::EnvError;
+
+/// Per-definition observation metadata (numeric codes only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct CardObsMeta {
+    pub supertype: u8,
+    /// `0` basic, `1` stage 1, `2` stage 2, `255` not a creature.
+    pub stage: u8,
+    pub element: u8,
+    pub max_hp: u16,
+    pub base_retreat: u8,
+    pub prize_value: u8,
+    pub rule_box: bool,
+    pub tera: bool,
+    pub ace_spec: bool,
+    pub energy_provides: u8,
+    pub energy_amount: u8,
+    /// `0..=3` item/supporter/stadium/tool, `255` not a trainer.
+    pub trainer_kind: u8,
+}
+
+impl CardObsMeta {
+    pub fn from_def(def: &CardDef) -> Self {
+        Self {
+            supertype: def.supertype as u8,
+            stage: def.stage.map_or(255, |s| s as u8),
+            element: def.element as u8,
+            max_hp: def.hp,
+            base_retreat: def.retreat_cost,
+            prize_value: def.prize_value,
+            rule_box: def.has_rule_box,
+            tera: def.is_tera,
+            ace_spec: def.is_ace_spec,
+            energy_provides: if def.supertype == Supertype::Energy {
+                def.energy_provides as u8
+            } else {
+                0
+            },
+            energy_amount: if def.supertype == Supertype::Energy {
+                def.energy_amount
+            } else {
+                0
+            },
+            trainer_kind: def.trainer_kind.map_or(255, |k| k as u8),
+        }
+    }
+}
+
+/// External vocabulary supplied at pool creation.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct VocabRemap {
+    /// Fallback ext id indexed by `CardDefId.0` (used when a physical card has no
+    /// printing-specific id, e.g. CTDE bags).
+    pub card_def_to_ext: Vec<i32>,
+    /// Sorted by ext id: `(ext_card_id, [atk0_ext_id, atk1_ext_id])`.
+    pub attack_by_ext: Vec<(i32, [i32; 2])>,
+    /// Indexed by `CardDefId.0`.
+    pub card_meta: Vec<CardObsMeta>,
+}
+
+impl VocabRemap {
+    /// Identity vocabulary over `defs`: `ext = def_id + 1` (so `0` stays "unknown"),
+    /// attack ids derived from definitions, metadata from definitions.
+    pub fn identity(defs: &[CardDef]) -> Self {
+        Self {
+            card_def_to_ext: defs.iter().map(|d| i32::from(d.id.0) + 1).collect(),
+            attack_by_ext: Vec::new(),
+            card_meta: defs.iter().map(CardObsMeta::from_def).collect(),
+        }
+    }
+
+    /// Validate against the admitted definition count and sort `attack_by_ext`.
+    pub fn validated(mut self, n_defs: usize) -> Result<Self, EnvError> {
+        if self.card_def_to_ext.len() != n_defs || self.card_meta.len() != n_defs {
+            return Err(EnvError::InvalidArg(
+                "vocab card_def_to_ext / card_meta length must equal card count",
+            ));
+        }
+        self.attack_by_ext.sort_unstable_by_key(|e| e.0);
+        if self.attack_by_ext.windows(2).any(|w| w[0].0 == w[1].0) {
+            return Err(EnvError::InvalidArg("attack_by_ext has duplicate ext ids"));
+        }
+        Ok(self)
+    }
+
+    #[inline]
+    pub fn ext_of_def(&self, def: CardDefId) -> i32 {
+        self.card_def_to_ext.get(def.0 as usize).copied().unwrap_or(0)
+    }
+
+    #[inline]
+    pub fn meta(&self, def: CardDefId) -> CardObsMeta {
+        self.card_meta.get(def.0 as usize).copied().unwrap_or_default()
+    }
+
+    /// Attack id of attack `idx` on the printing `ext_id`; falls back to a
+    /// definition-derived id (`2 * def + idx + 1`) when the printing is absent.
+    pub fn attack_id(&self, ext_id: i32, def: CardDefId, idx: usize) -> i32 {
+        match self.attack_by_ext.binary_search_by_key(&ext_id, |e| e.0) {
+            Ok(i) => self.attack_by_ext[i].1[idx.min(1)],
+            Err(_) => 2 * i32::from(def.0) + idx as i32 + 1,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attack_lookup_prefers_printing_then_falls_back_to_definition() {
+        let v = VocabRemap {
+            card_def_to_ext: vec![1, 2],
+            attack_by_ext: vec![(500, [70, 71]), (100, [10, 11])],
+            card_meta: vec![CardObsMeta::default(); 2],
+        }
+        .validated(2)
+        .unwrap();
+        assert_eq!(v.attack_id(500, CardDefId(1), 1), 71);
+        assert_eq!(v.attack_id(100, CardDefId(1), 0), 10);
+        assert_eq!(v.attack_id(999, CardDefId(1), 0), 3);
+    }
+
+    #[test]
+    fn validation_rejects_length_mismatch_and_duplicates() {
+        let v = VocabRemap {
+            card_def_to_ext: vec![1],
+            attack_by_ext: vec![],
+            card_meta: vec![],
+        };
+        assert!(v.validated(1).is_err());
+        let v = VocabRemap {
+            card_def_to_ext: vec![1],
+            attack_by_ext: vec![(5, [0, 0]), (5, [1, 1])],
+            card_meta: vec![CardObsMeta::default()],
+        };
+        assert!(v.validated(1).is_err());
+    }
+}

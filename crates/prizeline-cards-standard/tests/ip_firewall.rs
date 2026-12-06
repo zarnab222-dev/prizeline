@@ -1,7 +1,9 @@
 //! Mechanical IP firewall: real card names and franchise terms may only appear
 //! inside `prizeline-cards-standard`. Every IP-free crate (`prizeline-core`,
-//! `prizeline-dsl`, `prizeline-cards-micro`, `prizeline-cli`) must stay free of
-//! them under case, accent, camelCase, and snake_case normalization.
+//! `prizeline-dsl`, `prizeline-cards-micro`, `prizeline-cli`, `prizeline-env`)
+//! must stay free of them under case, accent, camelCase, and snake_case
+//! normalization. Separately, no tracked crate or doc text may embed a private
+//! local filesystem path (public repo hygiene).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,11 +12,12 @@ use prizeline_cards_standard::all_standard_cards;
 use prizeline_dsl::EnergyKind;
 
 /// Crates whose sources must contain zero real card names or franchise terms.
-const IP_FREE_CRATES: [&str; 4] = [
+const IP_FREE_CRATES: [&str; 5] = [
     "prizeline-core",
     "prizeline-dsl",
     "prizeline-cards-micro",
     "prizeline-cli",
+    "prizeline-env",
 ];
 
 /// Franchise vocabulary banned outside the Standard card crate.
@@ -281,10 +284,14 @@ fn ip_free_crate_sources_contain_zero_real_card_names_or_franchise_terms() {
             "expected at least one source file in {}",
             src.display()
         );
+        let tests = manifest.join("..").join(krate).join("tests");
+        if tests.is_dir() {
+            rust_files(&tests, &mut files);
+        }
     }
     assert!(
-        files.len() >= 12,
-        "expected to scan all 4 IP-free crates, got {} files",
+        files.len() >= 20,
+        "expected to scan all 5 IP-free crates, got {} files",
         files.len()
     );
 
@@ -318,6 +325,85 @@ fn ip_free_crate_sources_contain_zero_real_card_names_or_franchise_terms() {
     assert!(
         leaks.is_empty(),
         "IP FIREWALL: real card names / franchise terms found outside prizeline-cards-standard:\n{}",
+        leaks.join("\n")
+    );
+}
+
+/// Private local path prefixes that must never appear in tracked crate or doc
+/// text (compared lowercase). Assembled with `concat!` so this file does not
+/// match its own scan.
+const PRIVATE_PATH_NEEDLES: [&str; 8] = [
+    concat!("d:", "\\", "projects", "\\", "ditto"),
+    concat!("d:", "/", "projects", "/", "ditto"),
+    concat!("d:", "\\", "86agent"),
+    concat!("d:", "/", "86agent"),
+    concat!("c:", "\\", "users", "\\"),
+    concat!("c:", "/", "users", "/"),
+    concat!("/", "users", "/"),
+    concat!("/", "home", "/"),
+];
+
+fn text_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let entries = fs::read_dir(dir).unwrap_or_else(|e| panic!("read_dir {}: {e}", dir.display()));
+    for entry in entries {
+        let path = entry.expect("dir entry").path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if path.is_dir() {
+            if name != "target" && !name.starts_with('.') {
+                text_files(&path, out);
+            }
+        } else if path.extension().and_then(|x| x.to_str()).is_some_and(|x| {
+            matches!(x, "rs" | "md" | "toml" | "txt" | "json" | "yml" | "yaml")
+        }) {
+            out.push(path);
+        }
+    }
+}
+
+fn private_path_hits(text: &str) -> Vec<&'static str> {
+    let lower = text.to_lowercase();
+    PRIVATE_PATH_NEEDLES
+        .iter()
+        .copied()
+        .filter(|n| lower.contains(n))
+        .collect()
+}
+
+#[test]
+fn canary_private_path_matcher_catches_both_separators_and_case() {
+    let win = ["C:", "Users", "someone", "x.rs"].join("\\");
+    assert_eq!(private_path_hits(&win), [PRIVATE_PATH_NEEDLES[4]]);
+    let ditto = ["D:", "Projects", "ditto", ".local_engine"].join("/");
+    assert_eq!(private_path_hits(&ditto), [PRIVATE_PATH_NEEDLES[1]]);
+    let unix = ["", "home", "someone", "repo"].join("/");
+    assert_eq!(private_path_hits(&unix), [PRIVATE_PATH_NEEDLES[7]]);
+    assert!(private_path_hits("crates/prizeline-env/src/pool.rs").is_empty());
+    // This file's needles are split by `concat!` and never appear literally.
+    let me = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("ip_firewall.rs");
+    assert!(private_path_hits(&fs::read_to_string(me).expect("read self")).is_empty());
+}
+
+#[test]
+fn crates_and_docs_contain_no_private_local_paths() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    let mut files = Vec::new();
+    text_files(&root.join("crates"), &mut files);
+    text_files(&root.join("docs"), &mut files);
+    assert!(files.len() >= 40, "scanned only {} files", files.len());
+    let mut leaks = Vec::new();
+    for file in &files {
+        let Ok(text) = fs::read_to_string(file) else {
+            continue;
+        };
+        for (line_no, line) in text.lines().enumerate() {
+            for hit in private_path_hits(line) {
+                leaks.push(format!("{}:{}: '{hit}'", file.display(), line_no + 1));
+            }
+        }
+    }
+    assert!(
+        leaks.is_empty(),
+        "PUBLIC REPO HYGIENE: private local paths found:\n{}",
         leaks.join("\n")
     );
 }

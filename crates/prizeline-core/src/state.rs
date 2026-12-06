@@ -1065,7 +1065,7 @@ impl MatchState {
     }
 
     /// The extra pool entry represents units that can pay any one requirement each.
-    pub(crate) fn attached_energy_pool(
+    pub fn attached_energy_pool(
         &self,
         spec: &MatchSpec,
         slot: usize,
@@ -1167,7 +1167,7 @@ impl MatchState {
     }
 
     /// Effective retreat cost of `slot`, accounting for Tool continuous modifiers.
-    pub(crate) fn effective_retreat_cost(&self, spec: &MatchSpec, slot: usize) -> u8 {
+    pub fn effective_retreat_cost(&self, spec: &MatchSpec, slot: usize) -> u8 {
         if !self.board[slot].is_occupied() {
             return 0;
         }
@@ -2088,5 +2088,444 @@ impl std::hash::Hasher for FnvHasher {
     }
     fn write_u64(&mut self, value: u64) {
         self.write_bytes(&value.to_le_bytes());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// M1 env hooks: read-only observation accessors, CTDE privileged bags, and
+// settled main-phase reconstruction. Appended so the 2,816 B layout and every
+// existing contract above stay untouched.
+// ---------------------------------------------------------------------------
+
+/// Public, IP-free descriptor of one lasting effect (board-slot addressed, never
+/// incarnation or physical-card addressed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SettledEffect {
+    pub kind: EffectKind,
+    pub subject_seat: Seat,
+    /// `None` = seat-wide effect; `Some(slot)` = bound to the creature on `slot`.
+    pub subject_slot: Option<u8>,
+    pub expiry_turn: u16,
+    pub expiry_phase: Phase,
+    pub param: u16,
+    /// Board slot of the creature that created the effect, when still in play.
+    pub source_slot: Option<u8>,
+}
+
+/// One board slot of a settled main-phase snapshot. Cards are `(CardDefId, ext_id)`
+/// pairs; `under_evolutions` lists the evolution chain most-recent-first (the same
+/// order `BoardSlotView::under_evolutions` reports).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SettledBoardSlot<'a> {
+    pub root: Option<(CardDefId, i32)>,
+    pub under_evolutions: &'a [(CardDefId, i32)],
+    pub attached_energy: &'a [(CardDefId, i32)],
+    pub attached_tools: &'a [(CardDefId, i32)],
+    pub damage: u16,
+    pub special_conditions: u8,
+    pub turn_entered: u16,
+    pub ability_used_mask: u8,
+}
+
+/// Complete settled main-phase position (no pending prompt, frame, or chance node).
+/// Per-seat arrays are indexed by `Seat as usize`; `deck` is ordered top-first.
+#[derive(Debug, Clone, Copy)]
+pub struct SettledMainSnapshot<'a> {
+    pub run_seed: u64,
+    pub episode_id: u64,
+    pub turn: u16,
+    pub first_seat: Seat,
+    pub active_seat: Seat,
+    pub flags: [u8; 2],
+    pub bench_limit: [u8; 2],
+    pub ability_group_used: [u16; 2],
+    pub effects: &'a [SettledEffect],
+    pub stadium: Option<(CardDefId, i32, Seat)>,
+    pub board_slots: &'a [SettledBoardSlot<'a>; MAX_BOARD_SLOTS],
+    pub hand: [&'a [(CardDefId, i32)]; 2],
+    pub discard: [&'a [(CardDefId, i32)]; 2],
+    pub lost: [&'a [(CardDefId, i32)]; 2],
+    pub deck: [&'a [(CardDefId, i32)]; 2],
+    pub prizes: [&'a [(CardDefId, i32)]; 2],
+}
+
+/// Assigns physical `CardId`s by matching `(owner, def_id)` against unused
+/// `spec.card_to_def` entries of the owner's half, recording each `ext_id`.
+struct SettledCardAllocator {
+    used: [bool; MAX_CARDS],
+    ext_ids: [i32; MAX_CARDS],
+    per_seat: usize,
+}
+
+impl SettledCardAllocator {
+    fn take(
+        &mut self,
+        spec: &MatchSpec,
+        owner: Seat,
+        card: (CardDefId, i32),
+    ) -> Result<CardId, InvariantError> {
+        let base = owner as usize * self.per_seat;
+        for id in base..base + self.per_seat {
+            if !self.used[id] && spec.card_to_def[id] == card.0 {
+                self.used[id] = true;
+                self.ext_ids[id] = card.1;
+                return Ok(CardId(id as u8));
+            }
+        }
+        Err(InvariantError::CapacityOutOfBounds(
+            "settled card multiset does not match MatchSpec::card_to_def",
+        ))
+    }
+}
+
+const SETTLED_PUBLIC: u8 = REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1;
+
+type SettledPile<'a> = &'a [(CardDefId, i32)];
+
+impl MatchState {
+    /// Per-seat turn flags (`SEAT_FLAG_*`).
+    pub fn seat_flags(&self, seat: Seat) -> u8 {
+        self.header.flags[seat as usize]
+    }
+
+    /// Current Bench capacity of `seat`.
+    pub fn bench_limit(&self, seat: Seat) -> u8 {
+        self.header.bench_limit[seat as usize]
+    }
+
+    /// Stadium in play as `(definition, owner)`.
+    pub fn stadium(&self, spec: &MatchSpec) -> Option<(CardDefId, Seat)> {
+        (self.header.stadium_card != NONE_U8).then(|| {
+            (
+                spec.def_id_of(CardId(self.header.stadium_card)),
+                Seat::from_u8(self.header.stadium_owner),
+            )
+        })
+    }
+
+    /// Current prompt kind (`PromptKind::None` outside decisions).
+    pub fn prompt_kind(&self) -> PromptKind {
+        PromptKind::from_u8(self.header.prompt_kind)
+    }
+
+    /// Publicly announced VM prompt substage and source/destination slots
+    /// (identical to `PlayerView::prompt_context`).
+    pub fn prompt_context(&self, spec: &MatchSpec) -> Option<[u8; 3]> {
+        self.vm_prompt_context(spec)
+    }
+
+    /// Named once-per-turn ability group bits used by `seat` this turn.
+    pub fn ability_group_used(&self, seat: Seat) -> u16 {
+        self.header.ability_group_used[seat as usize]
+    }
+
+    /// Public view of every active lasting effect, slot-addressed.
+    pub fn active_effects_view(&self) -> Vec<SettledEffect> {
+        let slot_of_incarnation = |inc: u16| {
+            (inc != 0)
+                .then(|| {
+                    self.board
+                        .iter()
+                        .position(|b| b.is_occupied() && b.incarnation == inc)
+                        .map(|s| s as u8)
+                })
+                .flatten()
+        };
+        let slot_of_card = |card: u8| {
+            (card != NONE_U8)
+                .then(|| {
+                    self.board
+                        .iter()
+                        .position(|b| b.is_occupied() && b.root_card == card)
+                        .map(|s| s as u8)
+                })
+                .flatten()
+        };
+        self.effects
+            .iter()
+            .take(self.header.effect_len as usize)
+            .map(|e| SettledEffect {
+                kind: match e.kind {
+                    1 => EffectKind::ItemLock,
+                    2 => EffectKind::AceSpecLock,
+                    _ => EffectKind::None,
+                },
+                subject_seat: Seat::from_u8(e.subject_seat),
+                subject_slot: slot_of_incarnation(e.subject_incarnation),
+                expiry_turn: e.expiry_turn,
+                expiry_phase: Phase::from_u8(e.expiry_phase),
+                param: e.param,
+                source_slot: slot_of_card(e.source_card),
+            })
+            .collect()
+    }
+
+    /// Sorted (`CardDefId`) multisets of `viewer`'s opponent hand and `viewer`'s own
+    /// prizes for centralized-training privileged critics. Order-free by
+    /// construction; returns the number of entries written to each buffer
+    /// (`min(pile_len, out.len())`). Never feed this into a policy observation.
+    #[cfg(feature = "ctde-privileged")]
+    pub fn ctde_privileged_bags_sorted(
+        &self,
+        spec: &MatchSpec,
+        viewer: Seat,
+        opp_hand_out: &mut [CardDefId],
+        own_prizes_out: &mut [CardDefId],
+    ) -> (usize, usize) {
+        (
+            self.write_pile_defs_sorted(spec, hand_pile(viewer.opponent()), opp_hand_out),
+            self.write_pile_defs_sorted(spec, prize_pile(viewer), own_prizes_out),
+        )
+    }
+
+    #[cfg(feature = "ctde-privileged")]
+    fn write_pile_defs_sorted(&self, spec: &MatchSpec, pile: usize, out: &mut [CardDefId]) -> usize {
+        let mut buf = [CardDefId(0); MAX_CARDS];
+        let mut n = 0usize;
+        let mut cur = self.piles[pile].head;
+        while cur != NONE_U8 {
+            buf[n] = spec.def_id_of(CardId(cur));
+            n += 1;
+            cur = self.cards[cur as usize].next;
+        }
+        buf[..n].sort_unstable();
+        let w = n.min(out.len());
+        out[..w].copy_from_slice(&buf[..w]);
+        w
+    }
+
+    /// Reconstruct a settled `Phase::Main` position from public descriptors plus a
+    /// sampled hidden world. Physical `CardId`s are allocated by exact
+    /// `spec.card_to_def` alignment per owner; the returned array maps every
+    /// `CardId` to its caller-supplied `ext_id`. Any count, multiset, board, effect,
+    /// or turn-parity violation returns `Err` (never panics), and the result is
+    /// checked by `verify_invariants`.
+    pub fn from_settled_main_snapshot(
+        spec: &MatchSpec,
+        snap: &SettledMainSnapshot<'_>,
+    ) -> Result<(Self, [i32; MAX_CARDS]), InvariantError> {
+        if snap.effects.len() > MAX_EFFECTS {
+            return Err(InvariantError::CapacityOutOfBounds("effects"));
+        }
+        if snap.turn == 0 {
+            return Err(InvariantError::CapacityOutOfBounds(
+                "settled main snapshot requires turn >= 1",
+            ));
+        }
+        let expected_active = if snap.turn % 2 == 1 {
+            snap.first_seat
+        } else {
+            snap.first_seat.opponent()
+        };
+        if snap.active_seat != expected_active {
+            return Err(InvariantError::CapacityOutOfBounds(
+                "active_seat inconsistent with turn parity and first_seat",
+            ));
+        }
+        if snap.bench_limit.iter().any(|&b| b as usize > MAX_BOARD_SLOTS / 2 - 1) {
+            return Err(InvariantError::CapacityOutOfBounds("bench_limit"));
+        }
+
+        let mut st = Self::new_initial(spec, snap.run_seed, snap.episode_id, snap.first_seat);
+        for seat in [Seat::P0, Seat::P1] {
+            while st.pop_pile_front(deck_pile(seat)).is_some() {}
+        }
+        st.header.turn = snap.turn;
+        st.header.active_seat = snap.active_seat as u8;
+        st.header.chooser = snap.active_seat as u8;
+        st.header.phase = Phase::Main as u8;
+        st.header.prompt_kind = PromptKind::MainAction as u8;
+        st.header.chance_kind = ChanceKind::None as u8;
+        st.header.chance_outcomes = 0;
+        st.header.flags = snap.flags;
+        st.header.bench_limit = snap.bench_limit;
+        st.header.ability_group_used = snap.ability_group_used;
+        st.header.setup_done_mask = 0b11;
+
+        let mut alloc = SettledCardAllocator {
+            used: [false; MAX_CARDS],
+            ext_ids: [0; MAX_CARDS],
+            per_seat: spec.format.deck_size_per_seat as usize,
+        };
+
+        for seat in [Seat::P0, Seat::P1] {
+            if snap.board_slots[active_slot(seat)].root.is_none() {
+                return Err(InvariantError::BoardSlotCorrupt {
+                    slot: active_slot(seat),
+                    detail: "settled main snapshot requires both Active creatures",
+                });
+            }
+        }
+        for (slot, bs) in snap.board_slots.iter().enumerate() {
+            st.place_settled_slot(spec, &mut alloc, slot, bs)?;
+        }
+
+        if let Some((def, ext, owner)) = snap.stadium {
+            if spec.def(def).trainer_kind != Some(TrainerKind::Stadium) {
+                return Err(InvariantError::CapacityOutOfBounds("stadium card is not a Stadium"));
+            }
+            let cid = alloc.take(spec, owner, (def, ext))?;
+            st.play_stadium(spec, owner, cid);
+        }
+
+        for seat in [Seat::P0, Seat::P1] {
+            let s = seat as usize;
+            let piles: [(SettledPile<'_>, usize, Zone, u8); 5] = [
+                (snap.hand[s], hand_pile(seat), Zone::Hand, reveal_bit_for(seat)),
+                (snap.discard[s], discard_pile(seat), Zone::Discard, SETTLED_PUBLIC),
+                (snap.lost[s], lost_pile(seat), Zone::LostZone, SETTLED_PUBLIC),
+                (snap.deck[s], deck_pile(seat), Zone::Deck, 0),
+                (snap.prizes[s], prize_pile(seat), Zone::Prizes, 0),
+            ];
+            for (cards, pile, zone, mask) in piles {
+                for &card in cards {
+                    let cid = alloc.take(spec, seat, card)?;
+                    st.push_pile_back(pile, cid, zone, mask);
+                }
+            }
+        }
+
+        if let Some(id) = alloc.used[..spec.card_count as usize]
+            .iter()
+            .position(|&used| !used)
+        {
+            return Err(InvariantError::CardMissing(id as u8));
+        }
+
+        for e in snap.effects {
+            if e.kind == EffectKind::None {
+                return Err(InvariantError::CapacityOutOfBounds("effect kind None"));
+            }
+            let subject_incarnation = match e.subject_slot {
+                None => 0,
+                Some(s) => {
+                    let s = s as usize;
+                    if s >= MAX_BOARD_SLOTS
+                        || !st.board[s].is_occupied()
+                        || slot_owner(s) != e.subject_seat
+                    {
+                        return Err(InvariantError::BoardSlotCorrupt {
+                            slot: s.min(MAX_BOARD_SLOTS - 1),
+                            detail: "effect subject slot empty or owned by the other seat",
+                        });
+                    }
+                    st.board[s].incarnation
+                }
+            };
+            let source_card = match e.source_slot {
+                None => NONE_U8,
+                Some(s) if (s as usize) < MAX_BOARD_SLOTS && st.board[s as usize].is_occupied() => {
+                    st.board[s as usize].root_card
+                }
+                Some(s) => {
+                    return Err(InvariantError::BoardSlotCorrupt {
+                        slot: (s as usize).min(MAX_BOARD_SLOTS - 1),
+                        detail: "effect source slot empty",
+                    });
+                }
+            };
+            let idx = st.header.effect_len as usize;
+            st.effects[idx] = Effect16 {
+                subject_incarnation,
+                expiry_turn: e.expiry_turn,
+                param: e.param,
+                source_card,
+                kind: e.kind as u8,
+                subject_seat: e.subject_seat as u8,
+                expiry_phase: e.expiry_phase as u8,
+                flags: 0,
+                reserved: [0; 5],
+            };
+            st.header.effect_len += 1;
+        }
+
+        st.verify_invariants()?;
+        Ok((st, alloc.ext_ids))
+    }
+
+    fn place_settled_slot(
+        &mut self,
+        spec: &MatchSpec,
+        alloc: &mut SettledCardAllocator,
+        slot: usize,
+        bs: &SettledBoardSlot<'_>,
+    ) -> Result<(), InvariantError> {
+        let corrupt = |detail| InvariantError::BoardSlotCorrupt { slot, detail };
+        let owner = slot_owner(slot);
+        let Some(root) = bs.root else {
+            let carries = !bs.under_evolutions.is_empty()
+                || !bs.attached_energy.is_empty()
+                || !bs.attached_tools.is_empty()
+                || bs.damage != 0
+                || bs.special_conditions != 0;
+            return if carries {
+                Err(corrupt("empty settled slot carries cards or state"))
+            } else {
+                Ok(())
+            };
+        };
+        if !is_active_slot(slot) {
+            let bench_idx = slot - active_slot(owner) - 1;
+            if bench_idx >= self.header.bench_limit[owner as usize] as usize {
+                return Err(corrupt("bench slot beyond bench_limit"));
+            }
+        }
+        let root_def = spec.def(root.0);
+        if root_def.supertype != Supertype::Creature {
+            return Err(corrupt("root card is not a creature"));
+        }
+        if bs.damage >= root_def.hp {
+            return Err(corrupt("settled creature is already knocked out"));
+        }
+        let cid = alloc.take(spec, owner, root)?;
+        self.place_basic_on_slot(slot, cid, false);
+
+        let mut prev = NONE_U8;
+        for &evo in bs.under_evolutions {
+            if spec.def(evo.0).supertype != Supertype::Creature {
+                return Err(corrupt("evolution card is not a creature"));
+            }
+            let e = alloc.take(spec, owner, evo)?.0;
+            let row = &mut self.cards[e as usize];
+            row.zone = Zone::AttachedEvolution as u8;
+            row.host = slot as u8;
+            row.prev = prev;
+            row.next = NONE_U8;
+            row.reveal_mask = SETTLED_PUBLIC;
+            if prev == NONE_U8 {
+                self.board[slot].evo_head = e;
+            } else {
+                self.cards[prev as usize].next = e;
+            }
+            prev = e;
+        }
+
+        let mut attached = [(CardId(0), Zone::AttachedEnergy); MAX_CARDS];
+        let mut n = 0usize;
+        for &card in bs.attached_energy {
+            if spec.def(card.0).supertype != Supertype::Energy {
+                return Err(corrupt("attached energy card is not an Energy"));
+            }
+            attached[n] = (alloc.take(spec, owner, card)?, Zone::AttachedEnergy);
+            n += 1;
+        }
+        for &card in bs.attached_tools {
+            if spec.def(card.0).trainer_kind != Some(TrainerKind::Tool) {
+                return Err(corrupt("attached tool card is not a Tool"));
+            }
+            attached[n] = (alloc.take(spec, owner, card)?, Zone::AttachedTool);
+            n += 1;
+        }
+        // `attach_card_to_slot` pushes at the head; attach in reverse to keep input order.
+        for &(card, zone) in attached[..n].iter().rev() {
+            self.attach_card_to_slot(slot, card, zone);
+        }
+
+        let b = &mut self.board[slot];
+        b.damage = bs.damage;
+        b.special_conditions = bs.special_conditions;
+        b.turn_entered = bs.turn_entered;
+        b.ability_used_mask = bs.ability_used_mask;
+        Ok(())
     }
 }

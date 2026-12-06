@@ -6,6 +6,7 @@ members = [
     "crates/prizeline-cards-micro",
     "crates/prizeline-cards-standard",
     "crates/prizeline-cli",
+    "crates/prizeline-env",
 ]
 
 [workspace.package]
