@@ -44,8 +44,8 @@ each track ran 3 independent randomized launch pairs (`seed=20261206`) comparing
 | **B · continuous refill** (`t=16`, defer-sync + host storage) | `1,785` dec/s | `3,694` dec/s | `2.078×`, `2.059×`, `2.071×` | **`2.069×`** `[2.059, 2.078]` | `2.069×` (`3,693` vs `1,785`) | `97.8` vs `177.0` (`1,004` vs `249` unfinished at boundary) | `0` / `0` |
 
 - **caveats & E4 governance:**
-  - on Track A, pooled rate (`1.783×`) is lower than arithmetic launch-mean rate (`1.881×`) because `1,024`-slot updates alternated between 1 and 2 drained cohorts.
-  - on Track B (`E4`), throughput more than doubled (`3,694` dec/s; `col=10.27s`, `opt=7.39s`, total `17.65s`/update), leaving `prizeline` stepping+masking at `<3%` of wall time and GPU compute (`inf + opt`) dominating; however, continuous refill left `~1,004` unfinished trajectories at the update boundary and shorter completed games (`97.8` vs `177.0`). **promotion of continuous refill (`--no-cohort-drain`) remains reserved for owner review.**
+  - on Track A, pooled rate (`1.783×`) is lower than arithmetic launch-mean rate (`1.881×`) because `1,024 × 62.9 ≈ 64,410` learner decisions/cohort sat `1.7%` below `65,536`, causing updates to alternate between 1 cohort (`3,372–3,587` dec/s, mean `3,467` dec/s, `18.9s`/update) and 2 cohorts (`2,109–2,256` dec/s, mean `2,182` dec/s, `30.1s`/update).
+  - on Track B (`E4`), throughput more than doubled (`3,694` dec/s; `col=10.27s`, `opt=7.39s`, total `17.65s`/update), leaving `prizeline` stepping+masking at `<3%` of wall time and GPU compute (`inf + opt`) dominating; however, continuous refill discarded `~1,004` unfinished trajectories at every update boundary, shortened completed games (`97.8` vs `177.0`), and raised value loss (`0.171` vs `0.144`). **owner decision (2026-12-06): `E4` (`--no-cohort-drain`) remains parked as an opt-in diagnostic flag; `--cohort-drain` stays the unbiased training mode.**
 
 #### Amdahl screening ladder & keep/prune verdicts (43 timed PPO launches, 182 updates, 11.93M retained learner decisions)
 
@@ -59,7 +59,7 @@ each track ran 3 independent randomized launch pairs (`seed=20261206`) comparing
 | `E3-async` (`N=1024`, 2-group double-buffer) | A | `2,081.0` (`+0.8%`) | `24.09` / `9.19` | **prune** for PyTorch GPU trainer (halving active batch hurts GPU inference more than hiding `<0.5s` Rust stepping; retained in pure-Rust `bench-env` where 2g fused gained `+22.8%`) |
 | `E2-compile` (`N=1024`, learner + opponent compiled) | A | `2,906.0` | `15.78` / `8.11` | **prune compiled opponent** on `E6` speed (`0.952×` vs learner-only `3,054.1`) and top-1 parity (`1,533/1,536` top-1 matches, `3` rank flips, `max_kl=0.433`) |
 | `E6-compiled-learner-eager-opponent` (`N=1024`, `g=1`, `t=12`) | A | `3,054.1` | `14.54` / `7.94` | **keep (Track A winner -> `1.881×` paired)** |
-| `E4-N1024-g1-t16-compile-learner` (`N=1024`, `g=1`, `t=16`) | B | `3,665.6` | `10.29` / `7.60` | **Track B finalist (`2.069×` paired; promotion pending owner review)** |
+| `E4-N1024-g1-t16-compile-learner` (`N=1024`, `g=1`, `t=16`) | B | `3,665.6` | `10.29` / `7.60` | **Track B finalist (`2.069×` paired; parked as opt-in diagnostic flag per owner decision 2026-12-06)** |
 
 ## 1. correctness gates (non-negotiable, block every release)
 
