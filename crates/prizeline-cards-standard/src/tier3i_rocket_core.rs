@@ -1,10 +1,10 @@
 //! Verified Team Rocket printings from Destined Rivals and Ascended Heroes.
 //!
 //! Assigned printings skipped because `prizeline-core` lacks an exact primitive:
-//! - Team Rocket's Porygon (DRI/153): its attack makes the opponent discard one card of the
-//!   opponent's own choosing from their hand. Every VM hand pick is answered by the actor, and
-//!   `DiscardHandDownTo` only discards down to a fixed hand size, so no op discards exactly one
-//!   owner-chosen card from the opposing hand.
+//! - Team Rocket's Porygon (DRI/153): after the attacker discards, the opponent chooses one
+//!   discard from their own hand. `PickFromZone` gives the attacker the choice and requires
+//!   revealing the opposing hand. `DiscardHandDownTo` lets the owner choose but takes a fixed
+//!   target hand size.
 //! - Team Rocket's Porygon2 (DRI/154): fully expressible on its own, but it evolves from
 //!   Porygon above; registering it without its evolution base fails pool compilation.
 
@@ -248,6 +248,9 @@ pub const PRINTING_ALIASES: &[PrintingAlias] = &[
     alias("ASC", "204", "DRI", "174"),
     alias("DRI", "227", "DRI", "177"),
     alias("ASC", "208", "DRI", "177"),
+    alias("DRI", "213", "DRI", "81"),
+    alias("DRI", "231", "DRI", "81"),
+    alias("DRI", "240", "DRI", "81"),
     alias("SVP", "205", "DRI", "81"),
     alias("SVP", "216", "DRI", "81"),
     alias("ASC", "79", "DRI", "81"),
@@ -885,6 +888,9 @@ mod tests {
             ("ASC", "204", GIOVANNI),
             ("DRI", "227", PROTON),
             ("ASC", "208", PROTON),
+            ("DRI", "213", MEWTWO),
+            ("DRI", "231", MEWTWO),
+            ("DRI", "240", MEWTWO),
             ("SVP", "205", MEWTWO),
             ("SVP", "216", MEWTWO),
             ("ASC", "79", MEWTWO),
