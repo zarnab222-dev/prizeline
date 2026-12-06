@@ -146,6 +146,7 @@ struct Body {
     damage: u16,
     entered: u16,
     used: u8,
+    cant_evolve_this_turn: bool,
 }
 #[derive(Default)]
 struct Piles {
@@ -239,7 +240,11 @@ fn live_main(
             b.damage = damages[i]
                 .try_into()
                 .map_err(|_| invalid("invalid damage"))?;
-            b.entered = if appear[i] != 0 { turn } else { turn - 1 };
+            if !(0..=3).contains(&appear[i]) {
+                return Err(invalid("invalid appear flag"));
+            }
+            b.entered = if (appear[i] & 1) != 0 { turn } else { turn - 1 };
+            b.cant_evolve_this_turn = (appear[i] & 2) != 0;
             b.used = u8::try_from(used[i]).map_err(|_| invalid("invalid ability mask"))?;
         } else if area == a.hand {
             pile.hand.push(card)
@@ -281,7 +286,7 @@ fn live_main(
             special_conditions: 0,
             turn_entered: b.entered,
             ability_used_mask: b.used,
-            cant_evolve_this_turn: false,
+            cant_evolve_this_turn: b.cant_evolve_this_turn,
         }
     });
     for seat in [Seat::P0, Seat::P1] {
@@ -333,6 +338,14 @@ fn live_main(
             }
         }
     }
+    let second_attack_only = config::flag(snap._pad[0])?;
+    if snap._pad[1] != 0 || snap._pad[2] != 0 {
+        return Err(invalid("nonzero reserved padding"));
+    }
+    // Note: the v1 104-byte C ABI `PrizelineLiveMainSnapshotC` encodes turn flags,
+    // `second_attack_only` (`_pad[0]`), and per-slot `cant_evolve_this_turn` (`appear_flag & 2`),
+    // and intentionally does not carry arbitrary lasting `SettledEffect`s (callers with active
+    // lasting effects should fork via `prizeline_search_fork_vec_slot` or Rust `from_settled_main_snapshot`).
     let snapshot = SettledMainSnapshot {
         run_seed: snap.seed,
         episode_id: 0,
@@ -345,7 +358,7 @@ fn live_main(
         effects: &[],
         stadium,
         stadium_partner,
-        second_attack_only: false,
+        second_attack_only,
         board_slots: &board,
         deck: piles.each_ref().map(|p| p.deck.as_slice()),
         hand: piles.each_ref().map(|p| p.hand.as_slice()),

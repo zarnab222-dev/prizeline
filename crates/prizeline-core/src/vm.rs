@@ -3587,11 +3587,31 @@ impl MatchState {
                 let target = Seat::from_u8(frame_copy.flags[4]);
                 let buf = shuffle_buf_pile(target);
                 self.shuffle_pile(buf, Zone::TempReveal, RngDomain::DeckShuffle);
+                let tail = self.piles[deck_pile(target)].tail;
+                let prev_bottom_tag = if tail != NONE_U8 {
+                    self.cards[tail as usize].reveal_mask
+                        & crate::state::REVEAL_OWNER_KNOWN_BOTTOM_MASK
+                } else {
+                    0
+                };
+                let next_bottom_tag =
+                    if prev_bottom_tag == crate::state::REVEAL_OWNER_KNOWN_BOTTOM_A {
+                        crate::state::REVEAL_OWNER_KNOWN_BOTTOM_B
+                    } else {
+                        crate::state::REVEAL_OWNER_KNOWN_BOTTOM_A
+                    };
                 while let Some(cid) = self.pop_pile_front(buf) {
-                    let owner_known = self.cards[cid.0 as usize].reveal_mask
-                        & (crate::state::REVEAL_OWNER_KNOWN_NOT_PRIZE
-                            | crate::state::REVEAL_OWNER_KNOWN_BOTTOM);
-                    self.push_pile_back(deck_pile(target), cid, Zone::Deck, owner_known);
+                    let cur_mask = self.cards[cid.0 as usize].reveal_mask;
+                    let has_bottom =
+                        (cur_mask & crate::state::REVEAL_OWNER_KNOWN_BOTTOM_MASK) != 0;
+                    // Clear any stale bottom tag on the card row before assigning this group's tag.
+                    self.cards[cid.0 as usize].reveal_mask &=
+                        !crate::state::REVEAL_OWNER_KNOWN_BOTTOM_MASK;
+                    let mut out_mask = cur_mask & crate::state::REVEAL_OWNER_KNOWN_NOT_PRIZE;
+                    if has_bottom {
+                        out_mask |= next_bottom_tag;
+                    }
+                    self.push_pile_back(deck_pile(target), cid, Zone::Deck, out_mask);
                 }
                 self.advance_vm_pc();
                 self.run_vm_loop(spec);
@@ -3668,7 +3688,7 @@ impl MatchState {
                         card,
                         Zone::TempReveal,
                         crate::state::REVEAL_OWNER_KNOWN_NOT_PRIZE
-                            | crate::state::REVEAL_OWNER_KNOWN_BOTTOM,
+                            | crate::state::REVEAL_OWNER_KNOWN_BOTTOM_A,
                     );
                     moved_to_buf = moved_to_buf.saturating_add(1);
                 }
@@ -10091,23 +10111,43 @@ mod tests {
         assert_ne!(st_s.cards[c1.0 as usize].reveal_mask & reveal_bit_for(Seat::P0), 0);
         st_s.verify_invariants().unwrap();
 
-        // Declining on st_two leaves 2 cards -> ShuffleHandToBottom preserves REVEAL_OWNER_KNOWN_NOT_PRIZE
-        // AND REVEAL_OWNER_KNOWN_BOTTOM so neither card jumps to the top of deck or into Prizes!
+        // Declining on st_two leaves 2 cards ({c1, e1}) in group 1; a second ShuffleToBottom
+        // puts 2 more cards ({c2, c3}) in group 2 strictly AFTER group 1!
         run_main_program(&mut st_two, &spec_s);
         st_two.apply_action(&spec_s, Action::Done).unwrap();
         st_two.apply_chance(&spec_s, 0).unwrap();
-        let top_before = st_two.piles[deck_pile(Seat::P0)].head;
-        assert_ne!(top_before, c1.0);
-        assert_ne!(top_before, e1.0);
+        let mut deck_order = [CardId(0); MAX_CARDS];
+        let dn = st_two.collect_pile(deck_pile(Seat::P0), &mut deck_order);
+        let (c2, c3) = (deck_order[0], deck_order[1]);
+        assert!(dn >= 6);
+        run_main_program(&mut st_two, &spec_s);
+        st_two.apply_action(&spec_s, Action::Done).unwrap();
+        st_two.apply_chance(&spec_s, 0).unwrap();
         for seed in 1..=10u64 {
             let resampled = st_two.clone_with_permuted_hidden(&spec_s, Seat::P0, seed);
-            assert_eq!(resampled.cards[c1.0 as usize].zone, Zone::Deck as u8, "known bottom card never enters Prizes");
-            assert_eq!(resampled.cards[e1.0 as usize].zone, Zone::Deck as u8, "known bottom card never enters Prizes");
+            assert_eq!(resampled.cards[c1.0 as usize].zone, Zone::Deck as u8);
+            assert_eq!(resampled.cards[e1.0 as usize].zone, Zone::Deck as u8);
+            assert_eq!(resampled.cards[c2.0 as usize].zone, Zone::Deck as u8);
+            assert_eq!(resampled.cards[c3.0 as usize].zone, Zone::Deck as u8);
             let mut order = [CardId(0); MAX_CARDS];
             let n = resampled.collect_pile(deck_pile(Seat::P0), &mut order);
-            let bottom_two = &order[n - 2..n];
-            assert!(bottom_two.contains(&c1), "c1 stays in bottom-2 group");
-            assert!(bottom_two.contains(&e1), "e1 stays in bottom-2 group");
+            let group1 = &order[n - 4..n - 2];
+            let group2 = &order[n - 2..n];
+            assert!(group1.contains(&c1) && group1.contains(&e1), "group 1 stays strictly before group 2");
+            assert!(group2.contains(&c2) && group2.contains(&c3), "group 2 stays strictly at the bottom");
+        }
+        // Opponent-perspective resampling clears private bottom-group bits so it never manufactures
+        // owner bottom knowledge on swapped cards!
+        let opp_resampled = st_two.clone_with_permuted_hidden(&spec_s, Seat::P1, 42);
+        for cid_u8 in 0..spec_s.card_count {
+            if opp_resampled.cards[cid_u8 as usize].owner == Seat::P0 as u8 {
+                assert_eq!(
+                    opp_resampled.cards[cid_u8 as usize].reveal_mask
+                        & crate::state::REVEAL_OWNER_KNOWN_BOTTOM_MASK,
+                    0,
+                    "opponent resampling must clear owner bottom-group bits"
+                );
+            }
         }
         assert_opp_noninterference(&st_two, &spec_s, Seat::P1);
         st_two.verify_invariants().unwrap();
@@ -10219,7 +10259,21 @@ mod tests {
             right_def,
         ];
         let deck_c = [0, 1, 2, 3, 4, 5, 0, 1, 1, 1, 2, 2, 0, 1].map(CardDefId);
-        let spec_c = MatchSpec::with_programs(test_format(), defs_c, vec![], &deck_c, &deck_c).unwrap();
+        let boost_prog = CompiledProgram::from_instrs(
+            vec![],
+            vec![
+                Instr::Noop,
+                Instr::AddTurnDamageBoost {
+                    attacker_filter: BoardFilter::Any,
+                    defender_filter: BoardFilter::Any,
+                    amount: 30,
+                },
+                Instr::Halt,
+            ],
+        );
+        let spec_c =
+            MatchSpec::with_programs(test_format(), defs_c, vec![boost_prog], &deck_c, &deck_c)
+                .unwrap();
         let mut st_c = ready_main_state(&spec_c, 3);
         let l = take_from_deck(&mut st_c, &spec_c, Seat::P0, 4);
         let r = take_from_deck(&mut st_c, &spec_c, Seat::P0, 5);
@@ -10266,7 +10320,7 @@ mod tests {
                 expiry_turn: 4,
                 expiry_phase: Phase::TurnStartDraw,
                 param: 0,
-                extra: 7,
+                extra: 1,
                 source_slot: None,
             },
         ];
@@ -10296,7 +10350,20 @@ mod tests {
         assert!(rebuilt.player_view(&spec_c, Seat::P0).board[0].as_ref().unwrap().cant_evolve_this_turn);
         assert!(rebuilt.player_view(&spec_c, Seat::P0).second_attack_only);
         assert_eq!(rebuilt.active_effects_view()[0].kind, EffectKind::ReduceDamageTakenHost);
-        assert_eq!(rebuilt.active_effects_view()[1].extra, 7, "TurnDamageBoost PC preserved");
+        assert_eq!(rebuilt.active_effects_view()[1].extra, 1, "TurnDamageBoost PC preserved");
+        // Invalid TurnDamageBoost PC (0 is Noop, not AddTurnDamageBoost) or OOB program is rejected!
+        let bad_pc = [crate::SettledEffect {
+            kind: EffectKind::TurnDamageBoost,
+            subject_seat: Seat::P0,
+            subject_slot: None,
+            expiry_turn: 4,
+            expiry_phase: Phase::TurnStartDraw,
+            param: 0,
+            extra: 0,
+            source_slot: None,
+        }];
+        let bad_snap = crate::SettledMainSnapshot { effects: &bad_pc, ..snap };
+        assert!(MatchState::from_settled_main_snapshot(&spec_c, &bad_snap).is_err());
         // Verify infoset_hash distinguishes second_attack_only Main from ordinary Main!
         let snap_ordinary = crate::SettledMainSnapshot { second_attack_only: false, ..snap };
         let (rebuilt_ord, _) = MatchState::from_settled_main_snapshot(&spec_c, &snap_ordinary).unwrap();
@@ -10340,6 +10407,27 @@ mod tests {
             );
             st_d.verify_invariants().unwrap();
         }
+        // Two publicly revealed copies of the same partner CardDefId always consume the min CardId
+        // regardless of hand order (zero printing/ext_id leak!).
+        let mut chosen_partners = [NONE_U8; 2];
+        for (idx, a_first) in [true, false].into_iter().enumerate() {
+            let mut st_d = ready_main_state(&spec_dup, 3);
+            let lh = take_from_deck(&mut st_d, &spec_dup, Seat::P0, 4);
+            let r_a = take_from_deck(&mut st_d, &spec_dup, Seat::P0, 5);
+            let r_b = take_from_deck(&mut st_d, &spec_dup, Seat::P0, 5);
+            st_d.push_pile_back(hand_pile(Seat::P0), lh, Zone::Hand, reveal_bit_for(Seat::P0));
+            if a_first {
+                st_d.push_pile_back(hand_pile(Seat::P0), r_a, Zone::Hand, REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1);
+                st_d.push_pile_back(hand_pile(Seat::P0), r_b, Zone::Hand, REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1);
+            } else {
+                st_d.push_pile_back(hand_pile(Seat::P0), r_b, Zone::Hand, REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1);
+                st_d.push_pile_back(hand_pile(Seat::P0), r_a, Zone::Hand, REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1);
+            }
+            st_d.apply_action(&spec_dup, Action::PlayTrainer { def_id: CardDefId(4) }).unwrap();
+            chosen_partners[idx] = st_d.cards[st_d.header.stadium_card as usize].next;
+            st_d.verify_invariants().unwrap();
+        }
+        assert_eq!(chosen_partners[0], chosen_partners[1], "equal-def public partner selection is order-independent");
         rebuilt.verify_invariants().unwrap();
     }
 
