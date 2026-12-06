@@ -189,6 +189,8 @@ pub struct PlayerView {
     pub outcome: Option<MatchOutcome>,
     pub viewer_flags: u8,
     pub stadium: Option<(CardDefId, Seat)>,
+    /// Second half of a combined 2-card Stadium in play, if any.
+    pub stadium_partner: Option<CardDefId>,
     /// Viewer's own hand sorted canonically by `CardDefId` (no physical IDs or draw order).
     pub own_hand: Vec<CardDefId>,
     pub own_deck_len: u8,
@@ -248,6 +250,10 @@ impl PlayerView {
             h.write_u8(1);
             h.write_u16(d.0);
             h.write_u8(s as u8);
+            if let Some(partner) = self.stadium_partner {
+                h.write_u8(1);
+                h.write_u16(partner.0);
+            }
         } else {
             h.write_u8(0);
         }
@@ -434,6 +440,7 @@ impl MatchState {
         } else {
             None
         };
+        let stadium_partner = self.stadium_partner(spec);
 
         let mut public_events = Vec::with_capacity(self.header.event_len as usize);
         for ev in self.events.iter().take(self.header.event_len as usize) {
@@ -474,6 +481,7 @@ impl MatchState {
             outcome: self.outcome(),
             viewer_flags: self.header.flags[viewer as usize],
             stadium,
+            stadium_partner,
             own_hand,
             own_deck_len: self.piles[deck_pile(viewer)].len,
             own_deck_known_top: self.known_deck_top(spec, viewer, viewer).map(|c| spec.def_id_of(c)).collect(),
@@ -596,6 +604,8 @@ pub struct VisibleCardRefs {
     pub opp_revealed_hand: Vec<VisibleCardRef>,
     pub board: [Option<VisibleBoardSlotRefs>; MAX_BOARD_SLOTS],
     pub stadium: Option<(VisibleCardRef, Seat)>,
+    /// Second half of a combined 2-card Stadium in play, if any.
+    pub stadium_partner: Option<VisibleCardRef>,
     /// Owner of the deck whose full contents `own_revealed` shows during an active
     /// deck search (`None` when `own_revealed` is the viewer's reveal pile).
     pub revealed_deck_owner: Option<Seat>,
@@ -720,6 +730,10 @@ impl MatchState {
                 Seat::from_u8(self.header.stadium_owner),
             )
         });
+        let stadium_partner = (self.header.stadium_card != NONE_U8)
+            .then(|| self.cards[self.header.stadium_card as usize].next)
+            .filter(|&next| next != NONE_U8)
+            .map(card_ref);
 
         VisibleCardRefs {
             own_hand: pile_refs(hand_pile(viewer), false),
@@ -731,6 +745,7 @@ impl MatchState {
             opp_revealed_hand: pile_refs(hand_pile(opp), true),
             board,
             stadium,
+            stadium_partner,
             revealed_deck_owner,
             prompt_effect_source,
             own_deck_len: self.piles[deck_pile(viewer)].len,

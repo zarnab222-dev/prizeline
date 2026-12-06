@@ -807,6 +807,7 @@ fn render_passive(p: PassiveEffect) -> Option<String> {
         PassiveEffect::BasicEnergyProvidesDouble(elem) => return Some(format!("Each Basic {elem:?} Energy attached to your creatures provides 2 {elem:?} Energy.")),
         PassiveEffect::DamageReductionFromTraitIfHostWithoutTrait { attacker_trait, excluded_host_trait, amount } => return Some(format!("If this creature lacks trait mask {excluded_host_trait:#x}, it takes {amount} less damage from opposing attacks with trait mask {attacker_trait:#x}.")),
         PassiveEffect::DamageReductionForElementStadium { element, amount } => return Some(format!("{element:?} creatures in play take {amount} less damage from opponent's attacks.")),
+        PassiveEffect::AllowSecondAttackWhileConditionShieldStadium => Some("While a condition-shield Stadium is in play, this creature may use an attack twice during your turn."),
     }.map(str::to_owned)
 }
 

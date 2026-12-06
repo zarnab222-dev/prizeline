@@ -519,6 +519,7 @@ mod tests {
                 ability_group_used: [0; 2],
                 effects: &[],
                 stadium: None,
+                stadium_partner: None,
                 board_slots: board,
                 hand: hands,
                 discard: discards,

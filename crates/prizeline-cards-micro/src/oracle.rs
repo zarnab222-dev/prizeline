@@ -682,6 +682,7 @@ impl ReferenceOracle {
             outcome: self.outcome,
             viewer_flags: self.flags[viewer as usize],
             stadium: self.stadium,
+            stadium_partner: None,
             own_hand,
             own_deck_len: self.deck[viewer as usize].len() as u8,
             own_deck_known_top: self.deck_known_top(viewer, viewer),

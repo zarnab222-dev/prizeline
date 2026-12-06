@@ -88,6 +88,7 @@ fn world(pool: &CardPool, layout: &Layout) -> (MatchSpec, MatchState, [i32; MAX_
         ability_group_used: [0, 0],
         effects: &[],
         stadium,
+        stadium_partner: None,
         board_slots: &slots,
         hand: [&hand0, hand1],
         discard: [&[], &[]],

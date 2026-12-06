@@ -24,6 +24,12 @@ pub(crate) const BENCH_DISCARD_PRIORITY: usize = 3;
 /// Per-seat bit: the seat knows its deck multiset (see `MatchState::deck_multiset_known`).
 /// Last scratch byte, past the deferred-trigger region.
 pub(crate) const DECK_MULTISET_KNOWN: usize = SCRATCH_BYTES - 1;
+/// Second-attack window state for `AllowSecondAttackWhileConditionShieldStadium`:
+/// `0` = normal, `1` = bonus attack window open, `2` = bonus attack used this turn.
+pub(crate) const SECOND_ATTACK_STATE: usize = SCRATCH_BYTES - 2;
+/// Attacking creature incarnation (`u16` little-endian) eligible for the second attack.
+pub(crate) const SECOND_ATTACK_INC_LO: usize = SCRATCH_BYTES - 4;
+pub(crate) const SECOND_ATTACK_INC_HI: usize = SCRATCH_BYTES - 3;
 pub(crate) const SLOT_KO_BY_ATTACK_DAMAGE: u8 = 1 << 1;
 pub(crate) const SLOT_KO_BY_TERA_ATTACK_DAMAGE: u8 = 1 << 2;
 pub(crate) const SLOT_CANT_EVOLVE_THIS_TURN: u8 = 1 << 3;
@@ -64,6 +70,10 @@ pub const REVEAL_TEMPORARY: u8 = 1 << 3;
 /// but enforced by `clone_with_permuted_hidden` so opponent resampling cannot swap it
 /// into Prizes.
 pub const REVEAL_KNOWN_NOT_PRIZE: u8 = 1 << 4;
+/// Owner-private fact: this card is known by its owner not to be in their face-down Prizes
+/// (e.g., shuffled from hand or top-deck look to bottom of deck). Never exposed to opponent
+/// or enforced when resampling from opponent's perspective.
+pub const REVEAL_OWNER_KNOWN_NOT_PRIZE: u8 = 1 << 5;
 
 /// Public event kinds stored in `MatchState::events`.
 pub const PUB_EVENT_SEARCH_REVEAL: u8 = 1;
@@ -153,8 +163,25 @@ pub enum EffectKind {
     CantUseAttackSlot,
     CantRetreat,
     TurnDamageBoost,
-    ExtraPrizeOnActiveKoIfTera,
-    ReduceDamageTakenHost,
+    ExtraPrizeOnActiveKoIfTera = 8,
+    ReduceDamageTakenHost = 9,
+}
+
+impl EffectKind {
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::ItemLock,
+            2 => Self::AceSpecLock,
+            3 => Self::PreventDamageAndEffectsHost,
+            4 => Self::CantAttack,
+            5 => Self::CantUseAttackSlot,
+            6 => Self::CantRetreat,
+            7 => Self::TurnDamageBoost,
+            8 => Self::ExtraPrizeOnActiveKoIfTera,
+            9 => Self::ReduceDamageTakenHost,
+            _ => Self::None,
+        }
+    }
 }
 
 /// Pile indices inside `MatchState::piles[16]`.
@@ -631,13 +658,18 @@ impl MatchState {
     fn effective_pile_reveal_mask(turn: u16, old_mask: u8, zone: Zone, reveal_mask: u8) -> u8 {
         match zone {
             Zone::Deck | Zone::Hand | Zone::TempReveal => {
-                if turn > 0 && (old_mask & (REVEAL_PUBLIC | REVEAL_KNOWN_NOT_PRIZE) != 0) {
-                    reveal_mask | REVEAL_KNOWN_NOT_PRIZE
-                } else {
-                    reveal_mask
+                let mut m = reveal_mask;
+                if turn > 0 {
+                    if old_mask & (REVEAL_PUBLIC | REVEAL_KNOWN_NOT_PRIZE) != 0 {
+                        m |= REVEAL_KNOWN_NOT_PRIZE;
+                    }
+                    if old_mask & REVEAL_OWNER_KNOWN_NOT_PRIZE != 0 {
+                        m |= REVEAL_OWNER_KNOWN_NOT_PRIZE;
+                    }
                 }
+                m
             }
-            Zone::Prizes => reveal_mask & !REVEAL_KNOWN_NOT_PRIZE,
+            Zone::Prizes => reveal_mask & !(REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_KNOWN_NOT_PRIZE),
             _ => reveal_mask,
         }
     }
@@ -1124,7 +1156,8 @@ impl MatchState {
 
     fn abilities_locked_by_stadium(&self, spec: &MatchSpec, slot: usize) -> bool {
         matches!(self.stadium_passive(spec), PassiveEffect::LockAbilitiesByFilter { filter }
-            if self.slot_matches_board_filter(spec, slot, filter))
+            if !matches!(filter, crate::BoardFilter::DamagedActiveWithMinEnergy(_))
+                && self.slot_matches_board_filter(spec, slot, filter))
     }
 
     /// Raw `LockAbilitiesWhileActive` of `seat`'s Active if it is a live, public lock source
@@ -1148,6 +1181,7 @@ impl MatchState {
         };
         slot != active_slot(seat)
             && (!opp_active_only || slot == active_slot(seat.opponent()))
+            && !matches!(filter, crate::BoardFilter::DamagedActiveWithMinEnergy(_))
             && self.slot_matches_board_filter(spec, slot, filter)
     }
 
@@ -1732,6 +1766,7 @@ impl MatchState {
         seat: Seat,
         played: &crate::spec::CardDef,
     ) -> Option<CardId> {
+        let mut best: Option<(CardDefId, CardId)> = None;
         let mut cur = self.piles[hand_pile(seat)].head;
         while cur != NONE_U8 {
             let cid = CardId(cur);
@@ -1739,12 +1774,13 @@ impl MatchState {
             if other.is_combined_stadium
                 && other.species_id == played.species_id
                 && other.id != played.id
+                && best.is_none_or(|(best_def, _)| other.id < best_def)
             {
-                return Some(cid);
+                best = Some((other.id, cid));
             }
             cur = self.cards[cur as usize].next;
         }
-        None
+        best.map(|(_, cid)| cid)
     }
 
     pub(crate) fn play_combined_stadium(
@@ -1972,6 +2008,12 @@ impl MatchState {
         h.write_u8(self.header.pending_promote_mask);
         h.write_u8(self.header.checkup_stage);
         h.write_u8(self.header.setup_mulligan_phase);
+        if self.scratch[SECOND_ATTACK_STATE] != 0 {
+            h.write_u8(0xB4);
+            h.write_u8(self.scratch[SECOND_ATTACK_STATE]);
+            h.write_u8(self.scratch[SECOND_ATTACK_INC_LO]);
+            h.write_u8(self.scratch[SECOND_ATTACK_INC_HI]);
+        }
 
         if self.header.stadium_card != NONE_U8 {
             h.write_u8(1);
@@ -2269,19 +2311,22 @@ impl MatchState {
             row.reveal_mask = reveal_bit_for(opp);
         }
         let pool = &mut hidden[..n_hidden];
+        let is_starred = |c: CardId| {
+            let m = self.cards[c.0 as usize].reveal_mask;
+            (m & REVEAL_KNOWN_NOT_PRIZE) != 0
+                || (self.cards[c.0 as usize].owner == viewer as u8
+                    && (m & REVEAL_OWNER_KNOWN_NOT_PRIZE) != 0)
+        };
         let n_p = is_prize_pos[..n_hidden].iter().filter(|&&p| p).count();
-        let n_s_init = pool
-            .iter()
-            .filter(|&&c| self.cards[c.0 as usize].reveal_mask & REVEAL_KNOWN_NOT_PRIZE != 0)
-            .count();
+        let n_s_init = pool.iter().filter(|&&c| is_starred(c)).count();
         if n_p > 0 && n_s_init > 0 {
-            // Exact uniform resampling over valid bijections where `REVEAL_KNOWN_NOT_PRIZE`
+            // Exact uniform resampling over valid bijections where starred non-prize
             // cards never enter `Zone::Prizes` (and `held_attachment`, if active, is satisfied).
             let mut starred = [CardId(0); MAX_CARDS];
             let mut unstarred = [CardId(0); MAX_CARDS];
             let (mut n_s, mut n_u) = (0usize, 0usize);
             for &c in pool.iter() {
-                if self.cards[c.0 as usize].reveal_mask & REVEAL_KNOWN_NOT_PRIZE != 0 {
+                if is_starred(c) {
                     starred[n_s] = c;
                     n_s += 1;
                 } else {
@@ -2443,8 +2488,9 @@ impl MatchState {
                     let c = *replacements
                         .next()
                         .expect("one replacement per hidden position");
-                    let keep_not_prize = self.cards[c.0 as usize].reveal_mask & REVEAL_KNOWN_NOT_PRIZE;
-                    (c, (mask & !REVEAL_KNOWN_NOT_PRIZE) | keep_not_prize)
+                    let not_prize_bits = REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_KNOWN_NOT_PRIZE;
+                    let keep_not_prize = self.cards[c.0 as usize].reveal_mask & not_prize_bits;
+                    (c, (mask & !not_prize_bits) | keep_not_prize)
                 } else {
                     (original, mask)
                 };
@@ -2672,6 +2718,7 @@ pub struct SettledBoardSlot<'a> {
     pub special_conditions: u8,
     pub turn_entered: u16,
     pub ability_used_mask: u8,
+    pub cant_evolve_this_turn: bool,
 }
 
 /// Complete settled main-phase position (no pending prompt, frame, or chance node).
@@ -2688,6 +2735,8 @@ pub struct SettledMainSnapshot<'a> {
     pub ability_group_used: [u16; 2],
     pub effects: &'a [SettledEffect],
     pub stadium: Option<(CardDefId, i32, Seat)>,
+    /// Second half of a combined 2-card Stadium in play (owned by the same seat as `stadium`).
+    pub stadium_partner: Option<(CardDefId, i32)>,
     pub board_slots: &'a [SettledBoardSlot<'a>; MAX_BOARD_SLOTS],
     pub hand: [&'a [(CardDefId, i32)]; 2],
     pub discard: [&'a [(CardDefId, i32)]; 2],
@@ -2750,6 +2799,15 @@ impl MatchState {
         })
     }
 
+    /// Second half of a combined 2-card Stadium in play, if any.
+    pub fn stadium_partner(&self, spec: &MatchSpec) -> Option<CardDefId> {
+        if self.header.stadium_card == NONE_U8 {
+            return None;
+        }
+        let next = self.cards[self.header.stadium_card as usize].next;
+        (next != NONE_U8).then(|| spec.def_id_of(CardId(next)))
+    }
+
     /// Current prompt kind (`PromptKind::None` outside decisions).
     pub fn prompt_kind(&self) -> PromptKind {
         PromptKind::from_u8(self.header.prompt_kind)
@@ -2792,11 +2850,7 @@ impl MatchState {
             .iter()
             .take(self.header.effect_len as usize)
             .map(|e| SettledEffect {
-                kind: match e.kind {
-                    1 => EffectKind::ItemLock,
-                    2 => EffectKind::AceSpecLock,
-                    _ => EffectKind::None,
-                },
+                kind: EffectKind::from_u8(e.kind),
                 subject_seat: Seat::from_u8(e.subject_seat),
                 subject_slot: slot_of_incarnation(e.subject_incarnation),
                 expiry_turn: e.expiry_turn,
@@ -2922,6 +2976,7 @@ impl MatchState {
         if !slots_ok
             || !piles_ok
             || snap.stadium.is_some_and(|(def, _, _)| def.0 as usize >= n_defs)
+            || snap.stadium_partner.is_some_and(|(def, _)| def.0 as usize >= n_defs)
         {
             return Err(InvariantError::CapacityOutOfBounds(
                 "settled CardDefId out of range of MatchSpec::card_defs",
@@ -2963,11 +3018,41 @@ impl MatchState {
         }
 
         if let Some((def, ext, owner)) = snap.stadium {
-            if spec.def(def).trainer_kind != Some(TrainerKind::Stadium) {
+            let sdef = spec.def(def);
+            if sdef.trainer_kind != Some(TrainerKind::Stadium) {
                 return Err(InvariantError::CapacityOutOfBounds("stadium card is not a Stadium"));
             }
-            let cid = alloc.take(spec, owner, (def, ext))?;
-            st.play_stadium(spec, owner, cid);
+            if sdef.is_combined_stadium {
+                let Some((pdef, pext)) = snap.stadium_partner else {
+                    return Err(InvariantError::CapacityOutOfBounds(
+                        "combined stadium requires stadium_partner",
+                    ));
+                };
+                let partner_def = spec.def(pdef);
+                if !partner_def.is_combined_stadium
+                    || partner_def.species_id != sdef.species_id
+                    || pdef == def
+                {
+                    return Err(InvariantError::CapacityOutOfBounds(
+                        "invalid combined stadium partner",
+                    ));
+                }
+                let cid_a = alloc.take(spec, owner, (def, ext))?;
+                let cid_b = alloc.take(spec, owner, (pdef, pext))?;
+                st.play_combined_stadium(spec, owner, cid_a, cid_b);
+            } else {
+                if snap.stadium_partner.is_some() {
+                    return Err(InvariantError::CapacityOutOfBounds(
+                        "non-combined stadium cannot have stadium_partner",
+                    ));
+                }
+                let cid = alloc.take(spec, owner, (def, ext))?;
+                st.play_stadium(spec, owner, cid);
+            }
+        } else if snap.stadium_partner.is_some() {
+            return Err(InvariantError::CapacityOutOfBounds(
+                "stadium_partner requires stadium",
+            ));
         }
         // Knock-out check against effective HP, after every Tool and the Stadium is installed.
         for slot in 0..MAX_BOARD_SLOTS {
@@ -3134,6 +3219,9 @@ impl MatchState {
         b.special_conditions = bs.special_conditions;
         b.turn_entered = bs.turn_entered;
         b.ability_used_mask = bs.ability_used_mask;
+        if bs.cant_evolve_this_turn {
+            b.flags |= SLOT_CANT_EVOLVE_THIS_TURN;
+        }
         Ok(())
     }
 }

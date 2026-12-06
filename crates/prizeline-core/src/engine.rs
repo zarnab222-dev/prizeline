@@ -286,6 +286,11 @@ impl MatchState {
     }
 
     fn collect_main_legal_actions(&self, spec: &MatchSpec, seat: Seat, list: &mut ActionList) {
+        if self.scratch[crate::state::SECOND_ATTACK_STATE] == 1 {
+            self.collect_legal_attacks(spec, seat, list);
+            list.push(Action::EndTurn);
+            return;
+        }
         let flags = self.header.flags[seat as usize];
         let turn = self.header.turn;
         let can_attach_energy = (flags & SEAT_FLAG_ENERGY_ATTACHED) == 0;
@@ -504,6 +509,20 @@ impl MatchState {
         }
 
         // 4. Attack.
+        self.collect_legal_attacks(spec, seat, list);
+
+        list.push(Action::EndTurn);
+    }
+
+    pub(crate) fn collect_legal_attacks(
+        &self,
+        spec: &MatchSpec,
+        seat: Seat,
+        list: &mut ActionList,
+    ) {
+        let turn = self.header.turn;
+        let act = active_slot(seat);
+        let act_slot = &self.board[act];
         if (turn > 1 || spec.format.allow_turn1_attack)
             && act_slot.is_occupied()
             && (act_slot.special_conditions & (COND_ASLEEP | COND_PARALYZED)) == 0
@@ -527,7 +546,7 @@ impl MatchState {
                         pool[crate::Element::COUNT],
                     )
                     && atk.program.is_none_or(|pid| {
-                        self.eval_program_preconditions(spec, seat, Some(act), None, pid)
+                        self.eval_attack_program_preconditions(spec, seat, Some(act), None, pid, Some(i as u8))
                     })
                 {
                     list.push(Action::Attack {
@@ -536,8 +555,6 @@ impl MatchState {
                 }
             }
         }
-
-        list.push(Action::EndTurn);
     }
 
     fn trainer_effect_playable(&self, seat: Seat, effect: Option<SimpleEffect>) -> bool {
@@ -1207,6 +1224,13 @@ impl MatchState {
             }
             Action::Attack { attack_idx } => {
                 let act = active_slot(seat);
+                if self.scratch[crate::state::SECOND_ATTACK_STATE] == 1 {
+                    self.scratch[crate::state::SECOND_ATTACK_STATE] = 2;
+                } else {
+                    let [lo, hi] = self.board[act].incarnation.to_le_bytes();
+                    self.scratch[crate::state::SECOND_ATTACK_INC_LO] = lo;
+                    self.scratch[crate::state::SECOND_ATTACK_INC_HI] = hi;
+                }
                 if (self.board[act].special_conditions & COND_CONFUSED) != 0 {
                     let mut frame = Frame32 {
                         actor_seat: seat as u8,
@@ -1224,6 +1248,9 @@ impl MatchState {
                 }
             }
             Action::EndTurn => {
+                self.scratch[crate::state::SECOND_ATTACK_STATE] = 0;
+                self.scratch[crate::state::SECOND_ATTACK_INC_LO] = 0;
+                self.scratch[crate::state::SECOND_ATTACK_INC_HI] = 0;
                 self.header.prompt_kind = PromptKind::None as u8;
                 self.header.checkup_stage = 0;
                 self.header.phase = Phase::Checkup as u8;
@@ -1438,6 +1465,16 @@ impl MatchState {
             return;
         }
 
+        self.execute_legacy_attack_effect(spec, seat, act, atk);
+    }
+
+    pub(crate) fn execute_legacy_attack_effect(
+        &mut self,
+        spec: &MatchSpec,
+        seat: Seat,
+        act: usize,
+        atk: AttackDef,
+    ) {
         match atk.effect {
             AttackEffect::None => {
                 self.apply_active_attack_damage(spec, seat, atk.base_damage);
@@ -1716,6 +1753,17 @@ impl MatchState {
                 }
             }
         }
+        let attacking_card = self
+            .top_frame()
+            .filter(|f| {
+                f.resume_tag == ResumeTag::VmExec as u8
+                    && f.flags[7] != 0
+                    && f.source_card < self.header.card_count
+            })
+            .map_or(CardId(self.board[source].root_card), |f| {
+                CardId(f.source_card)
+            });
+        let attacking_is_tera = spec.def_of(attacking_card).is_tera;
         let hp = self.effective_hp(spec, target);
         let prior = self.board[target].damage;
         self.board[target].damage = prior.saturating_add(damage);
@@ -1723,7 +1771,7 @@ impl MatchState {
             // Record the cause of this lethal crossing, or clear a stale marker.
             if self.board[target].damage >= hp {
                 self.board[target].flags |= crate::state::SLOT_KO_BY_ATTACK_DAMAGE;
-                if attacker.is_tera {
+                if attacking_is_tera {
                     self.board[target].flags |= crate::state::SLOT_KO_BY_TERA_ATTACK_DAMAGE;
                 } else {
                     self.board[target].flags &= !crate::state::SLOT_KO_BY_TERA_ATTACK_DAMAGE;
@@ -1826,7 +1874,7 @@ impl MatchState {
                         self.run_vm_loop(spec);
                     } else {
                         self.header.pending_promote_mask &= !(1 << (chooser as u8));
-                        self.continue_pending_promotions_or_resume();
+                        self.continue_pending_promotions_or_resume(spec);
                     }
                 }
             }
@@ -2196,13 +2244,13 @@ impl MatchState {
             };
             frame.flags[0] = first_promoter as u8;
             self.push_frame(frame);
-            self.continue_pending_promotions_or_resume();
+            self.continue_pending_promotions_or_resume(spec);
             return true;
         }
         false
     }
 
-    pub(crate) fn continue_pending_promotions_or_resume(&mut self) {
+    pub(crate) fn continue_pending_promotions_or_resume(&mut self, spec: &MatchSpec) {
         let first_promoter = self
             .top_frame()
             .map_or(self.active_seat(), |f| Seat::from_u8(f.flags[0]));
@@ -2222,8 +2270,7 @@ impl MatchState {
             let frame = self.pop_frame().expect("promote resume frame");
             match ResumeTag::from_u8(frame.resume_tag) {
                 ResumeTag::AfterAttack => {
-                    self.header.checkup_stage = 0;
-                    self.header.phase = Phase::Checkup as u8;
+                    self.finish_attack_to_checkup_or_second_attack(spec);
                 }
                 ResumeTag::AfterCheckupPromote => {
                     self.advance_to_next_turn();
@@ -2343,7 +2390,42 @@ impl MatchState {
         self.header.chance_outcomes = 2;
     }
 
+    pub(crate) fn finish_attack_to_checkup_or_second_attack(&mut self, spec: &MatchSpec) {
+        let seat = self.active_seat();
+        let act = active_slot(seat);
+        let recorded_inc = u16::from_le_bytes([
+            self.scratch[crate::state::SECOND_ATTACK_INC_LO],
+            self.scratch[crate::state::SECOND_ATTACK_INC_HI],
+        ]);
+        if self.scratch[crate::state::SECOND_ATTACK_STATE] == 0
+            && self.stadium_passive(spec)
+                == PassiveEffect::ClearAndPreventConditionsWithEnergyStadium
+            && self.board[act].is_occupied()
+            && self.board[act].incarnation == recorded_inc
+            && self.root_passive(spec, act)
+                == PassiveEffect::AllowSecondAttackWhileConditionShieldStadium
+        {
+            let mut attacks = ActionList::new();
+            self.collect_legal_attacks(spec, seat, &mut attacks);
+            if !attacks.is_empty() {
+                self.scratch[crate::state::SECOND_ATTACK_STATE] = 1;
+                self.header.phase = Phase::Main as u8;
+                self.header.chooser = seat as u8;
+                self.header.prompt_kind = PromptKind::MainAction as u8;
+                return;
+            }
+        }
+        self.scratch[crate::state::SECOND_ATTACK_STATE] = 0;
+        self.scratch[crate::state::SECOND_ATTACK_INC_LO] = 0;
+        self.scratch[crate::state::SECOND_ATTACK_INC_HI] = 0;
+        self.header.checkup_stage = 0;
+        self.header.phase = Phase::Checkup as u8;
+    }
+
     fn advance_to_next_turn(&mut self) {
+        self.scratch[crate::state::SECOND_ATTACK_STATE] = 0;
+        self.scratch[crate::state::SECOND_ATTACK_INC_LO] = 0;
+        self.scratch[crate::state::SECOND_ATTACK_INC_HI] = 0;
         let ending_seat = self.active_seat();
         let next_seat = ending_seat.opponent();
 

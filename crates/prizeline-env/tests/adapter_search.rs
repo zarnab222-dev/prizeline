@@ -107,6 +107,7 @@ fn with_world<R>(
         ability_group_used: [0, 0],
         effects: &effects,
         stadium: None,
+        stadium_partner: None,
         board_slots: &slots,
         hand: [&hand0, &hand1],
         discard: [&disc0, &[]],

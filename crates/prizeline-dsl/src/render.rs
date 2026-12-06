@@ -517,7 +517,10 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
             format!("Look at the top {look} cards. Take {min} to {max} matching {}{rev} {dest_str} and {rest}.", render_card_filter(filter))
         }
         Instr::DiscardStadium => "Discard the Stadium in play.".into(),
-        Instr::DevolveOwnSlot { element } => format!("Return the top evolution of one of your {}creatures to hand.", element.map_or_else(String::new, |e|format!("{} ",render_element(e)))),
+        Instr::DevolveOwnSlot { element } => format!(
+            "Devolve one of your {}creatures by returning any number of evolution cards on it to your hand (it cannot evolve during this turn).",
+            element.map_or_else(String::new, |e| format!("{} ", render_element(e)))
+        ),
         Instr::ApplyHostLock { kind, turns_ahead } => {
             let effect = match kind {
                 HostLockKind::PreventDamageAndEffects => "Prevent opposing attack damage and effects on this creature".to_string(),
@@ -529,7 +532,20 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
             format!("{effect} (duration +{turns_ahead} turns).")
         }
         Instr::AddTurnDamageBoost { attacker_filter, defender_filter, amount } => format!("This turn your {} deals {amount} extra damage to an opposing {}.",render_board_filter(attacker_filter),render_board_filter(defender_filter)),
-        Instr::ChooseMode { count, jump_targets, .. } => format!("Choose a mode and continue at the corresponding step {:?}.", &jump_targets[..usize::from(count.min(3))]),
+        Instr::ChooseMode {
+            count,
+            jump_targets,
+            mode_conds,
+        } => {
+            let n = usize::from(count.min(3));
+            let parts: Vec<String> = (0..n)
+                .map(|i| match mode_conds[i] {
+                    Some(cond) => format!("step {} (if {})", jump_targets[i], render_condition(cond)),
+                    None => format!("step {}", jump_targets[i]),
+                })
+                .collect();
+            format!("Choose a mode: {}.", parts.join(", or "))
+        }
         Instr::DealActiveDamage { base } => {
             format!("Deal {base} damage to opponent's Active creature.")
         }
@@ -598,7 +614,7 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
                 plural(turns_ahead as usize, "turn", "turns")
             ),
             EffectKind::ExtraPrizeOnActiveKoIfTera => {
-                "This turn, if opponent's Active creature is Knocked Out by damage from an attack by your Tera creature, take 1 more Prize card.".to_string()
+                "This turn, if opponent's Active creature is Knocked Out by damage from an attack by your creature with the bench damage shield trait, take 1 more Prize card.".to_string()
             }
             EffectKind::CantRetreat | EffectKind::CantAttack | EffectKind::TurnDamageBoost | EffectKind::CantUseAttackSlot | EffectKind::PreventDamageAndEffectsHost | EffectKind::ReduceDamageTakenHost => "Invalid seat lock.".into(),
             EffectKind::None => "Apply no seat lock.".to_string(),
@@ -694,12 +710,39 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
                 format!("Move {min} to {max} {} from this creature {dest}.", render_card_filter(filter))
             }
         }
-        Instr::AttachToDistinctTargets { src, card_filter, board_filter, min_targets, max_targets, .. } => format!(
-            "Attach {} from {} to {min_targets} to {max_targets} distinct {}.",
-            render_card_filter(card_filter),
-            seat_zone(RelSeat::Actor, src),
-            render_board_filter(board_filter)
-        ),
+        Instr::AttachToDistinctTargets {
+            src,
+            card_filter,
+            board_filter,
+            min_targets,
+            max_targets,
+            counters_on_attached,
+            poison_if_active,
+            heal_amount,
+        } => {
+            let mut extra = String::new();
+            if counters_on_attached > 0 {
+                extra.push_str(&format!(
+                    " Place {counters_on_attached} {} on each creature attached to.",
+                    plural(counters_on_attached as usize, "damage counter", "damage counters")
+                ));
+            }
+            if poison_if_active {
+                extra.push_str(" If attached to your Active creature, it is now Poisoned.");
+            }
+            if heal_amount > 0 {
+                extra.push_str(&format!(
+                    " Heal {heal_amount} damage from each creature attached to."
+                ));
+            }
+            format!(
+                "Attach {} from {} to {min_targets} to {max_targets} distinct {}.{}",
+                render_card_filter(card_filter),
+                seat_zone(RelSeat::Actor, src),
+                render_board_filter(board_filter),
+                extra
+            )
+        }
         Instr::DiscardTopDeck { seat, count } => format!(
             "Discard the top {count} {} of {} deck.",
             plural(count as usize, "card", "cards"),

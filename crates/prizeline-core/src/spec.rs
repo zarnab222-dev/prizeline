@@ -352,6 +352,9 @@ pub enum PassiveEffect {
         element: Element,
         amount: u16,
     },
+    /// While a Stadium with `ClearAndPreventConditionsWithEnergyStadium` is in play,
+    /// this creature may use an attack a second time during the same turn (after any KO/promotion).
+    AllowSecondAttackWhileConditionShieldStadium,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -561,11 +564,14 @@ impl CardDef {
             }
             CardFilter::EnergyProviding(elem) => {
                 self.supertype == Supertype::Energy
-                    && (self.energy_provides == elem
-                        || matches!(
-                            self.energy_provision,
-                            EnergyProvision::AnyElement(_) | EnergyProvision::Stage2AnyDual
-                        ))
+                    && match self.energy_provision {
+                        EnergyProvision::AnyElement(_) => true,
+                        EnergyProvision::Stage2AnyDual => elem == Element::Colorless,
+                        EnergyProvision::Standard
+                        | EnergyProvision::EvolutionTripleColorlessEndOfTurnDiscard => {
+                            self.energy_provides == elem
+                        }
+                    }
             }
             CardFilter::AnyEnergy => self.supertype == Supertype::Energy,
         }
@@ -726,6 +732,20 @@ impl MatchSpec {
             if matches!(def.passive, PassiveEffect::ExpandedBenchIfTeraInPlay { limit } if limit > 8)
             {
                 return Err("expanded bench exceeds available slots");
+            }
+            if matches!(
+                def.passive,
+                PassiveEffect::LockAbilitiesByFilter {
+                    filter: BoardFilter::DamagedActiveWithMinEnergy(_)
+                } | PassiveEffect::LockAbilitiesWhileActive {
+                    filter: BoardFilter::DamagedActiveWithMinEnergy(_),
+                    ..
+                }
+            ) {
+                return Err("ability lock filter cannot depend on energy count");
+            }
+            if def.is_combined_stadium && def.trainer_kind != Some(TrainerKind::Stadium) {
+                return Err("is_combined_stadium requires TrainerKind::Stadium");
             }
             for atk in def.attacks.iter().flatten() {
                 if let Some(pid) = atk.program
@@ -893,6 +913,15 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                 for (i, &target) in jump_targets[..count as usize].iter().enumerate() {
                     if let Some(cond) = mode_conds[i] {
                         validate_condition(cond)?;
+                        if matches!(
+                            cond,
+                            Condition::HasZoneMatching {
+                                zone: PickZone::Deck,
+                                ..
+                            }
+                        ) {
+                            return Err("mode condition cannot inspect hidden deck");
+                        }
                     }
                     let target = usize::from(target);
                     if target <= pc || target >= len {

@@ -270,6 +270,7 @@ fn live_main(
             special_conditions: 0,
             turn_entered: b.entered,
             ability_used_mask: b.used,
+            cant_evolve_this_turn: false,
         }
     });
     for seat in [Seat::P0, Seat::P1] {
@@ -332,6 +333,7 @@ fn live_main(
         ability_group_used: [0; 2],
         effects: &[],
         stadium,
+        stadium_partner: None,
         board_slots: &board,
         deck: piles.each_ref().map(|p| p.deck.as_slice()),
         hand: piles.each_ref().map(|p| p.hand.as_slice()),

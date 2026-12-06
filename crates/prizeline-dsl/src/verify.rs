@@ -291,13 +291,25 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                     return Err(VerifyError::InvalidModeCount { pc, count });
                 }
                 for (i, &target_pc) in jump_targets[..count as usize].iter().enumerate() {
-                    if let Some(cond) = mode_conds[i]
-                        && let Some(zone) = hidden_zone_read_by_condition(cond)
-                    {
-                        return Err(VerifyError::HiddenZoneReadViolation {
-                            site: HiddenReadSite::Instr { pc },
-                            zone,
-                        });
+                    if let Some(cond) = mode_conds[i] {
+                        if let Some(zone) = hidden_zone_read_by_condition(cond) {
+                            return Err(VerifyError::HiddenZoneReadViolation {
+                                site: HiddenReadSite::Instr { pc },
+                                zone,
+                            });
+                        }
+                        if matches!(
+                            cond,
+                            Condition::HasZoneMatching {
+                                zone: PickZone::Deck,
+                                ..
+                            }
+                        ) {
+                            return Err(VerifyError::HiddenZoneReadViolation {
+                                site: HiddenReadSite::Instr { pc },
+                                zone: PickZone::Deck,
+                            });
+                        }
                     }
                     if usize::from(target_pc) <= pc {
                         return Err(VerifyError::NonForwardJump { pc, target_pc });
@@ -708,8 +720,18 @@ fn verify_reveal_dataflow(instrs: &[Instr]) -> Result<(), VerifyError> {
                 }
                 reachable[pc + 1] |= STATE_CLOSED;
             }
-            Instr::ChooseMode { count, jump_targets, .. } => {
-                for &target in &jump_targets[..count as usize] { reachable[target as usize] |= state; }
+            Instr::ChooseMode {
+                count,
+                jump_targets,
+                mode_conds,
+            } => {
+                let n = usize::from(count.min(3));
+                for &target in &jump_targets[..n] {
+                    reachable[target as usize] |= state;
+                }
+                if mode_conds[..n].iter().all(Option::is_some) && pc + 1 < instrs.len() {
+                    reachable[pc + 1] |= state;
+                }
             }
             Instr::Jump { target_pc } => {
                 reachable[target_pc as usize] |= state;
