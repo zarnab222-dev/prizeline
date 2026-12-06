@@ -2,14 +2,15 @@
 
 use crate::{
     CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry,
-    author::{CardDraft, ability, attack, cost_c, pick, plain_attack},
+    author::{CardDraft, ability, attack, cost_c, pick, plain_attack, trigger},
     traits::TRAIT_TERA,
 };
 use prizeline_core::{
-    BoardFilter, COND_BURNED, COND_POISONED, CardFilter, Condition, Element, EnergyCost,
-    MAX_BOARD_SLOTS, PickDest, PickZone,
+    BoardFilter, COND_BURNED, COND_PARALYZED, COND_POISONED, CardFilter, Condition, Element,
+    EnergyCost, MAX_BOARD_SLOTS, PickDest, PickZone,
     RelSeat::{Actor, Opponent},
-    bytecode::HostLockKind,
+    TriggerKind,
+    bytecode::{DamageScale, HostLockKind},
 };
 use prizeline_dsl::{
     BuildError, CardSupertype, CreatureStage, EffectCategory as Effect, ElementType,
@@ -127,6 +128,33 @@ pub const ENTRIES: &[StandardCardEntry] = &[
         "https://limitlesstcg.com/cards/MEP/38",
         "Ember hits for 30 before its user discards one attached Energy of its choice.",
     ),
+    basic(
+        "Bloodmoon Ursaluna",
+        ("PRE", "54"),
+        ElementType::Fighting,
+        150,
+        &[Effect::ReactiveTrigger, Effect::ActiveAttackDamage],
+        "https://limitlesstcg.com/cards/PRE/54",
+        "Benching it from hand during its owner's turn optionally lets up to two Basic Fighting Energy cards attach from hand onto it without disclosing hidden hand contents before the choice. Its attack deals 100 plus 30 per damage counter on the opposing Active.",
+    ),
+    StandardCardEntry {
+        prize_value: 2,
+        has_rule_box: true,
+        ..basic(
+            "Regice ex",
+            ("ASC", "48"),
+            ElementType::Water,
+            230,
+            &[
+                Effect::DiscardRecovery,
+                Effect::ActiveAttackDamage,
+                Effect::EnergyRemoval,
+                Effect::ApplySpecialCondition,
+            ],
+            "https://limitlesstcg.com/cards/ASC/48",
+            "The first attack attaches up to two Basic Water Energy cards from discard onto itself. The second deals 140, discards two Energy units from itself, and leaves the opposing Active Paralyzed.",
+        )
+    },
 ];
 
 pub const PRINTING_ALIASES: &[PrintingAlias] = &[];
@@ -248,6 +276,49 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
                         false,
                     );
                 })?],
+                ..CardDraft::default()
+            },
+            ("PRE", "54") => CardDraft {
+                weakness: Some(Grass),
+                retreat: 4,
+                trigger: Some(trigger(TriggerKind::OnBenchFromHand, true, None, |b| {
+                    b.precondition(Condition::HandNonEmpty(Actor));
+                    pick(
+                        b,
+                        PickZone::Hand,
+                        CardFilter::BasicEnergyOfElement(Fighting),
+                        0,
+                        2,
+                        PickDest::AttachToHost,
+                        true,
+                    );
+                })?),
+                attacks: vec![attack(EnergyCost::single(Fighting, 2, 1), 100, |b| {
+                    b.deal_scaled_damage(100, 30, DamageScale::OppActiveDamageCounters, false);
+                })?],
+                ..CardDraft::default()
+            },
+            ("ASC", "48") => CardDraft {
+                weakness: Some(Element::Metal),
+                retreat: 3,
+                attacks: vec![
+                    attack(cost_c(1), 0, |b| {
+                        pick(
+                            b,
+                            PickZone::Discard,
+                            CardFilter::BasicEnergyOfElement(Water),
+                            0,
+                            2,
+                            PickDest::AttachToHost,
+                            true,
+                        );
+                    })?,
+                    attack(EnergyCost::single(Water, 1, 3), 140, |b| {
+                        b.deal_active_damage(140)
+                            .discard_host_energy_by_units(2)
+                            .apply_condition(Opponent, COND_PARALYZED);
+                    })?,
+                ],
                 ..CardDraft::default()
             },
             _ => return Ok(None),
@@ -473,6 +544,28 @@ mod tests {
                 2,
                 1,
                 vec![single(Fire, 1, 0)],
+            ),
+            (
+                "PRE",
+                "54",
+                "Bloodmoon Ursaluna",
+                Fighting,
+                150,
+                Grass,
+                4,
+                1,
+                vec![single(Fighting, 2, 1)],
+            ),
+            (
+                "ASC",
+                "48",
+                "Regice ex",
+                Water,
+                230,
+                Metal,
+                3,
+                2,
+                vec![cost_c(1), single(Water, 1, 3)],
             ),
         ];
         let pool = compile_standard_card_pool().unwrap();
@@ -711,5 +804,63 @@ mod tests {
                 damage + if theirs == COND_POISONED { 10 } else { 0 }
             );
         }
+    }
+
+    #[test]
+    fn bloodmoon_ursaluna_trigger_is_noninterfering_and_mad_bite_scales() {
+        let bear = printing("PRE", "54");
+        let fighting = named("Fighting Energy");
+        let water = named("Water Energy");
+        let slots = board(named("Mega Audino ex"), &[]);
+        let mut with_f = Game::new(&slots, &[bear, fighting, water], &[water]);
+        let mut without_f = Game::new(&slots, &[bear, water, water], &[fighting]);
+        assert_eq!(
+            with_f.state.player_view(&with_f.spec, Seat::P1),
+            without_f.state.player_view(&without_f.spec, Seat::P1)
+        );
+        for g in [&mut with_f, &mut without_f] {
+            g.act(Action::PlayBasicToBench { def_id: bear.0 });
+        }
+        assert_eq!(
+            with_f.state.player_view(&with_f.spec, Seat::P1),
+            without_f.state.player_view(&without_f.spec, Seat::P1),
+            "trigger offer must not reveal hidden Fighting Energy in hand"
+        );
+        with_f.act(Action::ChooseCount { count: 1 });
+        with_f.pick(fighting);
+        with_f.act(Action::Done);
+        assert_eq!(with_f.slot(1).attached_energy, [fighting.0]);
+        without_f.act(Action::ChooseCount { count: 0 });
+        assert!(without_f.slot(1).attached_energy.is_empty());
+
+        let atk_energy = [fighting, fighting, water];
+        let mut atk_slots = board(bear, &atk_energy);
+        atk_slots[OPP] = slot(printing("ASC", "48"), &[]);
+        atk_slots[OPP].damage = 20;
+        let mut g = Game::new(&atk_slots, &[], &[]);
+        g.act(FIRST);
+        assert_eq!(g.slot(OPP).damage, 20 + 100 + 30 * 2);
+    }
+
+    #[test]
+    fn regice_ex_ice_prison_counts_energy_units_with_wild_growth() {
+        let regice = printing("ASC", "48");
+        let water = named("Water Energy");
+        let grass = named("Grass Energy");
+        let psychic = named("Psychic Energy");
+        let energy = [water, grass, psychic];
+        let mut slots = board(regice, &energy);
+        slots[1] = slot(named("Meganium"), &[]);
+        let mut g = Game::new(&slots, &[], &[]);
+        g.act(SECOND);
+        assert_eq!(g.slot(OPP).damage, 140);
+        // Wild Growth doubles Grass Energy to 2 units, satisfying the 2-unit discard alone.
+        g.pick(grass);
+        assert!(g.legal(Action::Done));
+        g.act(Action::Done);
+        let mut expected = vec![water.0, psychic.0];
+        expected.sort_unstable();
+        assert_eq!(g.slot(0).attached_energy, expected);
+        assert_eq!(g.slot(OPP).special_conditions & COND_PARALYZED, COND_PARALYZED);
     }
 }
