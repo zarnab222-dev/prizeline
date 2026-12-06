@@ -890,3 +890,121 @@ fn r17_v2_f1_f2_f3_constructive_hand_precondition_sampling() {
         }
     }
 }
+
+#[test]
+fn r17_property_fuzz_hand_preconditions_and_held_attach() {
+    let proto = expansion_spec(vec![]);
+    let deck = &proto.card_to_def[..usize::from(proto.format.deck_size_per_seat)];
+
+    // 1. Filtered Actor Hand HasZoneMatching is rejected inside any_preconditions.
+    {
+        let mut p = CompiledProgram::from_instrs(
+            vec![Condition::HasZoneMatching {
+                seat: RelSeat::Actor,
+                zone: PickZone::Hand,
+                filter: CardFilter::AnyCreature,
+                min: 1,
+            }],
+            vec![Instr::GuessHiddenStat, Instr::Halt],
+        );
+        p.any_preconditions.push(Condition::HasZoneMatching {
+            seat: RelSeat::Actor,
+            zone: PickZone::Hand,
+            filter: CardFilter::BasicEnergy,
+            min: 1,
+        });
+        assert!(MatchSpec::with_programs(proto.format, proto.card_defs.clone(), vec![p], deck, deck).is_err());
+    }
+
+    // 2. Private AttachToChosenActorSlots from Hand with min=2 (held_pos active at stage 2)
+    //    preserves both the held Energy eligibility AND >= 1 remaining Energy in hand across
+    //    randomized seeds and starred non-prize configurations.
+    {
+        let mut catalog = proto.card_defs.clone();
+        catalog[3].trainer_kind = Some(TrainerKind::Item);
+        catalog[3].trainer_program = Some(ProgramId(0));
+        let sp = MatchSpec::with_programs(
+            proto.format,
+            catalog,
+            vec![CompiledProgram::from_instrs(
+                vec![Condition::HasZoneMatching {
+                    seat: RelSeat::Actor,
+                    zone: PickZone::Hand,
+                    filter: CardFilter::BasicEnergy,
+                    min: 2,
+                }],
+                vec![
+                    Instr::PickFromZone {
+                        zone_owner: RelSeat::Actor,
+                        src: PickZone::Hand,
+                        filter: CardFilter::BasicEnergy,
+                        min: 2,
+                        max: 2,
+                        distinct_elements: false,
+                        dest: PickDest::AttachToChosenActorSlots,
+                        reveal_public: false,
+                    },
+                    Instr::Halt,
+                ],
+            )],
+            deck,
+            deck,
+        )
+        .unwrap();
+        for deal_seed in 0..8u64 {
+            let mut s = ready_main_state(&sp, (deal_seed as u16) + 3);
+            while let Some(c) = s.pop_pile_front(hand_pile(A)) {
+                s.push_pile_back(deck_pile(A), c, Zone::Deck, 0);
+            }
+            move_def_deck_to_hand(&mut s, &sp, A, CardDefId(3));
+            // Ensure 2 Basic Energy (def 2) + 2 non-energy cards in hand.
+            for def in [2, 2, 0, 1] {
+                let mut found = None;
+                for pile in [deck_pile(A), prize_pile(A)] {
+                    let mut cur = s.piles[pile].head;
+                    while cur != NONE_U8 {
+                        if sp.def_id_of(CardId(cur)) == CardDefId(def) {
+                            found = Some((pile, CardId(cur)));
+                            break;
+                        }
+                        cur = s.cards[cur as usize].next;
+                    }
+                    if found.is_some() { break; }
+                }
+                if let Some((pile, cid)) = found {
+                    s.remove_from_pile(pile, cid);
+                    s.push_pile_back(hand_pile(A), cid, Zone::Hand, REVEAL_P0);
+                }
+            }
+            while s.piles[prize_pile(A)].len < sp.format.prizes_per_seat {
+                let c = s.pop_pile_front(deck_pile(A)).unwrap();
+                s.push_pile_back(prize_pile(A), c, Zone::Prizes, 0);
+            }
+            // Star one deck card on odd seeds to exercise starred + held_pos + hand_need simultaneously.
+            if deal_seed % 2 == 1 && s.piles[deck_pile(A)].head != NONE_U8 {
+                let head = s.piles[deck_pile(A)].head as usize;
+                s.cards[head].reveal_mask |= crate::state::REVEAL_KNOWN_NOT_PRIZE;
+            }
+            s.verify_invariants().unwrap();
+            s.apply_action(&sp, Action::PlayTrainer { def_id: CardDefId(3) }).unwrap();
+            s.apply_action(&sp, Action::ChooseCardDef { def_id: CardDefId(2) }).unwrap();
+            assert_eq!(s.prompt_kind(), PromptKind::VmChooseSlot);
+            let expected_view = s.player_view(&sp, V);
+            for nonce in 0..32u64 {
+                let mut w = s.clone_with_permuted_hidden(&sp, V, nonce);
+                w.verify_invariants().unwrap();
+                assert_eq!(w.player_view(&sp, V), expected_view);
+                let held = CardId(w.piles[reveal_pile(A)].head);
+                assert!(sp.def_of(held).matches_in(&sp, CardFilter::BasicEnergy, None));
+                // Complete slot choice and verify a second BasicEnergy is still in hand!
+                w.apply_action(&sp, Action::ChooseSlot { slot: 0 }).unwrap();
+                let legal = w.legal_actions(&sp);
+                assert!(
+                    !legal.as_slice().contains(&Action::Done)
+                        && legal.as_slice().contains(&Action::ChooseCardDef { def_id: CardDefId(2) }),
+                    "deal={deal_seed} nonce={nonce} lost remaining hand Energy: {legal:?}"
+                );
+            }
+        }
+    }
+}

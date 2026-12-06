@@ -271,6 +271,23 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
             });
         }
     }
+    let filtered_any_hand_preconds = prog
+        .any_preconditions
+        .iter()
+        .any(|&c| {
+            matches!(
+                c,
+                Condition::HasZoneMatching {
+                    seat: RelSeat::Actor,
+                    zone: PickZone::Hand,
+                    filter,
+                    min,
+                } if min > 0 && filter != CardFilter::Any
+            )
+        });
+    if filtered_any_hand_preconds {
+        return Err(VerifyError::ConstrainedPrivateTopDeck { pc: 0 });
+    }
     let filtered_hand_preconds = prog
         .preconditions
         .iter()

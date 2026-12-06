@@ -1287,6 +1287,23 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
     for &cond in prog.preconditions.iter().chain(&prog.any_preconditions) {
         validate_condition(cond)?;
     }
+    let filtered_any_hand_preconds = prog
+        .any_preconditions
+        .iter()
+        .any(|&c| {
+            matches!(
+                c,
+                Condition::HasZoneMatching {
+                    seat: RelSeat::Actor,
+                    zone: PickZone::Hand,
+                    filter,
+                    min,
+                } if min > 0 && filter != CardFilter::Any
+            )
+        });
+    if filtered_any_hand_preconds {
+        return Err("filtered Actor Hand HasZoneMatching precondition is not allowed in any_preconditions");
+    }
     let filtered_hand_preconds = prog
         .preconditions
         .iter()

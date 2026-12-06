@@ -3398,8 +3398,20 @@ impl MatchState {
                 zone_owner: crate::RelSeat::Actor,
                 src: crate::PickZone::Hand,
                 filter: pf,
+                dest,
                 ..
-            } if pf == filter => min.saturating_sub(frame.flags[4]),
+            } if pf == filter => {
+                let held = u8::from(
+                    frame.stage == 2
+                        && matches!(
+                            dest,
+                            crate::PickDest::SplitHandAndAttach
+                                | crate::PickDest::AttachToChosenActorSlots
+                                | crate::PickDest::AttachToMatchingActorSlots(_)
+                        ),
+                );
+                min.saturating_sub(frame.flags[4].saturating_add(held))
+            }
             _ => 0,
         };
         (needed > 0).then(|| (filter, needed, self.vm_source_species(spec)))
@@ -3881,11 +3893,11 @@ impl MatchState {
         } else if let Some((hfilter, _, hsrc)) = hand_con
             && hand_need > 0
             && n_filt == 0
-            && held_pos.is_none()
             && n_h > 0
         {
             // Exact O(N) constructive hypergeometric sampling for pc==0 / VmConfirmTrigger
-            // Actor Hand HasZoneMatching preconditions (zero rejection loop even for min=29/58).
+            // Actor Hand HasZoneMatching preconditions (zero rejection loop even for min=29/58),
+            // including simultaneous exact placement of any privately held attachment (`held_pos`).
             let track_prizes = n_p > 0 && n_s_init > 0;
             let eff_p = if track_prizes { n_p } else { 0 };
             let mut u_elig = [CardId(0); MAX_CARDS];
@@ -3903,21 +3915,78 @@ impl MatchState {
                     (true, false) => { s_inelig[n_si] = c; n_si += 1; }
                 }
             }
-            let x_lo = eff_p.saturating_sub(n_ui);
-            let x_hi = eff_p.min(n_ue);
-            let mut total_w = 0u128;
-            for x in x_lo..=x_hi {
-                let m_rem = (n_ue - x) + n_se;
-                let u_rem = (n_ui - (eff_p - x)) + n_si;
-                let k_lo = hand_need.max(n_h.saturating_sub(u_rem));
-                let k_hi = n_h.min(m_rem);
-                if k_lo > k_hi { continue; }
-                let wp = binom_u128(n_ue, x) * binom_u128(n_ui, eff_p - x);
-                for k in k_lo..=k_hi {
-                    total_w += wp * binom_u128(m_rem, k) * binom_u128(u_rem, n_h - k);
+            let hypergeom_sum = |ue: usize, ui: usize, se: usize, si: usize| -> u128 {
+                let x_lo = eff_p.saturating_sub(ui);
+                let x_hi = eff_p.min(ue);
+                let mut sum = 0u128;
+                for x in x_lo..=x_hi {
+                    let m_rem = (ue - x) + se;
+                    let u_rem = (ui - (eff_p - x)) + si;
+                    let k_lo = hand_need.max(n_h.saturating_sub(u_rem));
+                    let k_hi = n_h.min(m_rem);
+                    if k_lo > k_hi { continue; }
+                    let wp = binom_u128(ue, x) * binom_u128(ui, eff_p - x);
+                    for k in k_lo..=k_hi {
+                        sum += wp * binom_u128(m_rem, k) * binom_u128(u_rem, n_h - k);
+                    }
+                }
+                sum
+            };
+            let mut chosen_held: Option<(usize, CardId)> = None;
+            if let Some((_, af, aelem)) = held_attachment
+                && let Some(hpos) = held_pos
+            {
+                debug_assert!(!is_prize_pos[hpos] && !is_hand_pos[hpos]);
+                let held_ok = |card: CardId| {
+                    let def = spec.def_of(card);
+                    def.matches_in(spec, af, None)
+                        && aelem.is_none_or(|e| def.element == e)
+                        && self.held_energy_has_destination(spec, def)
+                };
+                let c_ue = u_elig[..n_ue].iter().copied().filter(|&c| held_ok(c)).count();
+                let c_ui = u_inelig[..n_ui].iter().copied().filter(|&c| held_ok(c)).count();
+                let c_se = s_elig[..n_se].iter().copied().filter(|&c| held_ok(c)).count();
+                let c_si = s_inelig[..n_si].iter().copied().filter(|&c| held_ok(c)).count();
+                let cls_w = [
+                    if c_ue > 0 { c_ue as u128 * hypergeom_sum(n_ue - 1, n_ui, n_se, n_si) } else { 0 },
+                    if c_ui > 0 { c_ui as u128 * hypergeom_sum(n_ue, n_ui - 1, n_se, n_si) } else { 0 },
+                    if c_se > 0 { c_se as u128 * hypergeom_sum(n_ue, n_ui, n_se - 1, n_si) } else { 0 },
+                    if c_si > 0 { c_si as u128 * hypergeom_sum(n_ue, n_ui, n_se, n_si - 1) } else { 0 },
+                ];
+                let held_total: u128 = cls_w.iter().sum();
+                if held_total > 0 {
+                    let rem_t = sample_u128_bounded(held_total, perm_seed, ctr);
+                    let pick_from = |arr: &mut [CardId; MAX_CARDS], len: &mut usize, nth: usize| -> CardId {
+                        let (pos, &card) = arr[..*len]
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, c)| held_ok(**c))
+                            .nth(nth)
+                            .expect("held-eligible card");
+                        arr.copy_within(pos + 1..*len, pos);
+                        *len -= 1;
+                        card
+                    };
+                    let card = if rem_t < cls_w[0] {
+                        let nth = (rem_t / (cls_w[0] / c_ue as u128)) as usize;
+                        pick_from(&mut u_elig, &mut n_ue, nth)
+                    } else if rem_t < cls_w[0] + cls_w[1] {
+                        let nth = ((rem_t - cls_w[0]) / (cls_w[1] / c_ui as u128)) as usize;
+                        pick_from(&mut u_inelig, &mut n_ui, nth)
+                    } else if rem_t < cls_w[0] + cls_w[1] + cls_w[2] {
+                        let nth = ((rem_t - cls_w[0] - cls_w[1]) / (cls_w[2] / c_se as u128)) as usize;
+                        pick_from(&mut s_elig, &mut n_se, nth)
+                    } else {
+                        let nth = ((rem_t - cls_w[0] - cls_w[1] - cls_w[2]) / (cls_w[3] / c_si as u128)) as usize;
+                        pick_from(&mut s_inelig, &mut n_si, nth)
+                    };
+                    chosen_held = Some((hpos, card));
                 }
             }
-            if total_w > 0 {
+            let x_lo = eff_p.saturating_sub(n_ui);
+            let x_hi = eff_p.min(n_ue);
+            let total_w = hypergeom_sum(n_ue, n_ui, n_se, n_si);
+            if total_w > 0 && (held_pos.is_none() || chosen_held.is_some()) {
                 let target = sample_u128_bounded(total_w, perm_seed, ctr);
                 let mut acc = 0u128;
                 let mut chosen = (x_lo, hand_need);
@@ -3965,7 +4034,9 @@ impl MatchState {
                 deterministic_shuffle(&mut other_cards[..no_c], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
                 let (mut pi, mut hi, mut oi) = (0usize, 0usize, 0usize);
                 for h in 0..n_hidden {
-                    if track_prizes && is_prize_pos[h] {
+                    if let Some((hp, hc)) = chosen_held && h == hp {
+                        pool[h] = hc;
+                    } else if track_prizes && is_prize_pos[h] {
                         pool[h] = prize_cards[pi];
                         pi += 1;
                     } else if is_hand_pos[h] {
