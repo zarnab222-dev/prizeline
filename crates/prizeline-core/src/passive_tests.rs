@@ -248,7 +248,11 @@ mod m7b_passives {
                 let mut spec = expansion_spec(vec![if moving {
                     Instr::MoveHostEnergyUnitsToChosenBench { units: target }
                 } else {
-                    Instr::DiscardHostEnergyByUnits { min_units: target }
+                    Instr::DiscardHostEnergyByUnits {
+                        min_units: target,
+                        element: None,
+                        to_deck: false,
+                    }
                 }]);
                 spec.card_defs[4].energy_provision = EnergyProvision::AnyElement(3);
                 spec.card_defs[2].energy_amount = 2;

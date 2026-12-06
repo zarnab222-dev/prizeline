@@ -385,8 +385,8 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
                             .choose_mode_to_when(&[
                                 (None, decline),
                                 (
-                                    Some(Condition::HostAttachedEnergyCardsAtLeast {
-                                        filter: CardFilter::AnyEnergy,
+                                    Some(Condition::HostEnergyUnitsAtLeast {
+                                        element: None,
                                         min: TORRENTIAL_PUMP_SHUFFLE,
                                     }),
                                     pump,
@@ -395,13 +395,7 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
                             .bind_label(decline)
                             .jump_to(done)
                             .bind_label(pump)
-                            .move_host_energy(
-                                TORRENTIAL_PUMP_SHUFFLE,
-                                TORRENTIAL_PUMP_SHUFFLE,
-                                CardFilter::AnyEnergy,
-                                false,
-                                true,
-                            )
+                            .shuffle_host_energy_by_units_to_deck(TORRENTIAL_PUMP_SHUFFLE)
                             .bench_snipe_filtered(120, BoardFilter::BenchOnly, false, 1)
                             .bind_label(done);
                     })?,
@@ -1403,7 +1397,7 @@ mod tests {
         assert_eq!(aarune.trainer_kind, Some(CoreTrainerKind::Supporter));
         assert!(!aarune.is_ace_spec && aarune.trainer_program.is_some());
 
-        // Torrential Pump's shuffle mode is gated on 3 attached Energy cards.
+        // Torrential Pump's shuffle mode is gated on 3 attached Energy units.
         let pump = program_of(
             pool.card_defs[id("Wellspring Mask Ogerpon ex").0 as usize].attacks[1]
                 .unwrap()
@@ -1415,8 +1409,8 @@ mod tests {
                 count: 2,
                 mode_conds: [
                     None,
-                    Some(Condition::HostAttachedEnergyCardsAtLeast {
-                        filter: CardFilter::AnyEnergy,
+                    Some(Condition::HostEnergyUnitsAtLeast {
+                        element: None,
                         min: 3,
                     }),
                     None

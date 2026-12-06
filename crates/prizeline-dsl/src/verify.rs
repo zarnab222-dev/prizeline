@@ -407,7 +407,7 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                 }
             }
             Instr::HealBoardFiltered { amount: 0, .. } => return Err(VerifyError::NonPositiveCount { pc, op: "HealBoardFiltered" }),
-            Instr::DiscardHostEnergyByUnits { min_units: 0 } => return Err(VerifyError::NonPositiveCount { pc, op: "DiscardHostEnergyByUnits" }),
+            Instr::DiscardHostEnergyByUnits { min_units: 0, .. } => return Err(VerifyError::NonPositiveCount { pc, op: "DiscardHostEnergyByUnits" }),
             Instr::MoveHostEnergyUnitsToChosenBench { units: 0 } => return Err(VerifyError::NonPositiveCount { pc, op: "MoveHostEnergyUnitsToChosenBench" }),
             Instr::MoveHostEnergy {
                 min,
@@ -730,7 +730,8 @@ fn hidden_zone_read_by_condition(cond: Condition) -> Option<PickZone> {
         | Condition::HandSizeBelow(_)
         | Condition::OppPrizesEqual(_)
         | Condition::HostExtraEnergyAtLeast(_)
-        | Condition::HostAttachedEnergyCardsAtLeast { .. } => None,
+        | Condition::HostAttachedEnergyCardsAtLeast { .. }
+        | Condition::HostEnergyUnitsAtLeast { .. } => None,
     }
 }
 

@@ -306,7 +306,13 @@ impl MatchState {
 
     fn collect_main_legal_actions(&self, spec: &MatchSpec, seat: Seat, list: &mut ActionList) {
         if self.scratch[crate::state::SECOND_ATTACK_STATE] == 1 {
-            self.collect_legal_attacks(spec, seat, list);
+            let mut attacks = ActionList::new();
+            self.collect_legal_attacks(spec, seat, &mut attacks);
+            for a in attacks.as_slice() {
+                if matches!(a, Action::Attack { attack_idx } if *attack_idx < 2) {
+                    list.push(*a);
+                }
+            }
             list.push(Action::EndTurn);
             return;
         }
@@ -1379,7 +1385,8 @@ impl MatchState {
                     self.scratch[crate::state::SECOND_ATTACK_STATE] = 2;
                     self.scratch[crate::state::SECOND_ATTACK_INC_LO] = 0;
                     self.scratch[crate::state::SECOND_ATTACK_INC_HI] = 0;
-                } else if self.stadium_has(spec, PassiveEffect::ClearAndPreventConditionsWithEnergyStadium)
+                } else if attack_idx < 2
+                    && self.stadium_has(spec, PassiveEffect::ClearAndPreventConditionsWithEnergyStadium)
                     && self.root_effects(spec, act, |p| p == PassiveEffect::AllowSecondAttackWhileConditionShieldStadium).next().is_some()
                 {
                     let [lo, hi] = self.board[act].incarnation.to_le_bytes();
@@ -3035,7 +3042,11 @@ impl MatchState {
         {
             let mut attacks = ActionList::new();
             self.collect_legal_attacks(spec, seat, &mut attacks);
-            if !attacks.is_empty() {
+            if attacks
+                .as_slice()
+                .iter()
+                .any(|a| matches!(a, Action::Attack { attack_idx } if *attack_idx < 2))
+            {
                 self.scratch[crate::state::SECOND_ATTACK_STATE] = 1;
                 self.header.phase = Phase::Main as u8;
                 self.header.chooser = seat as u8;

@@ -333,7 +333,7 @@ fn host_energy_payments_bind_the_actual_attachment_and_track_remaining_units() {
         let payment = if moving {
             Instr::MoveHostEnergyUnitsToChosenBench { units: 2 }
         } else {
-            Instr::DiscardHostEnergyByUnits { min_units: 2 }
+            Instr::DiscardHostEnergyByUnits { min_units: 2, element: None, to_deck: false }
         };
         let pid = ProgramId(pool.programs.len() as u16);
         pool.programs.push(CompiledProgram::from_instrs(vec![], vec![payment, Instr::Halt]));

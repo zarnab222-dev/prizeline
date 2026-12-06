@@ -2238,7 +2238,8 @@ mod tests {
         let mut g = new_game(&board, &zones);
         let deck = g.view().own_deck_len;
         g.act(play);
-        assert_eq!(g.legal_actions(), [Action::Done, target(0), target(2)]);
+        // Official ruling: Janine's Secret Art requires choosing at least 1 Darkness Pokémon (1 or 2).
+        assert_eq!(g.legal_actions(), [target(0), target(2)]);
         assert!(g.opp_view().legal_actions.is_empty());
         let poisoned = |g: &Game, s: usize| {
             g.view().board[s].as_ref().unwrap().special_conditions & COND_POISONED != 0

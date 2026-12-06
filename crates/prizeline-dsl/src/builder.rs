@@ -1152,7 +1152,31 @@ impl ProgramBuilder {
     }
 
     pub fn discard_host_energy_by_units(&mut self, min_units: u8) -> &mut Self {
-        self.emit(Instr::DiscardHostEnergyByUnits { min_units })
+        self.emit(Instr::DiscardHostEnergyByUnits {
+            min_units,
+            element: None,
+            to_deck: false,
+        })
+    }
+
+    pub fn discard_host_element_energy_by_units(
+        &mut self,
+        min_units: u8,
+        element: Element,
+    ) -> &mut Self {
+        self.emit(Instr::DiscardHostEnergyByUnits {
+            min_units,
+            element: Some(element),
+            to_deck: false,
+        })
+    }
+
+    pub fn shuffle_host_energy_by_units_to_deck(&mut self, min_units: u8) -> &mut Self {
+        self.emit(Instr::DiscardHostEnergyByUnits {
+            min_units,
+            element: None,
+            to_deck: true,
+        })
     }
 
     pub fn move_host_energy_units_to_chosen_bench(&mut self, units: u8) -> &mut Self {

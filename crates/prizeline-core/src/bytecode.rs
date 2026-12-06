@@ -212,6 +212,11 @@ pub enum Condition {
         filter: CardFilter,
         min: u8,
     },
+    /// Effect host has at least `min` attached Energy units (optionally providing `element`).
+    HostEnergyUnitsAtLeast {
+        element: Option<Element>,
+        min: u8,
+    },
 }
 
 /// Reactive trigger timing windows (pinned to Standard2026_02 deferral semantics).
@@ -404,6 +409,8 @@ pub enum Instr {
     },
     DiscardHostEnergyByUnits {
         min_units: u8,
+        element: Option<Element>,
+        to_deck: bool,
     },
     MoveHostEnergyUnitsToChosenBench {
         units: u8,

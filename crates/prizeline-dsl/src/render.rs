@@ -141,6 +141,13 @@ pub fn render_condition(cond: Condition) -> String {
             "this creature has at least {min} attached {}",
             render_card_filter(filter)
         ),
+        Condition::HostEnergyUnitsAtLeast { element, min } => match element {
+            Some(e) => format!(
+                "this creature has at least {min} {} Energy units attached",
+                render_element(e)
+            ),
+            None => format!("this creature has at least {min} Energy units attached"),
+        },
     }
 }
 
@@ -551,7 +558,21 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
         Instr::DiscardOwnBoardEnergyFiltered { filter, board_filter, min, max } => format!(
             "Discard {min} to {max} {} attached to your {}.", render_card_filter(filter), render_board_filter(board_filter)
         ),
-        Instr::DiscardHostEnergyByUnits { min_units } => format!("Discard {min_units} Energy units from this creature."),
+        Instr::DiscardHostEnergyByUnits {
+            min_units,
+            element,
+            to_deck,
+        } => {
+            let verb = if to_deck { "Shuffle" } else { "Discard" };
+            let dest = if to_deck { " into the deck" } else { "" };
+            match element {
+                Some(e) => format!(
+                    "{verb} {min_units} {} Energy units from this creature{dest}.",
+                    render_element(e)
+                ),
+                None => format!("{verb} {min_units} Energy units from this creature{dest}."),
+            }
+        }
         Instr::MoveHostEnergyUnitsToChosenBench { units } => format!("Move {units} Energy units from this creature to one Benched creature."),
         Instr::MoveOppEnergyBetweenOppSlots => "Move one attached Energy between two opposing creatures.".into(),
         Instr::MoveAttachedEnergyFiltered { element } => format!("Move one Energy providing {} between two of your creatures.", render_element(element)),

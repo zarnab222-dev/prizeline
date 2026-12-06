@@ -1614,7 +1614,7 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
             | Instr::HealActive { amount: 0 }
             | Instr::HealBoard { amount: 0, .. }
             | Instr::HealBoardFiltered { amount: 0, .. }
-            | Instr::DiscardHostEnergyByUnits { min_units: 0 }
+            | Instr::DiscardHostEnergyByUnits { min_units: 0, .. }
             | Instr::MoveHostEnergyUnitsToChosenBench { units: 0 }
             | Instr::PlaceCountersOnEachOppSlot { counters: 0 }
             | Instr::SelfAttackDamage { damage: 0 }
