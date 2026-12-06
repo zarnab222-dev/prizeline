@@ -42,6 +42,9 @@ pub mod state;
 pub mod view;
 pub mod vm;
 
+#[cfg(test)]
+pub(crate) mod test_support;
+
 pub use bytecode::{
     BoardFilter, CompiledProgram, Condition, Instr, PickDest, PickZone, ProgramId, RelSeat,
     TriggerDef, TriggerKind,

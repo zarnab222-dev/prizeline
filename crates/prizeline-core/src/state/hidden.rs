@@ -2,6 +2,56 @@
 
 use super::*;
 
+#[inline]
+fn shuffle_hidden<T>(items: &mut [T], seed: u64, ctr: &mut u64) {
+    deterministic_shuffle(items, seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+}
+
+#[inline]
+fn sample_hidden_index(seed: u64, ctr: &mut u64, upper: u64) -> u64 {
+    keyed_bounded(seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr, upper)
+}
+
+/// Uniformly fill constrained slots from matching items, then shuffle the unchosen
+/// matches together with the non-matches. The input order within each partition
+/// and both seed offsets are part of the deterministic sampling contract.
+fn shuffle_with_required_matches<T: Copy + Default>(
+    items: &mut [T],
+    required: &[bool],
+    n_required: usize,
+    [matching_seed, rest_seed]: [u64; 2],
+    ctr: &mut u64,
+    mut matches: impl FnMut(T) -> bool,
+) {
+    debug_assert_eq!(items.len(), required.len());
+    let mut eligible = [T::default(); MAX_CARDS];
+    let mut rest = [T::default(); MAX_CARDS];
+    let (mut n_eligible, mut n_rest) = (0, 0);
+    for &item in items.iter() {
+        if matches(item) {
+            eligible[n_eligible] = item;
+            n_eligible += 1;
+        } else {
+            rest[n_rest] = item;
+            n_rest += 1;
+        }
+    }
+    debug_assert!(n_eligible >= n_required);
+    shuffle_hidden(&mut eligible[..n_eligible], matching_seed, ctr);
+
+    let unused = &eligible[n_required..n_eligible];
+    rest.copy_within(..n_rest, unused.len());
+    rest[..unused.len()].copy_from_slice(unused);
+    let rest = &mut rest[..n_rest + unused.len()];
+    shuffle_hidden(rest, rest_seed, ctr);
+
+    let mut matched = eligible[..n_required].iter().copied();
+    let mut other = rest.iter().copied();
+    for (item, &must_match) in items.iter_mut().zip(required) {
+        *item = if must_match { matched.next() } else { other.next() }.expect("one item per slot");
+    }
+}
+
 impl MatchState {
     /// Permute all cards hidden from `viewer`, respecting exact viewer-known constraints
     /// (known bottom-of-deck cards, active deck-search multiset, and kept setup opening
@@ -119,13 +169,7 @@ impl MatchState {
                 let total_sp = n_rev + n_hid;
                 debug_assert!(total_sp > 0);
                 if total_sp > 0 {
-                    let pos = keyed_bounded(
-                        perm_seed,
-                        0xDEAD_BEEF,
-                        RngDomain::DeckShuffle,
-                        &mut ctr,
-                        total_sp as u64,
-                    ) as usize;
+                    let pos = sample_hidden_index(perm_seed, &mut ctr, total_sp as u64) as usize;
                     let chosen = if pos < n_rev { rev_sp[pos] } else { hid_sp[pos - n_rev] };
                     let def_id = spec.def_id_of(chosen);
                     let card = cloned
@@ -157,13 +201,7 @@ impl MatchState {
                 cur = cloned.cards[cur as usize].next;
             }
             defs[..nd].sort_unstable();
-            let choice = keyed_bounded(
-                perm_seed.wrapping_add(37),
-                0xDEAD_BEEF,
-                RngDomain::DeckShuffle,
-                &mut ctr,
-                (nd + 1) as u64,
-            ) as usize;
+            let choice = sample_hidden_index(perm_seed.wrapping_add(37), &mut ctr, (nd + 1) as u64) as usize;
             let sampled = if choice == 0 {
                 NONE_U8
             } else {
@@ -382,61 +420,16 @@ impl MatchState {
             if n_hand_slots > 0
                 && let Some((filter, source_species, _)) = top_pick_filter
             {
-                let mut elig = [CardId(0); MAX_CARDS];
-                let mut inelig = [CardId(0); MAX_CARDS];
-                let (mut ne, mut ni) = (0usize, 0usize);
-                for &c in &split_hidden[..n_split] {
-                    if spec.def_of(c).matches_in(spec, filter, source_species) {
-                        elig[ne] = c;
-                        ne += 1;
-                    } else {
-                        inelig[ni] = c;
-                        ni += 1;
-                    }
-                }
-                debug_assert!(ne >= n_hand_slots);
-                deterministic_shuffle(
-                    &mut elig[..ne],
-                    perm_seed.wrapping_add(11),
-                    0xDEAD_BEEF,
-                    RngDomain::DeckShuffle,
-                    ctr,
-                );
-                let mut rest = [CardId(0); MAX_CARDS];
-                let mut nr = 0usize;
-                for &c in &elig[n_hand_slots..ne] {
-                    rest[nr] = c;
-                    nr += 1;
-                }
-                for &c in &inelig[..ni] {
-                    rest[nr] = c;
-                    nr += 1;
-                }
-                deterministic_shuffle(
-                    &mut rest[..nr],
-                    perm_seed.wrapping_add(17),
-                    0xDEAD_BEEF,
-                    RngDomain::DeckShuffle,
-                    ctr,
-                );
-                let (mut hi, mut ri) = (0usize, 0usize);
-                for k in 0..n_split {
-                    if split_is_hand[k] {
-                        split_hidden[k] = elig[hi];
-                        hi += 1;
-                    } else {
-                        split_hidden[k] = rest[ri];
-                        ri += 1;
-                    }
-                }
-            } else {
-                deterministic_shuffle(
+                shuffle_with_required_matches(
                     &mut split_hidden[..n_split],
-                    perm_seed.wrapping_add(11),
-                    0xDEAD_BEEF,
-                    RngDomain::DeckShuffle,
+                    &split_is_hand[..n_split],
+                    n_hand_slots,
+                    [perm_seed.wrapping_add(11), perm_seed.wrapping_add(17)],
                     ctr,
+                    |card| spec.def_of(card).matches_in(spec, filter, source_species),
                 );
+            } else {
+                shuffle_hidden(&mut split_hidden[..n_split], perm_seed.wrapping_add(11), ctr);
             }
         }
         // Shuffle each physically contiguous bottom-group run strictly within its own boundaries.
@@ -453,13 +446,7 @@ impl MatchState {
             if run_end - run_start > 1 {
                 bottom_hidden[run_start..run_end]
                     .sort_unstable_by_key(|&c| (spec.def_id_of(c), c.0));
-                deterministic_shuffle(
-                    &mut bottom_hidden[run_start..run_end],
-                    perm_seed.wrapping_add(7),
-                    0xDEAD_BEEF,
-                    RngDomain::DeckShuffle,
-                    ctr,
-                );
+                shuffle_hidden(&mut bottom_hidden[run_start..run_end], perm_seed.wrapping_add(7), ctr);
             }
             run_start = run_end;
         }
@@ -508,13 +495,7 @@ impl MatchState {
                     if is_active_slot(slot) { def.can_start_active() } else { def.is_basic_creature() && !def.enter_only_via_effect }
                 });
             let count = eligible.clone().count();
-            let choice = keyed_bounded(
-                perm_seed,
-                0xDEAD_BEEF,
-                RngDomain::DeckShuffle,
-                ctr,
-                count as u64,
-            );
+            let choice = sample_hidden_index(perm_seed, ctr, count as u64);
             let (index, &card) = eligible
                 .nth(choice as usize)
                 .expect("concealed Basic");
@@ -555,16 +536,16 @@ impl MatchState {
                 return 0;
             }
             if total_w <= u64::MAX as u128 {
-                return keyed_bounded(perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr, total_w as u64)
+                return sample_hidden_index(perm_seed, ctr, total_w as u64)
                     as u128;
             }
             let shift = 128 - total_w.leading_zeros();
             let hi_bits = shift - 64;
             let hi_bound = 1u64 << hi_bits;
             loop {
-                let hi = keyed_bounded(perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr, hi_bound);
-                let lo_hi = keyed_bounded(perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr, 1u64 << 32);
-                let lo_lo = keyed_bounded(perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr, 1u64 << 32);
+                let hi = sample_hidden_index(perm_seed, ctr, hi_bound);
+                let lo_hi = sample_hidden_index(perm_seed, ctr, 1u64 << 32);
+                let lo_lo = sample_hidden_index(perm_seed, ctr, 1u64 << 32);
                 let v = ((hi as u128) << 64) | ((lo_hi as u128) << 32) | (lo_lo as u128);
                 if v < total_w {
                     return v;
@@ -665,15 +646,15 @@ impl MatchState {
                 let (xp, xo, ks, ko) = picked;
                 let xr = eff_p - xp - xo;
                 let kr = n_h - ks - ko;
-                deterministic_shuffle(&mut u_sp[..nu_s], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
-                deterministic_shuffle(&mut u_oc[..nu_o], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
-                deterministic_shuffle(&mut u_nc[..nu_r], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                shuffle_hidden(&mut u_sp[..nu_s], perm_seed, ctr);
+                shuffle_hidden(&mut u_oc[..nu_o], perm_seed, ctr);
+                shuffle_hidden(&mut u_nc[..nu_r], perm_seed, ctr);
                 let mut prize_cards = [CardId(0); MAX_CARDS];
                 let mut np_c = 0usize;
                 for &c in &u_sp[..xp] { prize_cards[np_c] = c; np_c += 1; }
                 for &c in &u_oc[..xo] { prize_cards[np_c] = c; np_c += 1; }
                 for &c in &u_nc[..xr] { prize_cards[np_c] = c; np_c += 1; }
-                deterministic_shuffle(&mut prize_cards[..np_c], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                shuffle_hidden(&mut prize_cards[..np_c], perm_seed, ctr);
                 let mut rem_sp = [CardId(0); MAX_CARDS];
                 let mut rem_oc = [CardId(0); MAX_CARDS];
                 let mut rem_nc = [CardId(0); MAX_CARDS];
@@ -684,21 +665,21 @@ impl MatchState {
                 for &c in &s_oc[..ns_o] { rem_oc[nro] = c; nro += 1; }
                 for &c in &u_nc[xr..nu_r] { rem_nc[nrr] = c; nrr += 1; }
                 for &c in &s_nc[..ns_r] { rem_nc[nrr] = c; nrr += 1; }
-                deterministic_shuffle(&mut rem_sp[..nrs], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
-                deterministic_shuffle(&mut rem_oc[..nro], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
-                deterministic_shuffle(&mut rem_nc[..nrr], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                shuffle_hidden(&mut rem_sp[..nrs], perm_seed, ctr);
+                shuffle_hidden(&mut rem_oc[..nro], perm_seed, ctr);
+                shuffle_hidden(&mut rem_nc[..nrr], perm_seed, ctr);
                 let mut hand_cards = [CardId(0); MAX_CARDS];
                 let mut nh_c = 0usize;
                 for &c in &rem_sp[..ks] { hand_cards[nh_c] = c; nh_c += 1; }
                 for &c in &rem_oc[..ko] { hand_cards[nh_c] = c; nh_c += 1; }
                 for &c in &rem_nc[..kr] { hand_cards[nh_c] = c; nh_c += 1; }
-                deterministic_shuffle(&mut hand_cards[..nh_c], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                shuffle_hidden(&mut hand_cards[..nh_c], perm_seed, ctr);
                 let mut other_cards = [CardId(0); MAX_CARDS];
                 let mut no_c = 0usize;
                 for &c in &rem_sp[ks..nrs] { other_cards[no_c] = c; no_c += 1; }
                 for &c in &rem_oc[ko..nro] { other_cards[no_c] = c; no_c += 1; }
                 for &c in &rem_nc[kr..nrr] { other_cards[no_c] = c; no_c += 1; }
-                deterministic_shuffle(&mut other_cards[..no_c], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                shuffle_hidden(&mut other_cards[..no_c], perm_seed, ctr);
                 let (mut pi, mut hi, mut oi) = (0usize, 0usize, 0usize);
                 for h in 0..n_hidden {
                     if track_prizes && is_prize_pos[h] {
@@ -713,7 +694,7 @@ impl MatchState {
                     }
                 }
             } else {
-                deterministic_shuffle(pool, perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                shuffle_hidden(pool, perm_seed, ctr);
             }
         } else if let Some((hfilter, _, hsrc)) = hand_con
             && hand_need > 0
@@ -831,13 +812,13 @@ impl MatchState {
                     }
                 }
                 let (cx, ck) = chosen;
-                deterministic_shuffle(&mut u_elig[..n_ue], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
-                deterministic_shuffle(&mut u_inelig[..n_ui], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                shuffle_hidden(&mut u_elig[..n_ue], perm_seed, ctr);
+                shuffle_hidden(&mut u_inelig[..n_ui], perm_seed, ctr);
                 let mut prize_cards = [CardId(0); MAX_CARDS];
                 let mut np_c = 0usize;
                 for &c in &u_elig[..cx] { prize_cards[np_c] = c; np_c += 1; }
                 for &c in &u_inelig[..eff_p - cx] { prize_cards[np_c] = c; np_c += 1; }
-                deterministic_shuffle(&mut prize_cards[..np_c], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                shuffle_hidden(&mut prize_cards[..np_c], perm_seed, ctr);
                 let mut np_elig = [CardId(0); MAX_CARDS];
                 let mut np_inelig = [CardId(0); MAX_CARDS];
                 let (mut npe, mut npi) = (0usize, 0usize);
@@ -845,18 +826,18 @@ impl MatchState {
                 for &c in &s_elig[..n_se] { np_elig[npe] = c; npe += 1; }
                 for &c in &u_inelig[eff_p - cx..n_ui] { np_inelig[npi] = c; npi += 1; }
                 for &c in &s_inelig[..n_si] { np_inelig[npi] = c; npi += 1; }
-                deterministic_shuffle(&mut np_elig[..npe], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
-                deterministic_shuffle(&mut np_inelig[..npi], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                shuffle_hidden(&mut np_elig[..npe], perm_seed, ctr);
+                shuffle_hidden(&mut np_inelig[..npi], perm_seed, ctr);
                 let mut hand_cards = [CardId(0); MAX_CARDS];
                 let mut nh_c = 0usize;
                 for &c in &np_elig[..ck] { hand_cards[nh_c] = c; nh_c += 1; }
                 for &c in &np_inelig[..n_h - ck] { hand_cards[nh_c] = c; nh_c += 1; }
-                deterministic_shuffle(&mut hand_cards[..nh_c], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                shuffle_hidden(&mut hand_cards[..nh_c], perm_seed, ctr);
                 let mut other_cards = [CardId(0); MAX_CARDS];
                 let mut no_c = 0usize;
                 for &c in &np_elig[ck..npe] { other_cards[no_c] = c; no_c += 1; }
                 for &c in &np_inelig[n_h - ck..npi] { other_cards[no_c] = c; no_c += 1; }
-                deterministic_shuffle(&mut other_cards[..no_c], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                shuffle_hidden(&mut other_cards[..no_c], perm_seed, ctr);
                 let (mut pi, mut hi, mut oi) = (0usize, 0usize, 0usize);
                 for h in 0..n_hidden {
                     if let Some((hp, hc)) = chosen_held && h == hp {
@@ -873,7 +854,7 @@ impl MatchState {
                     }
                 }
             } else {
-                deterministic_shuffle(pool, perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+                shuffle_hidden(pool, perm_seed, ctr);
             }
         } else if n_p > 0 && n_s_init > 0 && n_filt > 0
             && let Some((filter, source_species, _)) = top_pick_filter
@@ -907,15 +888,15 @@ impl MatchState {
                 x_lo
             } else {
                 let target = if total_w <= u64::MAX as u128 {
-                    keyed_bounded(perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr, total_w as u64)
+                    sample_hidden_index(perm_seed, ctr, total_w as u64)
                         as u128
                 } else {
                     let shift = 128 - total_w.leading_zeros();
                     let hi_bits = shift - 64;
                     let hi_bound = 1u64 << hi_bits;
                     loop {
-                        let hi = keyed_bounded(perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr, hi_bound);
-                        let lo = keyed_bounded(perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr, u64::MAX);
+                        let hi = sample_hidden_index(perm_seed, ctr, hi_bound);
+                        let lo = sample_hidden_index(perm_seed, ctr, u64::MAX);
                         let v = ((hi as u128) << 64) | (lo as u128);
                         if v < total_w {
                             break v;
@@ -933,24 +914,24 @@ impl MatchState {
                 }
                 res
             };
-            deterministic_shuffle(&mut u_elig[..n_ue], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
-            deterministic_shuffle(&mut u_inelig[..n_ui], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+            shuffle_hidden(&mut u_elig[..n_ue], perm_seed, ctr);
+            shuffle_hidden(&mut u_inelig[..n_ui], perm_seed, ctr);
             let mut prize_cards = [CardId(0); MAX_CARDS];
             let mut np_c = 0usize;
             for &c in &u_elig[..chosen_x] { prize_cards[np_c] = c; np_c += 1; }
             for &c in &u_inelig[..n_p - chosen_x] { prize_cards[np_c] = c; np_c += 1; }
-            deterministic_shuffle(&mut prize_cards[..np_c], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+            shuffle_hidden(&mut prize_cards[..np_c], perm_seed, ctr);
             let mut np_elig = [CardId(0); MAX_CARDS];
             let mut n_npe = 0usize;
             for &c in &u_elig[chosen_x..n_ue] { np_elig[n_npe] = c; n_npe += 1; }
             for &c in &s_elig[..n_se] { np_elig[n_npe] = c; n_npe += 1; }
-            deterministic_shuffle(&mut np_elig[..n_npe], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+            shuffle_hidden(&mut np_elig[..n_npe], perm_seed, ctr);
             let mut rest_np = [CardId(0); MAX_CARDS];
             let mut n_rnp = 0usize;
             for &c in &np_elig[n_filt..n_npe] { rest_np[n_rnp] = c; n_rnp += 1; }
             for &c in &u_inelig[n_p - chosen_x..n_ui] { rest_np[n_rnp] = c; n_rnp += 1; }
             for &c in &s_inelig[..n_si] { rest_np[n_rnp] = c; n_rnp += 1; }
-            deterministic_shuffle(&mut rest_np[..n_rnp], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+            shuffle_hidden(&mut rest_np[..n_rnp], perm_seed, ctr);
             let (mut pi, mut fi, mut ri) = (0usize, 0usize, 0usize);
             for h in 0..n_hidden {
                 if is_prize_pos[h] {
@@ -995,13 +976,7 @@ impl MatchState {
                 let w_s = n_u as u64;
                 let w_u = (n_u - n_p) as u64;
                 let total_w = (elig_s as u64) * w_s + (elig_u as u64) * w_u;
-                let pick = keyed_bounded(
-                    perm_seed,
-                    0xDEAD_BEEF,
-                    RngDomain::DeckShuffle,
-                    ctr,
-                    total_w,
-                );
+                let pick = sample_hidden_index(perm_seed, ctr, total_w);
                 if pick < (elig_s as u64) * w_s {
                     let nth = (pick / w_s) as usize;
                     let (pos, &card) = starred[..n_s]
@@ -1026,13 +1001,7 @@ impl MatchState {
                     chosen_held = Some((hpos, card));
                 }
             }
-            deterministic_shuffle(
-                &mut unstarred[..n_u],
-                perm_seed,
-                0xDEAD_BEEF,
-                RngDomain::DeckShuffle,
-                ctr,
-            );
+            shuffle_hidden(&mut unstarred[..n_u], perm_seed, ctr);
             let mut non_prize = [CardId(0); MAX_CARDS];
             let mut n_np = 0usize;
             for &c in &unstarred[n_p..n_u] {
@@ -1043,13 +1012,7 @@ impl MatchState {
                 non_prize[n_np] = c;
                 n_np += 1;
             }
-            deterministic_shuffle(
-                &mut non_prize[..n_np],
-                perm_seed,
-                0xDEAD_BEEF,
-                RngDomain::DeckShuffle,
-                ctr,
-            );
+            shuffle_hidden(&mut non_prize[..n_np], perm_seed, ctr);
             let (mut p_idx, mut np_idx) = (0usize, 0usize);
             for h in 0..n_hidden {
                 if let Some((hpos, card)) = chosen_held
@@ -1076,13 +1039,7 @@ impl MatchState {
                         && self.held_energy_has_destination(spec, def)
             };
             let count = pool.iter().copied().filter(eligible).count();
-            let choice = keyed_bounded(
-                perm_seed,
-                0xDEAD_BEEF,
-                RngDomain::DeckShuffle,
-                ctr,
-                count as u64,
-            );
+            let choice = sample_hidden_index(perm_seed, ctr, count as u64);
             let (sample, _) = pool
                 .iter()
                 .enumerate()
@@ -1090,48 +1047,17 @@ impl MatchState {
                 .nth(choice as usize)
                 .expect("held card is eligible");
             pool.swap(sample, n_hidden - 1);
-            deterministic_shuffle(
-                &mut pool[..n_hidden - 1],
-                perm_seed,
-                0xDEAD_BEEF,
-                RngDomain::DeckShuffle,
-                ctr,
-            );
+            shuffle_hidden(&mut pool[..n_hidden - 1], perm_seed, ctr);
             pool.swap(index, n_hidden - 1);
         } else if n_filt > 0
             && let Some((filter, source_species, _)) = top_pick_filter
         {
-            let mut elig = [CardId(0); MAX_CARDS];
-            let mut inelig = [CardId(0); MAX_CARDS];
-            let (mut ne, mut ni) = (0usize, 0usize);
-            for &c in pool.iter() {
-                if spec.def_of(c).matches_filter_from(filter, source_species) {
-                    elig[ne] = c;
-                    ne += 1;
-                } else {
-                    inelig[ni] = c;
-                    ni += 1;
-                }
-            }
-            debug_assert!(ne >= n_filt);
-            deterministic_shuffle(&mut elig[..ne], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
-            let mut rest = [CardId(0); MAX_CARDS];
-            let mut nr = 0usize;
-            for &c in &elig[n_filt..ne] { rest[nr] = c; nr += 1; }
-            for &c in &inelig[..ni] { rest[nr] = c; nr += 1; }
-            deterministic_shuffle(&mut rest[..nr], perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
-            let (mut fi, mut ri) = (0usize, 0usize);
-            for h in 0..n_hidden {
-                if is_filtered_pick_pos[h] {
-                    pool[h] = elig[fi];
-                    fi += 1;
-                } else {
-                    pool[h] = rest[ri];
-                    ri += 1;
-                }
-            }
+            shuffle_with_required_matches(
+                pool, &is_filtered_pick_pos[..n_hidden], n_filt, [perm_seed; 2], ctr,
+                |card| spec.def_of(card).matches_filter_from(filter, source_species),
+            );
         } else {
-            deterministic_shuffle(pool, perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
+            shuffle_hidden(pool, perm_seed, ctr);
         }
 
         if let Some(i) = setup_hand.filter(|_| !self.board[active_slot(opp)].is_occupied()) {
@@ -1149,13 +1075,7 @@ impl MatchState {
                     .iter()
                     .any(|&c| spec.def_of(c).can_start_active())
                 {
-                    deterministic_shuffle(
-                        pool,
-                        perm_seed,
-                        0xDEAD_BEEF,
-                        RngDomain::DeckShuffle,
-                        ctr,
-                    );
+                    shuffle_hidden(pool, perm_seed, ctr);
                 }
             }
         }
@@ -1225,23 +1145,16 @@ impl MatchState {
                         }
                     }
                     debug_assert!(n_sc > 0, "must have eligible hidden partner for partial split");
-                    let pick = keyed_bounded(
-                        perm_seed.wrapping_add(29),
-                        0xDEAD_BEEF,
-                        RngDomain::DeckShuffle,
-                        ctr,
-                        n_sc as u64,
-                    ) as usize;
+                    let pick = sample_hidden_index(perm_seed.wrapping_add(29), ctr, n_sc as u64) as usize;
                     hidden.swap(p_idx, swap_cands[pick]);
                     cur_hid_elig += 1;
                 }
             }
-            let mut members = [(CardId(0), 0u8, 0u8); MAX_CARDS];
             let mut nm = 0usize;
             for j in 0..n_partial_pub {
                 let c = partial_pub[j];
                 let m = self.cards[c.0 as usize].reveal_mask;
-                members[nm] = (c, m, partial_pub_flag[j]);
+                partial_out[nm] = (c, m, partial_pub_flag[j]);
                 nm += 1;
             }
             let strip_bits = REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_KNOWN_NOT_PRIZE;
@@ -1249,72 +1162,23 @@ impl MatchState {
             for j in 0..n_partial_hid {
                 let c = hidden[partial_hid_idx[j]];
                 let keep_np = self.cards[c.0 as usize].reveal_mask & strip_bits;
-                members[nm] = (c, opp_mask | keep_np, partial_hid_flag[j]);
+                partial_out[nm] = (c, opp_mask | keep_np, partial_hid_flag[j]);
                 nm += 1;
             }
-            members[..nm].sort_unstable_by_key(|&(c, _, _)| (spec.def_id_of(c), c.0));
+            partial_out[..nm].sort_unstable_by_key(|&(c, _, _)| (spec.def_id_of(c), c.0));
             if n_hand > 0
                 && let Some((filter, source_species, _)) = top_pick_filter
             {
-                let mut elig = [(CardId(0), 0u8, 0u8); MAX_CARDS];
-                let mut inelig = [(CardId(0), 0u8, 0u8); MAX_CARDS];
-                let (mut ne, mut ni) = (0usize, 0usize);
-                for &entry in &members[..nm] {
-                    if spec
-                        .def_of(entry.0)
-                        .matches_in(spec, filter, source_species)
-                    {
-                        elig[ne] = entry;
-                        ne += 1;
-                    } else {
-                        inelig[ni] = entry;
-                        ni += 1;
-                    }
-                }
-                debug_assert!(ne >= n_hand);
-                deterministic_shuffle(
-                    &mut elig[..ne],
-                    perm_seed.wrapping_add(19),
-                    0xDEAD_BEEF,
-                    RngDomain::DeckShuffle,
+                shuffle_with_required_matches(
+                    &mut partial_out[..nm],
+                    &partial_slot_is_hand[..n_partial_slots],
+                    n_hand,
+                    [perm_seed.wrapping_add(19), perm_seed.wrapping_add(23)],
                     ctr,
+                    |(card, _, _)| spec.def_of(card).matches_in(spec, filter, source_species),
                 );
-                let mut rest = [(CardId(0), 0u8, 0u8); MAX_CARDS];
-                let mut nr = 0usize;
-                for &e in &elig[n_hand..ne] {
-                    rest[nr] = e;
-                    nr += 1;
-                }
-                for &e in &inelig[..ni] {
-                    rest[nr] = e;
-                    nr += 1;
-                }
-                deterministic_shuffle(
-                    &mut rest[..nr],
-                    perm_seed.wrapping_add(23),
-                    0xDEAD_BEEF,
-                    RngDomain::DeckShuffle,
-                    ctr,
-                );
-                let (mut hi, mut ri) = (0usize, 0usize);
-                for k in 0..n_partial_slots {
-                    if partial_slot_is_hand[k] {
-                        partial_out[k] = elig[hi];
-                        hi += 1;
-                    } else {
-                        partial_out[k] = rest[ri];
-                        ri += 1;
-                    }
-                }
             } else {
-                deterministic_shuffle(
-                    &mut members[..nm],
-                    perm_seed.wrapping_add(19),
-                    0xDEAD_BEEF,
-                    RngDomain::DeckShuffle,
-                    ctr,
-                );
-                partial_out[..nm].copy_from_slice(&members[..nm]);
+                shuffle_hidden(&mut partial_out[..nm], perm_seed.wrapping_add(19), ctr);
             }
         }
         let mut replacements = hidden[..n_hidden].iter();
@@ -1370,13 +1234,7 @@ impl MatchState {
                         if run_len > 1 {
                             run_cards[..run_len]
                                 .sort_unstable_by_key(|&(c, _, _)| (spec.def_id_of(c), c.0));
-                            deterministic_shuffle(
-                                &mut run_cards[..run_len],
-                                perm_seed.wrapping_add(13),
-                                0xDEAD_BEEF,
-                                RngDomain::DeckShuffle,
-                                ctr,
-                            );
+                            shuffle_hidden(&mut run_cards[..run_len], perm_seed.wrapping_add(13), ctr);
                         }
                         for &(card, out_mask, out_group) in &run_cards[..run_len] {
                             self.cards[card.0 as usize].flags = out_group;

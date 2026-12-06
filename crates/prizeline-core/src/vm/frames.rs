@@ -11,6 +11,11 @@ impl MatchState {
         top.stage = 0;
     }
 
+    pub(super) fn run_next_vm_instruction(&mut self, spec: &MatchSpec) {
+        self.advance_vm_pc();
+        self.run_vm_loop(spec);
+    }
+
     pub(super) fn set_vm_pc(&mut self, target_pc: u16) {
         let top = self.top_frame_mut().expect("vm frame");
         top.pc = target_pc;
@@ -67,9 +72,7 @@ impl MatchState {
                     flags: [0, 0, 0, context as u8, 0, 0, 0, 0],
                     ..Frame32::default()
                 });
-                self.header.chooser = self.active_seat() as u8;
-                self.header.phase = Phase::AwaitPrompt as u8;
-                self.header.prompt_kind = PromptKind::ChooseTrigger as u8;
+                self.await_prompt(self.active_seat(), PromptKind::ChooseTrigger);
                 return false;
             }
             let trig = self.pop_deferred_trigger().unwrap();
@@ -160,9 +163,7 @@ impl MatchState {
                 f.flags[2] = definition.named_group_bit.unwrap_or(NONE_U8);
                 f.flags[3] = context as u8;
                 self.push_frame(f);
-                self.header.chooser = trig.actor_seat as u8;
-                self.header.prompt_kind = PromptKind::VmConfirmTrigger as u8;
-                self.header.phase = Phase::AwaitPrompt as u8;
+                self.await_prompt(trig.actor_seat, PromptKind::VmConfirmTrigger);
                 return false;
             }
 
@@ -231,46 +232,6 @@ impl MatchState {
         window: KoWindow,
         resume_tag: ResumeTag,
     ) -> bool {
-        let p0_no_board = !self.board[active_slot(Seat::P0)].is_occupied()
-            && self.bench_count(Seat::P0) == 0;
-        let p1_no_board = !self.board[active_slot(Seat::P1)].is_occupied()
-            && self.bench_count(Seat::P1) == 0;
-        if p0_no_board || p1_no_board {
-            let outcome = if p1_no_board && !p0_no_board {
-                MatchOutcome::Winner(Seat::P0)
-            } else if p0_no_board && !p1_no_board {
-                MatchOutcome::Winner(Seat::P1)
-            } else if self.header.turn_limit == 0 {
-                MatchOutcome::SuddenDeathTiebreak
-            } else {
-                MatchOutcome::Draw
-            };
-            self.set_terminal(outcome);
-            return true;
-        }
-        let mut mask = 0u8;
-        for seat in [Seat::P0, Seat::P1] {
-            if !self.board[active_slot(seat)].is_occupied() && self.bench_count(seat) > 0 {
-                mask |= 1 << (seat as u8);
-            }
-        }
-        if mask != 0 {
-            let active = self.active_seat();
-            let first_promoter = match window {
-                KoWindow::Main => active,
-                KoWindow::Attack | KoWindow::Checkup => active.opponent(),
-            };
-            self.header.pending_promote_mask = mask;
-            let mut frame = Frame32 {
-                actor_seat: first_promoter as u8,
-                resume_tag: resume_tag as u8,
-                ..Frame32::default()
-            };
-            frame.flags[0] = first_promoter as u8;
-            self.push_frame(frame);
-            self.continue_pending_promotions_or_resume(spec);
-            return true;
-        }
-        false
+        self.resolve_victory_or_promotions(spec, window, resume_tag, [false; 2])
     }
 }

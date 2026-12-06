@@ -29,10 +29,8 @@ mod m7b_passives {
         let mut st = ready_main_state(&spec, 1);
         st.board[0].turn_entered = 1;
         let bench = move_def_deck_to_bench(&mut st, &spec, Seat::P0, CardDefId(0));
-        st.apply_action(&spec, Action::Attack { attack_idx: 0 })
-            .unwrap();
-        st.apply_action(&spec, Action::ChooseSlot { slot: bench as u8 })
-            .unwrap();
+        act(&mut st, &spec, Action::Attack { attack_idx: 0 });
+        act(&mut st, &spec, choose_slot(bench as u8));
 
         assert!(
             st.player_view(&spec, Seat::P0)
@@ -42,22 +40,16 @@ mod m7b_passives {
         assert!(st.player_view(&spec, Seat::P1).own_revealed.is_empty());
         assert_eq!(
             st.legal_actions(&spec).as_slice(),
-            &[Action::Done, Action::ChooseCardDef { def_id: CardDefId(1) }]
+            &[Action::Done, choose_def(1)]
         );
         verify_public(&st, &spec);
         let mut declined = st.snapshot();
-        declined.apply_action(&spec, Action::Done).unwrap();
+        act(&mut declined, &spec, Action::Done);
         assert_eq!(declined.header.chance_kind, ChanceKind::ShuffleDeck as u8);
         assert_eq!(declined.evo_depth(bench), 0);
         verify_public(&declined, &spec);
 
-        st.apply_action(
-            &spec,
-            Action::ChooseCardDef {
-                def_id: CardDefId(1),
-            },
-        )
-        .unwrap();
+        act(&mut st, &spec, choose_def(1));
         assert_eq!(st.evo_depth(0), 0);
         assert_eq!(st.evo_depth(bench), 1);
         assert_eq!(
@@ -65,7 +57,7 @@ mod m7b_passives {
             CardDefId(1)
         );
         assert_eq!(st.header.chance_kind, ChanceKind::ShuffleDeck as u8);
-        st.apply_chance(&spec, 0).unwrap();
+        resolve_chance(&mut st, &spec, 0);
         verify_public(&st, &spec);
     }
 
@@ -114,7 +106,7 @@ mod m7b_passives {
         };
         assert!(st.legal_actions(&spec).contains(&attach(0)));
         assert!(!st.legal_actions(&spec).contains(&attach(bench as u8)));
-        st.apply_action(&spec, attach(0)).unwrap();
+        act(&mut st, &spec, attach(0));
         attach_from_deck(&mut st, &spec, Seat::P0, 2, 0);
         let pool = st.attached_energy_pool(&spec, 0);
         for cost in [
@@ -136,14 +128,7 @@ mod m7b_passives {
         assert!(st.energy_provides_element(&spec, 0, energy, Psychic));
         assert!(!st.energy_provides_element(&spec, 0, energy, Fire));
         move_def_deck_to_hand(&mut st, &spec, Seat::P0, CardDefId(6));
-        st.apply_action(
-            &spec,
-            Action::Evolve {
-                def_id: CardDefId(6),
-                slot: 0,
-            },
-        )
-        .unwrap();
+        act(&mut st, &spec, Action::Evolve { def_id: CardDefId(6), slot: 0 });
         assert_eq!(st.cards[energy.0 as usize].zone, Zone::Discard as u8);
         assert_eq!(st.attached_energy_units(&spec, 0), 1);
         verify_public(&st, &spec);
@@ -151,16 +136,13 @@ mod m7b_passives {
 
     #[test]
     fn restricted_attachment_picks_only_accepted_card_host_pairs() {
-        let mut spec = expansion_spec(vec![Instr::PickFromZone {
-            zone_owner: RelSeat::Actor,
-            src: PickZone::Deck,
-            filter: CardFilter::AnyEnergy,
-            min: 1,
-            max: 1,
-            distinct_elements: false,
-            dest: PickDest::AttachToChosenActorSlots,
-            reveal_public: false,
-        }]);
+        let mut spec = expansion_spec(vec![pick_from_zone(
+            PickZone::Deck,
+            CardFilter::AnyEnergy,
+            1..=1,
+            PickDest::AttachToChosenActorSlots,
+            RevealPick::Private,
+        )]);
         spec.card_defs[4].energy_provision = EnergyProvision::TraitRestrictedDual {
             trait_mask: 1 << 27,
             elem_a: Element::Darkness,
@@ -169,47 +151,32 @@ mod m7b_passives {
         let mut st = ready_main_state(&spec, 3);
         let bench = move_def_deck_to_bench(&mut st, &spec, Seat::P0, CardDefId(1));
         run_main_program(&mut st, &spec);
-        st.apply_action(
-            &spec,
-            Action::ChooseCardDef {
-                def_id: CardDefId(4),
-            },
-        )
-        .unwrap();
+        act(&mut st, &spec, choose_def(4));
         assert!(
             st.legal_actions(&spec)
-                .contains(&Action::ChooseSlot { slot: 0 })
+                .contains(&choose_slot(0))
         );
         assert!(
             !st.legal_actions(&spec)
-                .contains(&Action::ChooseSlot { slot: bench as u8 })
+                .contains(&choose_slot(bench as u8))
         );
         verify_public(&st, &spec);
-        st.apply_action(&spec, Action::ChooseSlot { slot: 0 })
-            .unwrap();
+        act(&mut st, &spec, choose_slot(0));
         verify_public(&st, &spec);
         spec.programs[0].instrs[0] = Instr::MoveAttachedEnergy { basic_only: false };
         let mut incompatible = st.snapshot();
         run_main_program(&mut incompatible, &spec);
-        selection_step(&mut incompatible, &spec, Action::ChooseSlot { slot: 0 });
-        selection_step(&mut incompatible, &spec, Action::ChooseCardDef { def_id: CardDefId(4) });
-        selection_step(&mut incompatible, &spec, Action::ChooseSlot { slot: bench as u8 });
+        selection_step(&mut incompatible, &spec, choose_slot(0));
+        selection_step(&mut incompatible, &spec, choose_def(4));
+        selection_step(&mut incompatible, &spec, choose_slot(bench as u8));
         assert!(!incompatible.slot_has_attached_energy(&spec, bench, true));
         assert_eq!(incompatible.piles[discard_pile(Seat::P0)].len, 1);
         verify_public(&incompatible, &spec);
         spec.card_defs[1].trait_mask = 1 << 27;
         run_main_program(&mut st, &spec);
-        st.apply_action(&spec, Action::ChooseSlot { slot: 0 })
-            .unwrap();
-        st.apply_action(
-            &spec,
-            Action::ChooseCardDef {
-                def_id: CardDefId(4),
-            },
-        )
-        .unwrap();
-        st.apply_action(&spec, Action::ChooseSlot { slot: bench as u8 })
-            .unwrap();
+        act(&mut st, &spec, choose_slot(0));
+        act(&mut st, &spec, choose_def(4));
+        act(&mut st, &spec, choose_slot(bench as u8));
         assert!(st.slot_has_attached_energy(&spec, bench, true));
         verify_public(&st, &spec);
     }
@@ -242,7 +209,7 @@ mod m7b_passives {
 
     #[test]
     fn multi_unit_payments_allow_one_unit_from_each_selected_card() {
-        let choose = |id| Action::ChooseCardDef { def_id: CardDefId(id) };
+        let choose = |id| choose_def(id);
         for moving in [false, true] {
             for target in [2, 8] {
                 let mut spec = expansion_spec(vec![if moving {
@@ -263,7 +230,7 @@ mod m7b_passives {
                 }
                 run_main_program(&mut st, &spec);
                 if moving {
-                    selection_step(&mut st, &spec, Action::ChooseSlot { slot: bench as u8 });
+                    selection_step(&mut st, &spec, choose_slot(bench as u8));
                 }
                 selection_step(&mut st, &spec, choose(4));
                 assert_eq!(st.prompt_remaining_energy_cards(&spec), Some(target - 1));
@@ -388,7 +355,7 @@ mod m7b_passives {
         spec.card_defs[0].passive = PassiveEffect::ExtraPoisonCheckupWhileActive { counters: 5 };
         spec.card_defs[1].passive = PassiveEffect::CheckupPlaceCountersOnAbilities { counters: 1 };
         st.apply_special_condition(&spec, 9, COND_POISONED);
-        st.apply_action(&spec, Action::EndTurn).unwrap();
+        act(&mut st, &spec, Action::EndTurn);
         assert_eq!(st.board[9].damage, 80);
         assert_eq!(st.board[0].damage, 20);
         assert_eq!(st.board[bench].damage + st.board[own].damage, 0);
@@ -466,7 +433,7 @@ mod m7b_passives {
         spec.card_defs[0].passive = PassiveEffect::None;
         spec.card_defs[3].passive = PassiveEffect::None;
         assert!(st.legal_actions(&spec).contains(&tool));
-        st.apply_action(&spec, inherited).unwrap();
+        act(&mut st, &spec, inherited);
         assert_eq!(st.board[9].damage, 20);
         verify_public(&st, &spec);
     }
@@ -490,22 +457,12 @@ mod m7b_passives {
         let mut st = ready_main_state(&spec, 3);
         let bench = move_def_deck_to_bench(&mut st, &spec, Seat::P0, CardDefId(1));
         attach_from_deck(&mut st, &spec, Seat::P0, 4, 0);
-        st.apply_action(&spec, Action::Attack { attack_idx: 0 })
-            .unwrap();
-        if st.legal_actions(&spec).contains(&Action::ChooseCardDef {
-            def_id: CardDefId(4),
-        }) {
-            st.apply_action(
-                &spec,
-                Action::ChooseCardDef {
-                    def_id: CardDefId(4),
-                },
-            )
-            .unwrap();
+        act(&mut st, &spec, Action::Attack { attack_idx: 0 });
+        if st.legal_actions(&spec).contains(&choose_def(4)) {
+            act(&mut st, &spec, choose_def(4));
         }
         assert_eq!(st.piles[discard_pile(Seat::P0)].len, 1);
-        st.apply_action(&spec, Action::ChooseSlot { slot: bench as u8 })
-            .unwrap();
+        act(&mut st, &spec, choose_slot(bench as u8));
         assert!(st.slot_has_attached_energy(&spec, bench, true));
         assert!(!st.slot_has_attached_energy(&spec, 0, true));
         verify_public(&st, &spec);

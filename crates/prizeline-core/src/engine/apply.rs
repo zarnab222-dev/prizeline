@@ -219,9 +219,7 @@ impl MatchState {
                             resume_tag: ResumeTag::TrainerHammerDiscardSlot as u8,
                             ..Frame32::default()
                         });
-                        self.header.chooser = seat as u8;
-                        self.header.prompt_kind = PromptKind::ChooseOpponentEnergyDiscard as u8;
-                        self.header.phase = Phase::AwaitPrompt as u8;
+                        self.await_prompt(seat, PromptKind::ChooseOpponentEnergyDiscard);
                     } else {
                         self.header.phase = Phase::Main as u8;
                     }
@@ -388,12 +386,7 @@ impl MatchState {
                     Some(TrainerKind::Supporter) => {
                         self.header.flags[seat as usize] |= SEAT_FLAG_SUPPORTER_PLAYED;
                         self.set_played_supporter_traits(def.trait_mask);
-                        self.push_pile_back(
-                            discard_pile(seat),
-                            cid,
-                            Zone::Discard,
-                            REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
-                        );
+                        self.push_discard(seat, cid);
                         if let Some(pid) = def.trainer_program {
                             self.start_vm_program(
                                 spec,
@@ -410,12 +403,7 @@ impl MatchState {
                         }
                     }
                     Some(TrainerKind::Item) => {
-                        self.push_pile_back(
-                            discard_pile(seat),
-                            cid,
-                            Zone::Discard,
-                            REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
-                        );
+                        self.push_discard(seat, cid);
                         if let Some(pid) = def.trainer_program {
                             self.start_vm_program(
                                 spec,
@@ -489,10 +477,7 @@ impl MatchState {
                     };
                     frame.flags[0] = attack_idx;
                     self.push_frame(frame);
-                    self.header.phase = Phase::AwaitChance as u8;
-                    self.header.prompt_kind = PromptKind::None as u8;
-                    self.header.chance_kind = ChanceKind::CoinFlipConfusedAttack as u8;
-                    self.header.chance_outcomes = 2;
+                    self.await_chance(ChanceKind::CoinFlipConfusedAttack, 2);
                 } else {
                     self.begin_attack_execution(spec, seat, attack_idx as usize);
                 }
@@ -538,9 +523,7 @@ impl MatchState {
                 frame.flags[0] = bench_slot;
                 frame.flags[1] = remaining;
                 self.push_frame(frame);
-                self.header.chooser = seat as u8;
-                self.header.prompt_kind = PromptKind::ChooseRetreatEnergy as u8;
-                self.header.phase = Phase::AwaitPrompt as u8;
+                self.await_prompt(seat, PromptKind::ChooseRetreatEnergy);
                 return;
             }
             // Fast path: all attached energy cards are identical.
@@ -550,12 +533,7 @@ impl MatchState {
             let amt = self.energy_units(spec, act, e_cid).1;
             self.detach_card_from_slot(act, e_cid);
             let e_owner = Seat::from_u8(self.cards[e_cid.0 as usize].owner);
-            self.push_pile_back(
-                discard_pile(e_owner),
-                e_cid,
-                Zone::Discard,
-                REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
-            );
+            self.push_discard(e_owner, e_cid);
             remaining = remaining.saturating_sub(amt);
         }
         self.switch_in_play(spec, seat, bench_slot as usize);
@@ -585,85 +563,46 @@ impl MatchState {
                 };
                 frame.flags[0] = count;
                 self.push_frame(frame);
-                self.header.phase = Phase::AwaitChance as u8;
-                self.header.prompt_kind = PromptKind::None as u8;
-                self.header.chance_kind = ChanceKind::ShuffleDeck as u8;
-                self.header.chance_outcomes = 1;
+                self.await_chance(ChanceKind::ShuffleDeck, 1);
             }
             SimpleEffect::SearchDeckToHand {
                 filter,
                 min_count,
                 max_count,
-                reveal_public,
-            } => {
-                let (tag, param) = encode_filter(filter);
-                let mut frame = Frame32 {
-                    actor_seat: seat as u8,
-                    resume_tag: ResumeTag::DeckSearchHand as u8,
-                    ..Frame32::default()
-                };
-                frame.flags[0] = tag;
-                frame.flags[1] = max_count;
-                frame.flags[2] = min_count;
-                frame.flags[3] = u8::from(reveal_public);
-                frame.regs[1] = param as u16;
-                frame.regs[2] = (param >> 16) as u16;
-                frame.source_card = source.0;
-                self.push_frame(frame);
-                self.mark_deck_multiset_known(seat);
-                self.header.chooser = seat as u8;
-                self.header.prompt_kind = PromptKind::ChooseDeckSearchCard as u8;
-                self.header.phase = Phase::AwaitPrompt as u8;
+                ..
             }
-            SimpleEffect::SearchDeckToBench {
+            | SimpleEffect::SearchDeckToBench {
                 filter,
                 min_count,
                 max_count,
             } => {
+                let (resume, reveal) = match effect {
+                    SimpleEffect::SearchDeckToHand { reveal_public, .. } => {
+                        (ResumeTag::DeckSearchHand, reveal_public)
+                    }
+                    _ => (ResumeTag::DeckSearchBench, false),
+                };
                 let (tag, param) = encode_filter(filter);
                 let mut frame = Frame32 {
                     actor_seat: seat as u8,
-                    resume_tag: ResumeTag::DeckSearchBench as u8,
+                    resume_tag: resume as u8,
                     ..Frame32::default()
                 };
                 frame.flags[0] = tag;
                 frame.flags[1] = max_count;
                 frame.flags[2] = min_count;
-                frame.flags[3] = 0;
+                frame.flags[3] = u8::from(reveal);
                 frame.regs[1] = param as u16;
                 frame.regs[2] = (param >> 16) as u16;
                 frame.source_card = source.0;
                 self.push_frame(frame);
                 self.mark_deck_multiset_known(seat);
-                self.header.chooser = seat as u8;
-                self.header.prompt_kind = PromptKind::ChooseDeckSearchCard as u8;
-                self.header.phase = Phase::AwaitPrompt as u8;
+                self.await_prompt(seat, PromptKind::ChooseDeckSearchCard);
             }
             SimpleEffect::TopDeckSplit { look } => {
-                let mut moved = 0u8;
-                for _ in 0..look {
-                    if let Some(cid) = self.pop_pile_front(deck_pile(seat)) {
-                        let keep_pub = self.deterministic_deck_pop_public(seat, cid);
-                        self.on_private_deck_pop_with_spec(Some(spec), seat, cid);
-                        self.push_pile_back(
-                            reveal_pile(seat),
-                            cid,
-                            Zone::TempReveal,
-                            reveal_bit_for(seat) | keep_pub,
-                        );
-                        moved += 1;
-                    }
-                }
+                let moved = self.look_at_private_deck_top(spec, seat, look);
                 if moved == 1 {
-                    if let Some(cid) = self.pop_pile_front(reveal_pile(seat)) {
-                        let keep_pub = self.cards[cid.0 as usize].reveal_mask & REVEAL_PUBLIC;
-                        self.push_pile_back(
-                            hand_pile(seat),
-                            cid,
-                            Zone::Hand,
-                            reveal_bit_for(seat) | keep_pub,
-                        );
-                    }
+                    self.keep_only_peeked_card(seat);
                 } else if moved > 1 {
                     self.conceal_public_in_pile(reveal_pile(seat));
                     self.push_frame(Frame32 {
@@ -671,9 +610,7 @@ impl MatchState {
                         resume_tag: ResumeTag::TopDeckSplit as u8,
                         ..Frame32::default()
                     });
-                    self.header.chooser = seat as u8;
-                    self.header.prompt_kind = PromptKind::ChooseTopDeckKeep as u8;
-                    self.header.phase = Phase::AwaitPrompt as u8;
+                    self.await_prompt(seat, PromptKind::ChooseTopDeckKeep);
                 }
             }
             SimpleEffect::SwitchOpponentActive => {
@@ -682,9 +619,7 @@ impl MatchState {
                     resume_tag: ResumeTag::TrainerSwitchOpp as u8,
                     ..Frame32::default()
                 });
-                self.header.chooser = seat as u8;
-                self.header.prompt_kind = PromptKind::ChooseOpponentBenchSwitch as u8;
-                self.header.phase = Phase::AwaitPrompt as u8;
+                self.await_prompt(seat, PromptKind::ChooseOpponentBenchSwitch);
             }
             SimpleEffect::CoinFlipDiscardOppEnergy => {
                 self.push_frame(Frame32 {
@@ -692,10 +627,7 @@ impl MatchState {
                     resume_tag: ResumeTag::TrainerHammerFlip as u8,
                     ..Frame32::default()
                 });
-                self.header.phase = Phase::AwaitChance as u8;
-                self.header.prompt_kind = PromptKind::None as u8;
-                self.header.chance_kind = ChanceKind::CoinFlipHammer as u8;
-                self.header.chance_outcomes = 2;
+                self.await_chance(ChanceKind::CoinFlipHammer, 2);
             }
             SimpleEffect::HealActive { amount } => {
                 let act = active_slot(seat);
@@ -789,9 +721,7 @@ impl MatchState {
                 frame.flags[0] = frame.flags[0].saturating_sub(1);
                 if frame.flags[0] > 0 {
                     self.push_frame(frame);
-                    self.header.chooser = chooser as u8;
-                    self.header.prompt_kind = PromptKind::ChooseBenchCounterTarget as u8;
-                    self.header.phase = Phase::AwaitPrompt as u8;
+                    self.await_prompt(chooser, PromptKind::ChooseBenchCounterTarget);
                 } else {
                     self.finish_attack_phase(spec);
                 }
@@ -810,20 +740,13 @@ impl MatchState {
                         };
                         frame.flags[0] = slot;
                         self.push_frame(frame);
-                        self.header.chooser = chooser as u8;
-                        self.header.prompt_kind = PromptKind::ChooseOpponentEnergyCard as u8;
-                        self.header.phase = Phase::AwaitPrompt as u8;
+                        self.await_prompt(chooser, PromptKind::ChooseOpponentEnergyCard);
                         return;
                     }
                     if let Some(e_cid) = self.find_attached_energy_on_slot(target) {
                         self.detach_card_from_slot(target, e_cid);
                         let owner = Seat::from_u8(self.cards[e_cid.0 as usize].owner);
-                        self.push_pile_back(
-                            discard_pile(owner),
-                            e_cid,
-                            Zone::Discard,
-                            REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
-                        );
+                        self.push_discard(owner, e_cid);
                     }
                 }
                 self.header.phase = Phase::Main as u8;
@@ -836,12 +759,7 @@ impl MatchState {
                 {
                     self.detach_card_from_slot(target, e_cid);
                     let owner = Seat::from_u8(self.cards[e_cid.0 as usize].owner);
-                    self.push_pile_back(
-                        discard_pile(owner),
-                        e_cid,
-                        Zone::Discard,
-                        REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
-                    );
+                    self.push_discard(owner, e_cid);
                 }
                 self.header.phase = Phase::Main as u8;
             }
@@ -856,12 +774,7 @@ impl MatchState {
                     let amt = self.energy_units(spec, act, e_cid).1;
                     self.detach_card_from_slot(act, e_cid);
                     let e_owner = Seat::from_u8(self.cards[e_cid.0 as usize].owner);
-                    self.push_pile_back(
-                        discard_pile(e_owner),
-                        e_cid,
-                        Zone::Discard,
-                        REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
-                    );
+                    self.push_discard(e_owner, e_cid);
                     remaining = remaining.saturating_sub(amt);
                 }
                 self.begin_retreat_payment(spec, chooser, bench_slot, remaining);
@@ -916,9 +829,7 @@ impl MatchState {
                             && (!is_bench || self.first_empty_bench_slot(chooser).is_some());
                         if can_continue {
                             self.push_frame(frame);
-                            self.header.chooser = chooser as u8;
-                            self.header.prompt_kind = PromptKind::ChooseDeckSearchCard as u8;
-                            self.header.phase = Phase::AwaitPrompt as u8;
+                            self.await_prompt(chooser, PromptKind::ChooseDeckSearchCard);
                         } else {
                             self.queue_deck_shuffle(chooser, ResumeTag::ShuffleThenMain);
                         }
@@ -942,9 +853,7 @@ impl MatchState {
                 }
                 // Put remaining peeked cards on bottom of deck retaining owner's knowledge
                 // (hidden from opponent, known to chooser so hidden permutation respects it).
-                while let Some(rem) = self.pop_pile_front(reveal_pile(chooser)) {
-                    self.push_pile_back(deck_pile(chooser), rem, Zone::Deck, reveal_bit_for(chooser));
-                }
+                self.put_peeked_cards_on_bottom(chooser);
                 self.header.phase = Phase::Main as u8;
             }
             p @ (PromptKind::VmChooseSlot
@@ -963,10 +872,7 @@ impl MatchState {
             resume_tag: resume as u8,
             ..Frame32::default()
         });
-        self.header.phase = Phase::AwaitChance as u8;
-        self.header.prompt_kind = PromptKind::None as u8;
-        self.header.chance_kind = ChanceKind::ShuffleDeck as u8;
-        self.header.chance_outcomes = 1;
+        self.await_chance(ChanceKind::ShuffleDeck, 1);
     }
     /// Common-random-numbers chance sampling for search rollouts: the sampled
     /// outcome (coin flip or macro shuffle stream) is a pure function of

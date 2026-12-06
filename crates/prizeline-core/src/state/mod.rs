@@ -680,6 +680,19 @@ pub enum InvariantError {
 }
 
 impl MatchState {
+    pub(crate) fn await_prompt(&mut self, chooser: Seat, prompt: PromptKind) {
+        self.header.chooser = chooser as u8;
+        self.header.prompt_kind = prompt as u8;
+        self.header.phase = Phase::AwaitPrompt as u8;
+    }
+
+    pub(crate) fn await_chance(&mut self, kind: ChanceKind, outcomes: u16) {
+        self.header.phase = Phase::AwaitChance as u8;
+        self.header.prompt_kind = PromptKind::None as u8;
+        self.header.chance_kind = kind as u8;
+        self.header.chance_outcomes = outcomes;
+    }
+
     pub(crate) fn resolution_limit(&self) -> Option<&'static str> {
         match self.scratch[1] {
             LIMIT_VM_STEPS => Some("total VM steps"),
@@ -975,7 +988,7 @@ struct SettledCardAllocator {
     per_seat: usize,
 }
 
-const SETTLED_PUBLIC: u8 = REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1;
+const REVEAL_ALL: u8 = REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1;
 
 type SettledPile<'a> = &'a [(CardDefId, i32)];
 

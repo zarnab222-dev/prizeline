@@ -36,18 +36,20 @@ impl MatchState {
                     & (REVEAL_PUBLIC | reveal_bit_for(src_seat.opponent())))
                     != 0;
                 self.remove_from_pile(src_pile, cid);
+                let public_dest = reveal_public
+                    || matches!(
+                        dest,
+                        PickDest::ActorBench
+                            | PickDest::ActorBenchAnyStage
+                            | PickDest::ZoneOwnerBench
+                            | PickDest::ActorDiscard
+                            | PickDest::ZoneOwnerDiscard
+                            | PickDest::AttachToHost
+                            | PickDest::AttachToSelectedSlot
+                            | PickDest::AttachToChosenActorSlots
+                            | PickDest::AttachToMatchingActorSlots(_)
+                    );
                 if src == PickZone::Deck {
-                    let public_dest = reveal_public
-                        || matches!(
-                            dest,
-                            PickDest::ActorBench | PickDest::ActorBenchAnyStage | PickDest::ZoneOwnerBench
-                                | PickDest::ActorDiscard
-                                | PickDest::ZoneOwnerDiscard
-                                | PickDest::AttachToHost
-                                | PickDest::AttachToSelectedSlot
-                                | PickDest::AttachToChosenActorSlots
-                                | PickDest::AttachToMatchingActorSlots(_)
-                        );
                     if public_dest {
                         self.on_public_deck_pop(spec, src_seat, cid);
                     } else {
@@ -58,17 +60,6 @@ impl MatchState {
                 }
                 let mut preserve_sole_pub = false;
                 if src == PickZone::Hand {
-                    let public_dest = reveal_public
-                        || matches!(
-                            dest,
-                            PickDest::ActorBench | PickDest::ActorBenchAnyStage | PickDest::ZoneOwnerBench
-                                | PickDest::ActorDiscard
-                                | PickDest::ZoneOwnerDiscard
-                                | PickDest::AttachToHost
-                                | PickDest::AttachToSelectedSlot
-                                | PickDest::AttachToChosenActorSlots
-                                | PickDest::AttachToMatchingActorSlots(_)
-                        );
                     if public_dest {
                         self.on_public_hand_pop(spec, src_seat, cid);
                     } else if picked == 0 && self.piles[src_pile].len == 0 {
@@ -126,24 +117,14 @@ impl MatchState {
                         self.push_pile_back(reveal_pile(actor), cid, Zone::TempReveal, visible);
                     }
                     PickDest::ActorDiscard => {
-                        self.push_pile_back(
-                            discard_pile(actor),
-                            cid,
-                            Zone::Discard,
-                            REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
-                        );
+                        self.push_discard(actor, cid);
                     }
                     PickDest::ZoneOwnerDeckBottom => {
                         self.push_pile_back(deck_pile(src_seat), cid, Zone::Deck, visible | reveal_bit_for(src_seat));
                     }
                     PickDest::ZoneOwnerDiscard => {
                         let owner = Seat::from_u8(self.cards[cid.0 as usize].owner);
-                        self.push_pile_back(
-                            discard_pile(owner),
-                            cid,
-                            Zone::Discard,
-                            REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
-                        );
+                        self.push_discard(owner, cid);
                     }
                     PickDest::AttachToSelectedSlot => {
                         if selected_slot != NONE_U8
@@ -152,12 +133,7 @@ impl MatchState {
                             self.attach_energy_from_zone(spec, selected_slot as usize, cid, src);
                         } else {
                             let owner = Seat::from_u8(self.cards[cid.0 as usize].owner);
-                            self.push_pile_back(
-                                discard_pile(owner),
-                                cid,
-                                Zone::Discard,
-                                REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
-                            );
+                            self.push_discard(owner, cid);
                         }
                     }
                     PickDest::AttachToHost => {
@@ -165,12 +141,7 @@ impl MatchState {
                             self.attach_energy_from_zone(spec, host, cid, src);
                         } else {
                             let owner = Seat::from_u8(self.cards[cid.0 as usize].owner);
-                            self.push_pile_back(
-                                discard_pile(owner),
-                                cid,
-                                Zone::Discard,
-                                REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
-                            );
+                            self.push_discard(owner, cid);
                         }
                     }
                     PickDest::SplitHandAndAttach
@@ -188,9 +159,7 @@ impl MatchState {
                             self.push_pile_back(reveal_pile(actor), cid, Zone::TempReveal, visible);
                             let top = self.top_frame_mut().expect("vm frame");
                             top.stage = 2;
-                            self.header.chooser = actor as u8;
-                            self.header.prompt_kind = PromptKind::VmChooseSlot as u8;
-                            self.header.phase = Phase::AwaitPrompt as u8;
+                            self.await_prompt(actor, PromptKind::VmChooseSlot);
                             return;
                         } else {
                             self.push_pile_back(hand_pile(actor), cid, Zone::Hand, visible);
@@ -239,9 +208,7 @@ impl MatchState {
         if can_continue {
             let top = self.top_frame_mut().expect("vm frame");
             top.stage = 1;
-            self.header.chooser = actor as u8;
-            self.header.prompt_kind = PromptKind::VmChooseCardDef as u8;
-            self.header.phase = Phase::AwaitPrompt as u8;
+            self.await_prompt(actor, PromptKind::VmChooseCardDef);
         } else {
             self.complete_pick(spec, actor, src, dest, picked);
         }
@@ -262,8 +229,7 @@ impl MatchState {
             }
             self.place_held_on_top_of_deck(actor);
         }
-        self.advance_vm_pc();
-        self.run_vm_loop(spec);
+        self.run_next_vm_instruction(spec);
     }
 
     pub(super) fn pick_dest_capacity(

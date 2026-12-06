@@ -563,14 +563,18 @@ struct PvStep {
     action: Action,
 }
 
-// ---------------------------------------------------------------------------
-// Solver 1: deterministic lethal (OR/AND search over the transposition DAG)
-// ---------------------------------------------------------------------------
+trait SearchNode: Clone {
+    fn from_win(win: bool) -> Self;
+    fn decision(search: &mut Search<'_, Self>, state: &MatchState, chooser: Seat, depth: u16) -> Self;
+    fn chance(
+        search: &mut Search<'_, Self>, children: &[(MatchState, StepOutcome)], depth: u16,
+    ) -> Self;
+}
 
-struct LethalSearch<'a> {
+struct Search<'a, Node> {
     spec: &'a MatchSpec,
     cfg: PuzzleConfig,
-    tt: HashMap<(u64, u16), (bool, Vec<PvStep>)>,
+    tt: HashMap<(u64, u16), Node>,
     nodes: u64,
     tt_hits: u64,
     exhausted: bool,
@@ -578,21 +582,7 @@ struct LethalSearch<'a> {
     resolution_errors: u64,
 }
 
-struct LethalNode {
-    win: bool,
-    pv: Vec<PvStep>,
-}
-
-impl LethalNode {
-    fn leaf(win: bool) -> Self {
-        Self {
-            win,
-            pv: Vec::new(),
-        }
-    }
-}
-
-impl<'a> LethalSearch<'a> {
+impl<'a, Node: SearchNode> Search<'a, Node> {
     fn new(spec: &'a MatchSpec, cfg: PuzzleConfig) -> Self {
         Self {
             spec,
@@ -606,56 +596,73 @@ impl<'a> LethalSearch<'a> {
         }
     }
 
-    fn search(&mut self, st: &MatchState, step: StepOutcome, depth: u16) -> LethalNode {
-        if let Some(win) = leaf_value(st, step, &self.cfg) {
-            return LethalNode::leaf(win);
+    fn search(&mut self, state: &MatchState, step: StepOutcome, depth: u16) -> Node {
+        if let Some(win) = leaf_value(state, step, &self.cfg) {
+            return Node::from_win(win);
         }
         if depth == 0 {
-            return LethalNode::leaf(false);
+            return Node::from_win(false);
         }
-        let hash = st.canonical_hash(self.spec, false);
-        if let Some((win, pv)) = self.tt.get(&(hash, depth)) {
+
+        // A cache hit costs no budget. Depth is part of the key because distinct
+        // paths can reach the same position with different search horizons.
+        let key = (state.canonical_hash(self.spec, false), depth);
+        if let Some(node) = self.tt.get(&key) {
             self.tt_hits += 1;
-            return LethalNode {
-                win: *win,
-                pv: pv.clone(),
-            };
+            return node.clone();
         }
         if self.nodes >= self.cfg.max_nodes {
             self.exhausted = true;
-            return LethalNode::leaf(false);
+            return Node::from_win(false);
         }
         self.nodes += 1;
 
         let node = match step {
-            StepOutcome::Decision { chooser } => self.decision(st, chooser, depth),
-            StepOutcome::Chance {
-                spec: chance,
-                outcomes,
-            } => self.chance(st, chance, outcomes, depth),
+            StepOutcome::Decision { chooser } => Node::decision(self, state, chooser, depth),
+            StepOutcome::Chance { spec, outcomes } => {
+                match chance_children(state, self.spec, spec, outcomes, self.cfg.max_nodes - self.nodes) {
+                    Ok(children) => Node::chance(self, &children, depth),
+                    Err(failure) => {
+                        failure.record(&mut self.shuffle_fallbacks, &mut self.resolution_errors);
+                        Node::from_win(false)
+                    }
+                }
+            }
             StepOutcome::Terminal { .. } => unreachable!("terminal handled by leaf_value"),
         };
-
         if !self.exhausted {
-            self.tt.insert((hash, depth), (node.win, node.pv.clone()));
+            self.tt.insert(key, node.clone());
         }
         node
     }
+}
 
-    fn decision(&mut self, st: &MatchState, chooser: Seat, depth: u16) -> LethalNode {
-        let actions = st.legal_actions(self.spec);
-        let is_or = chooser == self.cfg.solver_seat;
+// Solver 1: deterministic lethal (OR/AND search over the transposition DAG).
+#[derive(Clone)]
+struct LethalNode {
+    win: bool,
+    pv: Vec<PvStep>,
+}
+
+impl SearchNode for LethalNode {
+    fn from_win(win: bool) -> Self {
+        Self { win, pv: Vec::new() }
+    }
+
+    fn decision(search: &mut Search<'_, Self>, st: &MatchState, chooser: Seat, depth: u16) -> Self {
+        let actions = st.legal_actions(search.spec);
+        let is_or = chooser == search.cfg.solver_seat;
         let mut first_pv: Option<Vec<PvStep>> = None;
         for &action in actions.as_slice() {
             let mut child = st.snapshot();
-            let Ok(step) = child.apply_action(self.spec, action) else {
-                self.resolution_errors += 1;
+            let Ok(step) = child.apply_action(search.spec, action) else {
+                search.resolution_errors += 1;
                 if !is_or {
-                    return LethalNode::leaf(false);
+                    return Self::from_win(false);
                 }
                 continue;
             };
-            let r = self.search(&child, step, depth - 1);
+            let r = search.search(&child, step, depth - 1);
             let mut pv = Vec::with_capacity(r.pv.len() + 1);
             pv.push(PvStep { chooser, action });
             pv.extend_from_slice(&r.pv);
@@ -675,34 +682,15 @@ impl<'a> LethalSearch<'a> {
             // AND node: every reply was a proven win.
             Some(pv) => LethalNode { win: true, pv },
             // OR node with no winning move, or a decision with no applicable action.
-            None => LethalNode::leaf(false),
+            None => Self::from_win(false),
         }
     }
 
-    fn chance(
-        &mut self,
-        st: &MatchState,
-        chance: ChanceSpec,
-        outcomes: u16,
-        depth: u16,
-    ) -> LethalNode {
-        let children = match chance_children(
-            st,
-            self.spec,
-            chance,
-            outcomes,
-            self.cfg.max_nodes - self.nodes,
-        ) {
-            Ok(children) => children,
-            Err(failure) => {
-                failure.record(&mut self.shuffle_fallbacks, &mut self.resolution_errors);
-                return LethalNode::leaf(false);
-            }
-        };
+    fn chance(search: &mut Search<'_, Self>, children: &[(MatchState, StepOutcome)], depth: u16) -> Self {
         // Deterministic lethal must win on every outcome (AND node).
         let mut first_pv: Option<Vec<PvStep>> = None;
-        for (child, step) in &children {
-            let r = self.search(child, *step, depth - 1);
+        for (child, step) in children {
+            let r = search.search(child, *step, depth - 1);
             if !r.win {
                 return LethalNode {
                     win: false,
@@ -713,7 +701,7 @@ impl<'a> LethalSearch<'a> {
         }
         match first_pv {
             Some(pv) => LethalNode { win: true, pv },
-            None => LethalNode::leaf(false),
+            None => Self::from_win(false),
         }
     }
 }
@@ -724,7 +712,7 @@ fn lethal_internal(
     cfg: PuzzleConfig,
 ) -> (LethalResult, Vec<PvStep>) {
     let (root, step) = root_node(state, spec);
-    let mut s = LethalSearch::new(spec, cfg);
+    let mut s = Search::<LethalNode>::new(spec, cfg);
     let node = s.search(&root, step, cfg.max_depth);
     let pv_steps = if node.win { node.pv } else { Vec::new() };
     let result = LethalResult {
@@ -753,84 +741,34 @@ pub fn solve_deterministic_lethal(
 // Solver 2: exact-rational expectimax
 // ---------------------------------------------------------------------------
 
-struct ExpectiSearch<'a> {
-    spec: &'a MatchSpec,
-    cfg: PuzzleConfig,
-    tt: HashMap<(u64, u16), (Rational, Vec<Action>)>,
-    nodes: u64,
-    tt_hits: u64,
-    exhausted: bool,
-    shuffle_fallbacks: u64,
-    resolution_errors: u64,
-}
-
+#[derive(Clone)]
 struct ExpectiNode {
     value: Rational,
     line: Vec<Action>,
 }
 
-impl ExpectiNode {
-    fn leaf(value: Rational) -> Self {
+impl SearchNode for ExpectiNode {
+    fn from_win(win: bool) -> Self {
         Self {
-            value,
+            value: if win { Rational::ONE } else { Rational::ZERO },
             line: Vec::new(),
         }
     }
-}
 
-impl<'a> ExpectiSearch<'a> {
-    fn search(&mut self, st: &MatchState, step: StepOutcome, depth: u16) -> ExpectiNode {
-        if let Some(win) = leaf_value(st, step, &self.cfg) {
-            let v = if win { Rational::ONE } else { Rational::ZERO };
-            return ExpectiNode::leaf(v);
-        }
-        if depth == 0 {
-            return ExpectiNode::leaf(Rational::ZERO);
-        }
-        let hash = st.canonical_hash(self.spec, false);
-        if let Some((value, line)) = self.tt.get(&(hash, depth)) {
-            self.tt_hits += 1;
-            return ExpectiNode {
-                value: *value,
-                line: line.clone(),
-            };
-        }
-        if self.nodes >= self.cfg.max_nodes {
-            self.exhausted = true;
-            return ExpectiNode::leaf(Rational::ZERO);
-        }
-        self.nodes += 1;
-
-        let node = match step {
-            StepOutcome::Decision { chooser } => self.decision(st, chooser, depth),
-            StepOutcome::Chance {
-                spec: chance,
-                outcomes,
-            } => self.chance(st, chance, outcomes, depth),
-            StepOutcome::Terminal { .. } => unreachable!("terminal handled by leaf_value"),
-        };
-
-        if !self.exhausted {
-            self.tt
-                .insert((hash, depth), (node.value, node.line.clone()));
-        }
-        node
-    }
-
-    fn decision(&mut self, st: &MatchState, chooser: Seat, depth: u16) -> ExpectiNode {
-        let actions = st.legal_actions(self.spec);
-        let maximize = chooser == self.cfg.solver_seat;
+    fn decision(search: &mut Search<'_, Self>, st: &MatchState, chooser: Seat, depth: u16) -> Self {
+        let actions = st.legal_actions(search.spec);
+        let maximize = chooser == search.cfg.solver_seat;
         let mut best: Option<ExpectiNode> = None;
         for &action in actions.as_slice() {
             let mut child = st.snapshot();
-            let Ok(step) = child.apply_action(self.spec, action) else {
-                self.resolution_errors += 1;
+            let Ok(step) = child.apply_action(search.spec, action) else {
+                search.resolution_errors += 1;
                 if !maximize {
-                    return ExpectiNode::leaf(Rational::ZERO);
+                    return Self::from_win(false);
                 }
                 continue;
             };
-            let r = self.search(&child, step, depth - 1);
+            let r = search.search(&child, step, depth - 1);
             let better = match &best {
                 None => true,
                 Some(b) if maximize => r.value > b.value,
@@ -853,44 +791,25 @@ impl<'a> ExpectiSearch<'a> {
         }
         match best {
             Some(b) => b,
-            None => ExpectiNode::leaf(Rational::ZERO),
+            None => Self::from_win(false),
         }
     }
 
-    fn chance(
-        &mut self,
-        st: &MatchState,
-        chance: ChanceSpec,
-        outcomes: u16,
-        depth: u16,
-    ) -> ExpectiNode {
-        let children = match chance_children(
-            st,
-            self.spec,
-            chance,
-            outcomes,
-            self.cfg.max_nodes - self.nodes,
-        ) {
-            Ok(children) => children,
-            Err(failure) => {
-                failure.record(&mut self.shuffle_fallbacks, &mut self.resolution_errors);
-                return ExpectiNode::leaf(Rational::ZERO);
-            }
-        };
+    fn chance(search: &mut Search<'_, Self>, children: &[(MatchState, StepOutcome)], depth: u16) -> Self {
         if children.is_empty() {
-            return ExpectiNode::leaf(Rational::ZERO);
+            return Self::from_win(false);
         }
         let mut values = Vec::with_capacity(children.len());
         let mut worst: Option<(Rational, Vec<Action>)> = None;
-        for (child, step) in &children {
-            let r = self.search(child, *step, depth - 1);
+        for (child, step) in children {
+            let r = search.search(child, *step, depth - 1);
             if worst.as_ref().is_none_or(|(w, _)| r.value < *w) {
                 worst = Some((r.value, r.line));
             }
             values.push(r.value);
         }
         let value = checked_mean(&values).unwrap_or_else(|| {
-            self.resolution_errors += 1;
+            search.resolution_errors += 1;
             Rational::ZERO
         });
         let line = worst.map(|(_, l)| l).unwrap_or_default();
@@ -906,16 +825,7 @@ pub fn solve_max_win_prob(
     cfg: PuzzleConfig,
 ) -> ExpectimaxResult {
     let (root, step) = root_node(state, spec);
-    let mut s = ExpectiSearch {
-        spec,
-        cfg,
-        tt: HashMap::new(),
-        nodes: 0,
-        tt_hits: 0,
-        exhausted: false,
-        shuffle_fallbacks: 0,
-        resolution_errors: 0,
-    };
+    let mut s = Search::<ExpectiNode>::new(spec, cfg);
     let node = s.search(&root, step, cfg.max_depth);
     ExpectimaxResult {
         win_prob: node.value,
@@ -1156,12 +1066,16 @@ pub fn verify_conformant_lethal(
 mod tests {
     use super::*;
     use crate::spec::{
-        AttackDef, AttackEffect, CardDef, Element, EnergyCost, FormatConfig, PassiveEffect,
-        SimpleEffect, Stage, Supertype, TrainerKind,
+        AttackDef, AttackEffect, CardDef, Element, EnergyCost, FormatConfig, SimpleEffect,
+        Stage, TrainerKind,
     };
     use crate::state::{
-        ChanceKind, Phase, PromptKind, Zone, active_slot, bench_slot, hand_pile, prize_pile,
-        reveal_bit_for,
+        Zone, active_slot, bench_slot, hand_pile, prize_pile,
+    };
+
+    use crate::test_support::{
+        act, choose_def, resolve_chance,
+        attach_from_deck, enter_main, move_def_deck_to_hand, place_from_deck, take_from_deck as take,
     };
 
     // Synthetic, IP-free fixture vocabulary.
@@ -1178,71 +1092,20 @@ mod tests {
 
     fn creature(id: u16, hp: u16, retreat: u8, atk: Option<AttackDef>) -> CardDef {
         CardDef {
-            hand_bench_condition: None,
-            setup_place_active: false,
-            enter_only_via_effect: false,
-            evolution_alias: None,
-            allow_turn_one_first_supporter: false,
-            is_combined_stadium: false,
-            id: CardDefId(id),
-            species_id: 10 + id,
-            supertype: Supertype::Creature,
-            stage: Some(Stage::Basic),
-            evolves_from_species: None,
-            trainer_kind: None,
-            energy_kind: None,
-            element: Element::Colorless,
-            hp,
-            weakness: None,
-            resistance: None,
             retreat_cost: retreat,
-            prize_value: 1,
-            has_rule_box: false,
-            is_tera: false,
-            is_ace_spec: false,
-            trait_mask: 0,
-            energy_provides: Element::Colorless,
-            energy_amount: 0,
-            energy_provision: crate::spec::EnergyProvision::Standard,
             attacks: [atk, None],
-            ability: None,
-            stadium_ability: None,
-            trainer_effect: None,
-            trainer_program: None,
-            trigger: None,
-            passive_when: None,
-            second_passive: None,
-            passive: PassiveEffect::None,
+            ..CardDef::basic_creature(CardDefId(id), 10 + id, Element::Colorless, hp)
         }
     }
 
     fn attack(cost: u8, damage: u16, effect: AttackEffect) -> Option<AttackDef> {
-        Some(AttackDef {
-            usable_turn_one_going_first: false,
-            cost: EnergyCost::colorless(cost),
-            base_damage: damage,
-            effect,
-            program: None,
-        })
+        Some(crate::test_support::attack(EnergyCost::colorless(cost), damage, effect))
     }
 
     fn item(id: u16, effect: SimpleEffect) -> CardDef {
         CardDef {
-            hand_bench_condition: None,
-            setup_place_active: false,
-            enter_only_via_effect: false,
-            evolution_alias: None,
-            allow_turn_one_first_supporter: false,
-            is_combined_stadium: false,
-            supertype: Supertype::Trainer,
-            stage: None,
-            trainer_kind: Some(TrainerKind::Item),
-            hp: 0,
-            retreat_cost: 0,
-            prize_value: 0,
-            attacks: [None, None],
             trainer_effect: Some(effect),
-            ..creature(id, 1, 0, None)
+            ..crate::test_support::trainer(CardDefId(id), 10 + id, TrainerKind::Item)
         }
     }
 
@@ -1312,14 +1175,6 @@ mod tests {
         deck_top: &'a [u16],
     }
 
-    fn take(st: &mut MatchState, spec: &MatchSpec, seat: Seat, def: u16) -> CardId {
-        let cid = st
-            .find_first_in_pile_by_def(spec, deck_pile(seat), CardDefId(def))
-            .expect("fixture card available in deck");
-        st.remove_from_pile(deck_pile(seat), cid);
-        cid
-    }
-
     fn place(
         st: &mut MatchState,
         spec: &MatchSpec,
@@ -1327,11 +1182,9 @@ mod tests {
         slot: usize,
         (def, energy): (u16, u8),
     ) {
-        let cid = take(st, spec, seat, def);
-        st.place_basic_on_slot(slot, cid, false);
+        place_from_deck(st, spec, seat, def, slot);
         for _ in 0..energy {
-            let e = take(st, spec, seat, ENERGY);
-            st.attach_card_to_slot(slot, e, Zone::AttachedEnergy);
+            attach_from_deck(st, spec, seat, ENERGY, slot);
         }
     }
 
@@ -1345,8 +1198,7 @@ mod tests {
                 place(&mut st, spec, seat, bench_slot(seat, i), b);
             }
             for &d in setup.hand {
-                let cid = take(&mut st, spec, seat, d);
-                st.push_pile_back(hand_pile(seat), cid, Zone::Hand, reveal_bit_for(seat));
+                move_def_deck_to_hand(&mut st, spec, seat, CardDefId(d));
             }
             for &d in setup.prizes {
                 let cid = take(&mut st, spec, seat, d);
@@ -1365,11 +1217,7 @@ mod tests {
                 st.push_pile_back(deck_pile(seat), cid, Zone::Deck, 0);
             }
         }
-        st.header.active_seat = Seat::P0 as u8;
-        st.header.chooser = Seat::P0 as u8;
-        st.header.phase = Phase::Main as u8;
-        st.header.prompt_kind = PromptKind::MainAction as u8;
-        st.header.chance_kind = ChanceKind::None as u8;
+        enter_main(&mut st, Seat::P0, 3);
         st.verify_invariants().expect("fixture invariants");
         assert_eq!(st.total_card_count(), 24);
         st
@@ -1463,12 +1311,12 @@ mod tests {
             Halt,
         ]);
         let mut st = item_position(&spec);
-        st.apply_action(&spec, PLAY_ITEM).unwrap();
+        act(&mut st, &spec, PLAY_ITEM);
         let mut short = st.snapshot();
-        short.apply_chance(&spec, 0).unwrap();
+        resolve_chance(&mut short, &spec, 0);
         let mut long = st.snapshot();
-        long.apply_chance(&spec, 1).unwrap();
-        long.apply_chance(&spec, 1).unwrap();
+        resolve_chance(&mut long, &spec, 1);
+        resolve_chance(&mut long, &spec, 1);
         assert_eq!(
             short.canonical_hash(&spec, false),
             long.canonical_hash(&spec, false)
@@ -1494,7 +1342,7 @@ mod tests {
             Halt,
         ]);
         let mut st = item_position(&spec);
-        st.apply_action(&spec, PLAY_ITEM).unwrap();
+        act(&mut st, &spec, PLAY_ITEM);
         let cfg = PuzzleConfig::lethal_this_turn(&st);
         assert!(solve_deterministic_lethal(&st, &spec, cfg).pv.is_empty());
         assert!(verify_conformant_lethal(&st, &spec, cfg, &[]).is_err());
@@ -1546,7 +1394,7 @@ mod tests {
             Err(crate::StepError::ResolutionLimit(_))
         ));
         let mut passed = st.snapshot();
-        passed.apply_action(&spec, Action::EndTurn).unwrap();
+        act(&mut passed, &spec, Action::EndTurn);
         assert!(solve_deterministic_lethal(&passed, &spec, cfg).solvable);
         let proof = solve_deterministic_lethal(&st, &spec, cfg);
         assert!(!proof.solvable && proof.resolution_errors > 0);
@@ -1771,14 +1619,8 @@ mod tests {
             Zone::Discard,
             crate::state::REVEAL_PUBLIC,
         );
-        st.apply_action(&spec, PLAY_ITEM).unwrap();
-        st.apply_action(
-            &spec,
-            Action::ChooseCardDef {
-                def_id: CardDefId(INERT),
-            },
-        )
-        .unwrap();
+        act(&mut st, &spec, PLAY_ITEM);
+        act(&mut st, &spec, choose_def(INERT));
         let children = shuffle_children(&st, &spec, Seat::P0, 2).unwrap();
         assert_eq!(children.len(), 2);
         assert_ne!(

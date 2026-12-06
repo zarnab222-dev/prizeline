@@ -3,6 +3,38 @@
 use super::*;
 
 impl MatchState {
+    #[inline]
+    pub(crate) fn push_discard(&mut self, seat: Seat, card: CardId) {
+        self.push_pile_back(discard_pile(seat), card, Zone::Discard, REVEAL_ALL);
+    }
+
+    pub(crate) fn look_at_private_deck_top(&mut self, spec: &MatchSpec, seat: Seat, look: u8) -> u8 {
+        let mut moved = 0;
+        for _ in 0..look {
+            let Some(card) = self.pop_pile_front(deck_pile(seat)) else {
+                break;
+            };
+            let public = self.deterministic_deck_pop_public(seat, card);
+            self.on_private_deck_pop_with_spec(Some(spec), seat, card);
+            self.push_pile_back(reveal_pile(seat), card, Zone::TempReveal, reveal_bit_for(seat) | public);
+            moved += 1;
+        }
+        moved
+    }
+
+    pub(crate) fn keep_only_peeked_card(&mut self, seat: Seat) {
+        if let Some(card) = self.pop_pile_front(reveal_pile(seat)) {
+            let public = self.cards[card.0 as usize].reveal_mask & REVEAL_PUBLIC;
+            self.push_pile_back(hand_pile(seat), card, Zone::Hand, reveal_bit_for(seat) | public);
+        }
+    }
+
+    pub(crate) fn put_peeked_cards_on_bottom(&mut self, seat: Seat) {
+        while let Some(card) = self.pop_pile_front(reveal_pile(seat)) {
+            self.push_pile_back(deck_pile(seat), card, Zone::Deck, reveal_bit_for(seat));
+        }
+    }
+
     // --- Ordered-zone doubly-linked list primitives ---
 
     /// Monotonic public non-prize exclusion: once Setup finishes (`turn > 0`), any card
@@ -38,30 +70,8 @@ impl MatchState {
         zone: Zone,
         reveal_mask: u8,
     ) {
-        let id = card.0;
-        let old_tail = self.piles[pile_idx].tail;
-        let turn = self.header.turn;
-        let row = &mut self.cards[id as usize];
-        let old_mask = row.reveal_mask;
-        let effective = Self::effective_pile_reveal_mask(turn, old_mask, zone, reveal_mask);
-        row.zone = zone as u8;
-        row.host = NONE_U8;
-        row.prev = old_tail;
-        row.next = NONE_U8;
-        row.reveal_mask = effective;
-        if zone != Zone::Deck {
-            row.flags = 0;
-        }
-        if old_tail != NONE_U8 {
-            self.cards[old_tail as usize].next = id;
-        } else {
-            self.piles[pile_idx].head = id;
-        }
-        self.piles[pile_idx].tail = id;
-        self.piles[pile_idx].len = self.piles[pile_idx]
-            .len
-            .checked_add(1)
-            .expect("pile len overflow");
+        let prev = self.piles[pile_idx].tail;
+        self.insert_pile_card(pile_idx, card, zone, reveal_mask, [prev, NONE_U8]);
     }
 
     pub(crate) fn push_pile_front(
@@ -71,30 +81,42 @@ impl MatchState {
         zone: Zone,
         reveal_mask: u8,
     ) {
+        let next = self.piles[pile_idx].head;
+        self.insert_pile_card(pile_idx, card, zone, reveal_mask, [NONE_U8, next]);
+    }
+
+    #[inline]
+    fn insert_pile_card(
+        &mut self,
+        pile_idx: usize,
+        card: CardId,
+        zone: Zone,
+        reveal_mask: u8,
+        [prev, next]: [u8; 2],
+    ) {
         let id = card.0;
-        let old_head = self.piles[pile_idx].head;
-        let turn = self.header.turn;
         let row = &mut self.cards[id as usize];
-        let old_mask = row.reveal_mask;
-        let effective = Self::effective_pile_reveal_mask(turn, old_mask, zone, reveal_mask);
+        row.reveal_mask =
+            Self::effective_pile_reveal_mask(self.header.turn, row.reveal_mask, zone, reveal_mask);
         row.zone = zone as u8;
         row.host = NONE_U8;
-        row.prev = NONE_U8;
-        row.next = old_head;
-        row.reveal_mask = effective;
+        row.prev = prev;
+        row.next = next;
         if zone != Zone::Deck {
             row.flags = 0;
         }
-        if old_head != NONE_U8 {
-            self.cards[old_head as usize].prev = id;
+        let pile = &mut self.piles[pile_idx];
+        if prev != NONE_U8 {
+            self.cards[prev as usize].next = id;
         } else {
-            self.piles[pile_idx].tail = id;
+            pile.head = id;
         }
-        self.piles[pile_idx].head = id;
-        self.piles[pile_idx].len = self.piles[pile_idx]
-            .len
-            .checked_add(1)
-            .expect("pile len overflow");
+        if next != NONE_U8 {
+            self.cards[next as usize].prev = id;
+        } else {
+            pile.tail = id;
+        }
+        pile.len = pile.len.checked_add(1).expect("pile len overflow");
     }
 
     pub(crate) fn pop_pile_back(&mut self, pile_idx: usize) -> Option<CardId> {
@@ -142,14 +164,29 @@ impl MatchState {
             .expect("pile len underflow");
     }
 
+    #[inline]
+    pub(crate) fn pile_cards(&self, pile: usize) -> impl Iterator<Item = CardId> + '_ {
+        self.linked_cards(self.piles[pile].head)
+    }
+
+    #[inline]
+    pub(crate) fn linked_cards(&self, mut next: u8) -> impl Iterator<Item = CardId> + '_ {
+        std::iter::from_fn(move || {
+            if next == NONE_U8 {
+                return None;
+            }
+            let card = CardId(next);
+            next = self.cards[next as usize].next;
+            Some(card)
+        })
+    }
+
     /// Collect all `CardId`s in a pile in exact head-to-tail order into a fixed stack buffer.
     pub(crate) fn collect_pile(&self, pile_idx: usize, out: &mut [CardId; MAX_CARDS]) -> usize {
-        let mut cur = self.piles[pile_idx].head;
-        let mut n = 0usize;
-        while cur != NONE_U8 {
-            out[n] = CardId(cur);
+        let mut n = 0;
+        for card in self.pile_cards(pile_idx) {
+            out[n] = card;
             n += 1;
-            cur = self.cards[cur as usize].next;
         }
         debug_assert_eq!(n, self.piles[pile_idx].len as usize);
         n
@@ -646,18 +683,15 @@ impl MatchState {
         // Prefer publicly revealed copies first so playing/discarding a CardDefId from hand
         // never leaks whether a concealed duplicate sits earlier in the hand's linked list.
         let mut fallback = None;
-        let mut cur = self.piles[pile_idx].head;
-        while cur != NONE_U8 {
-            let cid = CardId(cur);
+        for cid in self.pile_cards(pile_idx) {
             if spec.def_id_of(cid) == def_id {
-                if self.cards[cur as usize].reveal_mask & REVEAL_PUBLIC != 0 {
+                if self.cards[cid.0 as usize].reveal_mask & REVEAL_PUBLIC != 0 {
                     return Some(cid);
                 }
                 if fallback.is_none() {
                     fallback = Some(cid);
                 }
             }
-            cur = self.cards[cur as usize].next;
         }
         fallback
     }

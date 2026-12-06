@@ -1,6 +1,7 @@
 //! Legal-action enumeration for the main phase, attacks, and engine prompts.
 
 use super::*;
+use crate::CardDef;
 
 impl MatchState {
     /// Generate all canonical legal actions for the current `Decision` point.
@@ -56,17 +57,31 @@ impl MatchState {
         pile_idx: usize,
         out: &mut [CardDefId; MAX_CARDS],
     ) -> usize {
-        let mut n = 0usize;
-        let mut cur = self.piles[pile_idx].head;
-        while cur != NONE_U8 {
-            let d = spec.def_id_of(CardId(cur));
-            if !out[..n].contains(&d) {
-                out[n] = d;
-                n += 1;
+        self.collect_pile_defs_except(spec, pile_idx, NONE_U8, out)
+    }
+
+    #[inline]
+    pub(crate) fn collect_pile_defs_except(
+        &self, spec: &MatchSpec, pile: usize, skip: u8, out: &mut [CardDefId; MAX_CARDS],
+    ) -> usize {
+        let mut len = 0;
+        for card in self.pile_cards(pile).filter(|c| c.0 != skip) {
+            let id = spec.def_id_of(card);
+            if !out[..len].contains(&id) {
+                out[len] = id;
+                len += 1;
             }
-            cur = self.cards[cur as usize].next;
         }
-        n
+        len
+    }
+
+    pub(crate) fn collect_pile_choices(
+        &self, spec: &MatchSpec, pile: usize, list: &mut ActionList,
+        mut eligible: impl FnMut(&CardDef) -> bool,
+    ) {
+        let mut defs = [CardDefId(0); MAX_CARDS];
+        let len = self.collect_distinct_pile_defs(spec, pile, &mut defs);
+        list.extend_card_choices(defs[..len].iter().copied().filter(|&id| eligible(spec.def(id))));
     }
 
     pub(super) fn collect_main_legal_actions(&self, spec: &MatchSpec, seat: Seat, list: &mut ActionList) {
@@ -436,47 +451,15 @@ impl MatchState {
             }
             PromptKind::ChooseEndEffect => self.collect_end_effects(spec, list),
             PromptKind::ChooseTrigger => self.collect_trigger_choices(spec,list),
-            PromptKind::DiscardExcessBench | PromptKind::PromoteBenched => {
-                let limit = self.header.bench_limit[chooser as usize] as usize;
-                for b in 0..limit {
-                    let s = bench_slot(chooser, b);
-                    if self.board[s].is_occupied() {
-                        list.push(Action::ChooseSlot { slot: s as u8 });
-                    }
-                }
+            PromptKind::DiscardExcessBench | PromptKind::PromoteBenched | PromptKind::ChooseOwnBenchSwitch => {
+                list.extend_slot_choices(self.occupied_bench_slots(chooser));
             }
-            PromptKind::ChooseOpponentBenchSwitch => {
-                let opp = chooser.opponent();
-                let limit = self.header.bench_limit[opp as usize] as usize;
-                for b in 0..limit {
-                    let s = bench_slot(opp, b);
-                    if self.board[s].is_occupied() {
-                        list.push(Action::ChooseSlot { slot: s as u8 });
-                    }
-                }
-            }
-            PromptKind::ChooseOwnBenchSwitch => {
-                let limit = self.header.bench_limit[chooser as usize] as usize;
-                for b in 0..limit {
-                    let s = bench_slot(chooser, b);
-                    if self.board[s].is_occupied() {
-                        list.push(Action::ChooseSlot { slot: s as u8 });
-                    }
-                }
+            PromptKind::ChooseOpponentBenchSwitch | PromptKind::ChooseBenchCounterTarget => {
+                list.extend_slot_choices(self.occupied_bench_slots(chooser.opponent()));
             }
             PromptKind::ChooseBenchSnipeTarget => {
                 let opp = chooser.opponent();
                 for s in seat_slot_range(opp) {
-                    if self.board[s].is_occupied() {
-                        list.push(Action::ChooseSlot { slot: s as u8 });
-                    }
-                }
-            }
-            PromptKind::ChooseBenchCounterTarget => {
-                let opp = chooser.opponent();
-                let limit = self.header.bench_limit[opp as usize] as usize;
-                for b in 0..limit {
-                    let s = bench_slot(opp, b);
                     if self.board[s].is_occupied() {
                         list.push(Action::ChooseSlot { slot: s as u8 });
                     }
@@ -491,22 +474,15 @@ impl MatchState {
                     }
                 }
             }
-            PromptKind::ChooseOpponentEnergyCard => {
-                let frame = self.top_frame().expect("opp energy card frame");
-                let target_slot = frame.flags[0] as usize;
+            prompt @ (PromptKind::ChooseOpponentEnergyCard | PromptKind::ChooseRetreatEnergy) => {
+                let target_slot = if prompt == PromptKind::ChooseOpponentEnergyCard {
+                    self.top_frame().expect("opp energy card frame").flags[0] as usize
+                } else {
+                    active_slot(chooser)
+                };
                 let mut defs = [CardDefId(0); MAX_CARDS];
                 let n = self.distinct_attached_energy_defs(spec, target_slot, &mut defs);
-                for &def_id in &defs[..n] {
-                    list.push(Action::ChooseCardDef { def_id });
-                }
-            }
-            PromptKind::ChooseRetreatEnergy => {
-                let act = active_slot(chooser);
-                let mut defs = [CardDefId(0); MAX_CARDS];
-                let n = self.distinct_attached_energy_defs(spec, act, &mut defs);
-                for &def_id in &defs[..n] {
-                    list.push(Action::ChooseCardDef { def_id });
-                }
+                list.extend_card_choices(defs[..n].iter().copied());
             }
             PromptKind::ChooseDeckSearchCard => {
                 let frame = self.top_frame().expect("deck search frame must exist");
@@ -529,11 +505,7 @@ impl MatchState {
                 }
             }
             PromptKind::ChooseTopDeckKeep => {
-                let mut defs = [CardDefId(0); MAX_CARDS];
-                let n = self.collect_distinct_pile_defs(spec, reveal_pile(chooser), &mut defs);
-                for &def_id in &defs[..n] {
-                    list.push(Action::ChooseCardDef { def_id });
-                }
+                self.collect_pile_choices(spec, reveal_pile(chooser), list, |_| true);
             }
             p @ (PromptKind::VmChooseSlot
             | PromptKind::VmChooseCardDef

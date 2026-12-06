@@ -5,9 +5,9 @@
 
 use crate::spec::{CardDefId, MatchSpec};
 use crate::state::{
-    FnvHasher, MatchState, NONE_U8, PUB_EVENT_MULLIGAN_REVEAL, PUB_EVENT_SEARCH_REVEAL, Phase,
+    FnvHasher, InPlay16, MatchState, NONE_U8, PUB_EVENT_MULLIGAN_REVEAL, PUB_EVENT_SEARCH_REVEAL, Phase,
     PromptKind, REVEAL_PUBLIC, Zone, deck_pile, discard_pile, hand_pile, lost_pile, prize_pile,
-    reveal_bit_for, reveal_pile, seat_slot_range,
+    reveal_bit_for, reveal_pile,
 };
 use crate::{CardId, IncarnationId, MAX_BOARD_SLOTS, MatchOutcome, Seat};
 
@@ -150,6 +150,18 @@ impl ActionList {
         match &self.overflow {
             Some(v) => v.as_slice(),
             None => &self.inline[..self.len],
+        }
+    }
+
+    pub(crate) fn extend_card_choices(&mut self, defs: impl IntoIterator<Item = CardDefId>) {
+        for def_id in defs {
+            self.push(Action::ChooseCardDef { def_id });
+        }
+    }
+
+    pub(crate) fn extend_slot_choices(&mut self, slots: impl IntoIterator<Item = usize>) {
+        for slot in slots {
+            self.push(Action::ChooseSlot { slot: slot as u8 });
         }
     }
 
@@ -603,74 +615,24 @@ impl MatchState {
         let opp_discard = self.pile_defs_sorted(spec, discard_pile(opp));
         let opp_lost = self.pile_defs_sorted(spec, lost_pile(opp));
 
-        let mut board: [Option<BoardSlotView>; MAX_BOARD_SLOTS] = core::array::from_fn(|_| None);
-        for seat in [Seat::P0, Seat::P1] {
-            for slot_idx in seat_slot_range(seat) {
-                let s = &self.board[slot_idx];
-                if !s.is_occupied() {
-                    continue;
-                }
-                let root_mask = self.cards[s.root_card as usize].reveal_mask;
-                let visible_to_viewer = (root_mask & (REVEAL_PUBLIC | viewer_bit)) != 0;
-                if !visible_to_viewer {
-                    // Face-down setup placement: opponent sees occupancy only, never identity.
-                    board[slot_idx] = Some(BoardSlotView {
-                        slot: slot_idx as u8,
-                        incarnation: None,
-                        root_def: None,
-                        under_evolutions: Vec::new(),
-                        attached_energy: Vec::new(),
-                        attached_tools: Vec::new(),
-                        damage: 0,
-                        special_conditions: 0,
-                        turn_entered: 0,
-                        ability_used_mask: 0,
-                        pending_effect_ko: false,
-                        moved_to_active_this_turn: false,
-                        cant_evolve_this_turn: false,
-                        evolved_this_turn: false,
-                    });
-                    continue;
-                }
-
-                let mut under_evolutions = Vec::new();
-                let mut cur = s.evo_head;
-                while cur != NONE_U8 {
-                    under_evolutions.push(spec.def_id_of(CardId(cur)));
-                    cur = self.cards[cur as usize].next;
-                }
-                let mut attached_energy = Vec::new();
-                let mut attached_tools = Vec::new();
-                let mut cur = s.attach_head;
-                while cur != NONE_U8 {
-                    let row = &self.cards[cur as usize];
-                    if row.zone == Zone::AttachedEnergy as u8 {
-                        attached_energy.push(spec.def_id_of(CardId(cur)));
-                    } else if row.zone == Zone::AttachedTool as u8 {
-                        attached_tools.push(spec.def_id_of(CardId(cur)));
-                    }
-                    cur = row.next;
-                }
-                attached_energy.sort_unstable();
-                attached_tools.sort_unstable();
-                board[slot_idx] = Some(BoardSlotView {
-                    slot: slot_idx as u8,
-                    incarnation: Some(IncarnationId(s.incarnation)),
-                    root_def: Some(spec.def_id_of(CardId(s.root_card))),
-                    under_evolutions,
-                    attached_energy,
-                    attached_tools,
-                    damage: s.damage,
-                    special_conditions: s.special_conditions,
-                    turn_entered: s.turn_entered,
-                    ability_used_mask: s.ability_used_mask,
-                    pending_effect_ko: s.flags & crate::state::SLOT_EFFECT_KO != 0,
-                    moved_to_active_this_turn: s.flags & crate::state::SLOT_MOVED_TO_ACTIVE != 0,
-                    cant_evolve_this_turn: (s.flags & crate::state::SLOT_CANT_EVOLVE_THIS_TURN) != 0,
-                    evolved_this_turn: (s.flags & crate::state::SLOT_EVOLVED_THIS_TURN) != 0,
-                });
+        let board = self.project_board(viewer_bit, |card| spec.def_id_of(card), |slot, s, cards| {
+            BoardSlotView {
+                slot,
+                incarnation: s.is_occupied().then_some(IncarnationId(s.incarnation)),
+                root_def: cards.root,
+                under_evolutions: cards.evolutions,
+                attached_energy: cards.energy,
+                attached_tools: cards.tools,
+                damage: s.damage,
+                special_conditions: s.special_conditions,
+                turn_entered: s.turn_entered,
+                ability_used_mask: s.ability_used_mask,
+                pending_effect_ko: s.flags & crate::state::SLOT_EFFECT_KO != 0,
+                moved_to_active_this_turn: s.flags & crate::state::SLOT_MOVED_TO_ACTIVE != 0,
+                cant_evolve_this_turn: s.flags & crate::state::SLOT_CANT_EVOLVE_THIS_TURN != 0,
+                evolved_this_turn: s.flags & crate::state::SLOT_EVOLVED_THIS_TURN != 0,
             }
-        }
+        });
 
         let stadium = if self.header.stadium_card != NONE_U8 {
             Some((
@@ -1018,7 +980,49 @@ pub struct VisibleCardRefs {
     pub own_deck_known_multiset: Vec<VisibleCardRef>,
 }
 
+struct ProjectedBoardCards<T> {
+    root: Option<T>,
+    evolutions: Vec<T>,
+    energy: Vec<T>,
+    tools: Vec<T>,
+}
+
 impl MatchState {
+    fn project_board<T: Ord, Slot>(
+        &self,
+        viewer_bit: u8,
+        card_ref: impl Fn(CardId) -> T,
+        slot_view: impl Fn(u8, InPlay16, ProjectedBoardCards<T>) -> Slot,
+    ) -> [Option<Slot>; MAX_BOARD_SLOTS] {
+        core::array::from_fn(|index| {
+            let mut slot = self.board[index];
+            if !slot.is_occupied() {
+                return None;
+            }
+            if self.cards[slot.root_card as usize].reveal_mask & (REVEAL_PUBLIC | viewer_bit) == 0 {
+                // Face-down setup: expose only occupancy at this index.
+                slot = InPlay16::default();
+            }
+            let mut cards = ProjectedBoardCards {
+                root: slot.is_occupied().then(|| card_ref(CardId(slot.root_card))),
+                evolutions: self.linked_cards(slot.evo_head).map(&card_ref).collect(),
+                energy: Vec::new(),
+                tools: Vec::new(),
+            };
+            for card in self.linked_cards(slot.attach_head) {
+                let zone = self.cards[card.0 as usize].zone;
+                if zone == Zone::AttachedEnergy as u8 {
+                    cards.energy.push(card_ref(card));
+                } else if zone == Zone::AttachedTool as u8 {
+                    cards.tools.push(card_ref(card));
+                }
+            }
+            cards.energy.sort_unstable();
+            cards.tools.sort_unstable();
+            Some(slot_view(index as u8, slot, cards))
+        })
+    }
+
     /// Viewer-visible card identities with external printing ids taken from
     /// `deck_ext_ids[CardId]`. Exposes exactly the zones `player_view` exposes:
     /// never hidden deck/prize contents, face-down setup slots, or unrevealed
@@ -1059,69 +1063,24 @@ impl MatchState {
             .filter(|c| self.cards[c.0 as usize].reveal_mask & (REVEAL_PUBLIC | viewer_bit) != 0)
             .map(|c| card_ref(c.0));
 
-        let mut board: [Option<VisibleBoardSlotRefs>; MAX_BOARD_SLOTS] =
-            core::array::from_fn(|_| None);
-        for (slot_idx, s) in self.board.iter().enumerate() {
-            if !s.is_occupied() {
-                continue;
-            }
-            let root_mask = self.cards[s.root_card as usize].reveal_mask;
-            if (root_mask & (REVEAL_PUBLIC | viewer_bit)) == 0 {
-                board[slot_idx] = Some(VisibleBoardSlotRefs {
-                    slot: slot_idx as u8,
-                    incarnation: None,
-                    root: None,
-                    under_evolutions: Vec::new(),
-                    attached_energy: Vec::new(),
-                    attached_tools: Vec::new(),
-                    damage: 0,
-                    special_conditions: 0,
-                    turn_entered: 0,
-                    ability_used_mask: 0,
-                    pending_effect_ko: false,
-                    moved_to_active_this_turn: false,
-                        cant_evolve_this_turn: false,
-                        evolved_this_turn: false,
-                });
-                continue;
-            }
-            let mut under_evolutions = Vec::new();
-            let mut cur = s.evo_head;
-            while cur != NONE_U8 {
-                under_evolutions.push(card_ref(cur));
-                cur = self.cards[cur as usize].next;
-            }
-            let mut attached_energy = Vec::new();
-            let mut attached_tools = Vec::new();
-            let mut cur = s.attach_head;
-            while cur != NONE_U8 {
-                let row = &self.cards[cur as usize];
-                if row.zone == Zone::AttachedEnergy as u8 {
-                    attached_energy.push(card_ref(cur));
-                } else if row.zone == Zone::AttachedTool as u8 {
-                    attached_tools.push(card_ref(cur));
-                }
-                cur = row.next;
-            }
-            attached_energy.sort_unstable();
-            attached_tools.sort_unstable();
-            board[slot_idx] = Some(VisibleBoardSlotRefs {
-                slot: slot_idx as u8,
-                incarnation: Some(IncarnationId(s.incarnation)),
-                root: Some(card_ref(s.root_card)),
-                under_evolutions,
-                attached_energy,
-                attached_tools,
+        let board = self.project_board(viewer_bit, |card| card_ref(card.0), |slot, s, cards| {
+            VisibleBoardSlotRefs {
+                slot,
+                incarnation: s.is_occupied().then_some(IncarnationId(s.incarnation)),
+                root: cards.root,
+                under_evolutions: cards.evolutions,
+                attached_energy: cards.energy,
+                attached_tools: cards.tools,
                 damage: s.damage,
                 special_conditions: s.special_conditions,
                 turn_entered: s.turn_entered,
                 ability_used_mask: s.ability_used_mask,
                 pending_effect_ko: s.flags & crate::state::SLOT_EFFECT_KO != 0,
                 moved_to_active_this_turn: s.flags & crate::state::SLOT_MOVED_TO_ACTIVE != 0,
-                    cant_evolve_this_turn: (s.flags & crate::state::SLOT_CANT_EVOLVE_THIS_TURN) != 0,
-                    evolved_this_turn: (s.flags & crate::state::SLOT_EVOLVED_THIS_TURN) != 0,
-            });
-        }
+                cant_evolve_this_turn: s.flags & crate::state::SLOT_CANT_EVOLVE_THIS_TURN != 0,
+                evolved_this_turn: s.flags & crate::state::SLOT_EVOLVED_THIS_TURN != 0,
+            }
+        });
 
         let stadium = (self.header.stadium_card != NONE_U8).then(|| {
             (

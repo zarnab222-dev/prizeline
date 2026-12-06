@@ -2,13 +2,7 @@ use super::*;
 const A: Seat = Seat::P0;
 const V: Seat = Seat::P1;
 fn choose(s: &mut MatchState, spec: &MatchSpec, d: u16) {
-    s.apply_action(
-        spec,
-        Action::ChooseCardDef {
-            def_id: CardDefId(d),
-        },
-    )
-    .unwrap();
+    act(s, spec, choose_def(d));
 }
 // The same public unordered group straddles prize 1 and deck 0 in both worlds.
 fn cross(spec: &MatchSpec, swap: bool, partial: bool) -> MatchState {
@@ -77,6 +71,17 @@ fn pick() {
         b.player_view(&sp, V).opp_revealed_hand
     );
 }
+fn partial_bottom_pair(spec: &MatchSpec, swap: bool) -> MatchState {
+    let mut state = ready_main_state(spec, 3);
+    let cards = [5, 6].map(|id| take_from_deck(&mut state, spec, A, id));
+    for i in if swap { [0, 1] } else { [1, 0] } {
+        state.push_pile_back(deck_pile(A), cards[i], Zone::Deck, 0);
+        let member = if i == 0 { crate::state::BOTTOM_GROUP_MEMBER_PUBLIC } else { 0 };
+        state.cards[cards[i].0 as usize].flags = 1 | member;
+    }
+    state
+}
+
 #[test]
 fn partial_decline() {
     let sp = expansion_spec(vec![Instr::BottomDeckPick {
@@ -87,24 +92,12 @@ fn partial_decline() {
         rest_dest: TopDeckRest::Bottom,
         reveal_public: false,
     }]);
-    let build = |swap| {
-        let mut s = ready_main_state(&sp, 3);
-        let cs = [5, 6].map(|d| take_from_deck(&mut s, &sp, A, d));
-        for i in if swap { [0, 1] } else { [1, 0] } {
-            s.push_pile_back(deck_pile(A), cs[i], Zone::Deck, 0);
-            s.cards[cs[i].0 as usize].flags = 1 | if i == 0 {
-                crate::state::BOTTOM_GROUP_MEMBER_PUBLIC
-            } else {
-                0
-            };
-        }
-        s
-    };
+    let build = |swap| partial_bottom_pair(&sp, swap);
     let [mut a, mut b] = [false, true].map(build);
     assert_eq!(a.player_view(&sp, V), b.player_view(&sp, V));
     for s in [&mut a, &mut b] {
         run_main_program(s, &sp);
-        s.apply_action(&sp, Action::Done).unwrap();
+        act(s, &sp, Action::Done);
         s.verify_invariants().unwrap();
     }
     assert_eq!(
@@ -145,9 +138,9 @@ fn attach_star() {
     assert_eq!(a.player_view(&sp, V), b.player_view(&sp, V));
     for s in [&mut a, &mut b] {
         run_main_program(s, &sp);
-        s.apply_action(&sp, Action::ChooseSlot { slot: 0 }).unwrap();
+        act(s, &sp, choose_slot(0));
         choose(s, &sp, 2);
-        s.apply_chance(&sp, 0).unwrap();
+        resolve_chance(s, &sp, 0);
         s.verify_invariants().unwrap();
     }
     assert_eq!(a.player_view(&sp, V), b.player_view(&sp, V));
@@ -160,33 +153,27 @@ fn attach_star() {
         assert_eq!(hits[0], hits[1], "seed {seed}");
     }
 }
+fn owner_duplicate_world(spec: &MatchSpec, swap: bool, top_mask: u8) -> MatchState {
+    let mut state = ready_main_state(spec, 3);
+    let cards = [2, 2].map(|id| take_from_deck(&mut state, spec, A, id));
+    for i in if swap { [0, 1] } else { [1, 0] } {
+        let mask = if i == 0 { 0 } else { crate::state::REVEAL_OWNER_GROUP_UNKNOWN };
+        state.push_pile_front(deck_pile(A), cards[i], Zone::Deck, mask);
+        state.cards[cards[i].0 as usize].flags = 1;
+    }
+    let top = take_from_deck(&mut state, spec, A, 3);
+    state.push_pile_front(deck_pile(A), top, Zone::Deck, top_mask);
+    state.replace_prizes_from_deck(A);
+    state
+}
+
 #[test]
 fn owner_duplicate() {
     let sp = expansion_spec(vec![Instr::DiscardTopDeck {
         seat: RelSeat::Actor,
         count: 1,
     }]);
-    let build = |swap| {
-        let mut s = ready_main_state(&sp, 3);
-        let cs = [2, 2].map(|d| take_from_deck(&mut s, &sp, A, d));
-        for i in if swap { [0, 1] } else { [1, 0] } {
-            s.push_pile_front(
-                deck_pile(A),
-                cs[i],
-                Zone::Deck,
-                if i == 0 {
-                    0
-                } else {
-                    crate::state::REVEAL_OWNER_GROUP_UNKNOWN
-                },
-            );
-            s.cards[cs[i].0 as usize].flags = 1;
-        }
-        let top = take_from_deck(&mut s, &sp, A, 3);
-        s.push_pile_front(deck_pile(A), top, Zone::Deck, REVEAL_PUBLIC);
-        s.replace_prizes_from_deck(A);
-        s
-    };
+    let build = |swap| owner_duplicate_world(&sp, swap, REVEAL_PUBLIC);
     let [mut a, mut b] = [false, true].map(build);
     assert_eq!(a.player_view(&sp, A), b.player_view(&sp, A));
     for s in [&mut a, &mut b] {
@@ -244,16 +231,13 @@ fn partial_star() {
 }
 #[test]
 fn deck_pick_bottom() {
-    let sp = expansion_spec(vec![Instr::PickFromZone {
-        zone_owner: RelSeat::Actor,
-        src: PickZone::Deck,
-        filter: CardFilter::Any,
-        min: 1,
-        max: 1,
-        dest: PickDest::ActorDeck,
-        reveal_public: false,
-        distinct_elements: false,
-    }]);
+    let sp = expansion_spec(vec![pick_from_zone(
+        PickZone::Deck,
+        CardFilter::Any,
+        1..=1,
+        PickDest::ActorDeck,
+        RevealPick::Private,
+    )]);
     let mut s = ready_main_state(&sp, 23);
     run_main_program(&mut s, &sp);
     choose(&mut s, &sp, 5);
@@ -304,12 +288,12 @@ fn pair_hold_existence() {
     let mut a = ready_main_state(&sp, 3);
     run_main_program(&mut a, &sp);
     let mut b = a.snapshot();
-    a.apply_action(&sp, Action::Done).unwrap();
+    act(&mut a, &sp, Action::Done);
     choose(&mut b, &sp, 3);
     assert_eq!(a.player_view(&sp, V), b.player_view(&sp, V));
     let [wa, wb] = [a, b].map(|s| {
         let mut w = s.clone_with_permuted_hidden(&sp, V, 0);
-        w.apply_action(&sp, Action::Done).unwrap();
+        act(&mut w, &sp, Action::Done);
         w.verify_invariants().unwrap();
         w
     });
@@ -356,8 +340,8 @@ fn pair_star() {
     for s in [&mut a, &mut b] {
         run_main_program(s, &sp);
         choose(s, &sp, 2);
-        s.apply_action(&sp, Action::Done).unwrap();
-        s.apply_chance(&sp, 0).unwrap();
+        act(s, &sp, Action::Done);
+        resolve_chance(s, &sp, 0);
         s.verify_invariants().unwrap();
     }
     assert_eq!(a.player_view(&sp, V), b.player_view(&sp, V));
@@ -372,20 +356,17 @@ fn pair_star() {
 }
 #[test]
 fn declined_search() {
-    let sp = expansion_spec(vec![Instr::PickFromZone {
-        zone_owner: RelSeat::Actor,
-        src: PickZone::Deck,
-        filter: CardFilter::Any,
-        min: 0,
-        max: 1,
-        dest: PickDest::ActorHand,
-        reveal_public: false,
-        distinct_elements: false,
-    }]);
+    let sp = expansion_spec(vec![pick_from_zone(
+        PickZone::Deck,
+        CardFilter::Any,
+        0..=1,
+        PickDest::ActorHand,
+        RevealPick::Private,
+    )]);
     let mut s = cross(&sp, false, false);
     let before = s.player_view(&sp, V).known_prize_groups;
     run_main_program(&mut s, &sp);
-    s.apply_action(&sp, Action::Done).unwrap();
+    act(&mut s, &sp, Action::Done);
     s.verify_invariants().unwrap();
     assert_eq!(s.player_view(&sp, V).known_prize_groups, before);
 }
@@ -416,7 +397,7 @@ mod audit14 {
                 run_main_program(s, &sp);
                 assert_eq!(s.phase(), Phase::AwaitChance);
                 if settle {
-                    s.apply_chance(&sp, 0).unwrap();
+                    resolve_chance(s, &sp, 0);
                 }
                 s.verify_invariants().unwrap();
             }
@@ -605,16 +586,7 @@ mod audit14 {
     }
 
     fn audit14_pick(src: PickZone, dest: PickDest) -> Instr {
-        Instr::PickFromZone {
-            zone_owner: RelSeat::Actor,
-            src,
-            min: 1,
-            max: 1,
-            filter: CardFilter::Any,
-            dest,
-            reveal_public: false,
-            distinct_elements: false,
-        }
+        pick_from_zone(src, CardFilter::Any, 1..=1, dest, RevealPick::Private)
     }
 
     fn audit14_look(bottom: bool, rest_dest: TopDeckRest) -> Instr {
@@ -732,7 +704,7 @@ mod audit14 {
             run_main_program(s, &sp);
             choose(s, &sp, [5, 4][i]);
             if shuffle {
-                s.apply_chance(&sp, 0).unwrap();
+                resolve_chance(s, &sp, 0);
             }
         }
         audit14_equal(&sp, &states);
@@ -758,10 +730,10 @@ mod audit14 {
             if accept {
                 choose(s, &sp, [5, 4][i]);
             } else {
-                s.apply_action(&sp, Action::Done).unwrap();
+                act(s, &sp, Action::Done);
             }
             if s.phase() == Phase::AwaitChance {
-                s.apply_chance(&sp, 0).unwrap();
+                resolve_chance(s, &sp, 0);
             }
         }
         audit14_equal(&sp, &states);
@@ -804,7 +776,7 @@ mod audit14 {
         let sp = expansion_spec(vec![audit14_look(false, TopDeckRest::Discard)]);
         let mut s = audit14_world(&sp, false, false, 5);
         run_main_program(&mut s, &sp);
-        s.apply_action(&sp, Action::Done).unwrap();
+        act(&mut s, &sp, Action::Done);
         assert_eq!(sp.def_id_of(CardId(s.piles[discard_pile(A)].tail)).0, 5);
         s.verify_invariants().unwrap();
         assert_opp_noninterference(&s, &sp, V);
@@ -817,7 +789,7 @@ mod audit14 {
             run_main_program(s, &sp);
             choose(s, &sp, [5, 4][i]);
             if s.phase() == Phase::AwaitChance {
-                s.apply_chance(&sp, 0).unwrap();
+                resolve_chance(s, &sp, 0);
             }
         }
         audit14_equal(&sp, &states);
@@ -897,14 +869,7 @@ mod audit14 {
         }]);
         let mut s = audit14_world(&sp, false, false, 5);
         run_main_program(&mut s, &sp);
-        s.apply_action(
-            &sp,
-            Action::AttachTool {
-                def_id: CardDefId(5),
-                slot: 0,
-            },
-        )
-        .unwrap();
+        act(&mut s, &sp, Action::AttachTool { def_id: CardDefId(5), slot: 0 });
         s.verify_invariants().unwrap();
         assert_opp_noninterference(&s, &sp, V);
     }
@@ -1023,7 +988,7 @@ mod audit14 {
         }
         choose(&mut s, &sp, 4);
         if s.phase() == Phase::AwaitChance {
-            s.apply_chance(&sp, 0).unwrap();
+            resolve_chance(&mut s, &sp, 0);
         }
         for seed in 0..128 {
             let w = s.clone_with_permuted_hidden(&sp, V, seed);
@@ -1133,27 +1098,7 @@ fn v12_private_draw_owner_duplicate() {
         seat: RelSeat::Actor,
         count: 1,
     }]);
-    let mut states = [false, true].map(|swap| {
-        let mut s = ready_main_state(&sp, 3);
-        let cs = [2, 2].map(|d| take_from_deck(&mut s, &sp, A, d));
-        for i in if swap { [0, 1] } else { [1, 0] } {
-            s.push_pile_front(
-                deck_pile(A),
-                cs[i],
-                Zone::Deck,
-                if i == 0 {
-                    0
-                } else {
-                    crate::state::REVEAL_OWNER_GROUP_UNKNOWN
-                },
-            );
-            s.cards[cs[i].0 as usize].flags = 1;
-        }
-        let top = take_from_deck(&mut s, &sp, A, 3);
-        s.push_pile_front(deck_pile(A), top, Zone::Deck, REVEAL_PUBLIC);
-        s.replace_prizes_from_deck(A);
-        s
-    });
+    let mut states = [false, true].map(|swap| owner_duplicate_world(&sp, swap, REVEAL_PUBLIC));
     assert_eq!(states[0].player_view(&sp, A), states[1].player_view(&sp, A));
     for s in &mut states {
         run_main_program(s, &sp);
@@ -1174,19 +1119,7 @@ fn v12_partial_prechoice_order() {
         rest_dest: TopDeckRest::Bottom,
         reveal_public: false,
     }]);
-    let mut states = [false, true].map(|swap| {
-        let mut s = ready_main_state(&sp, 3);
-        let cs = [5, 6].map(|d| take_from_deck(&mut s, &sp, A, d));
-        for i in if swap { [0, 1] } else { [1, 0] } {
-            s.push_pile_back(deck_pile(A), cs[i], Zone::Deck, 0);
-            s.cards[cs[i].0 as usize].flags = 1 | if i == 0 {
-                crate::state::BOTTOM_GROUP_MEMBER_PUBLIC
-            } else {
-                0
-            };
-        }
-        s
-    });
+    let mut states = [false, true].map(|swap| partial_bottom_pair(&sp, swap));
     assert_eq!(states[0].player_view(&sp, V), states[1].player_view(&sp, V));
     for s in &mut states {
         run_main_program(s, &sp);
@@ -1226,49 +1159,26 @@ fn v12_merge_independent_groups_on_decline() {
     }
     let before = s.player_view(&sp, V).opp_deck_known_bottom_groups;
     run_main_program(&mut s, &sp);
-    s.apply_action(&sp, Action::Done).unwrap();
+    act(&mut s, &sp, Action::Done);
     let after = s.player_view(&sp, V).opp_deck_known_bottom_groups;
     assert_eq!(before, after);
 }
 
 #[test]
 fn v12_owner_search_partial_mixed() {
-    let sp = expansion_spec(vec![Instr::PickFromZone {
-        zone_owner: RelSeat::Actor,
-        src: PickZone::Deck,
-        filter: CardFilter::Any,
-        min: 0,
-        max: 1,
-        dest: PickDest::ActorHand,
-        reveal_public: false,
-        distinct_elements: false,
-    }]);
+    let sp = expansion_spec(vec![pick_from_zone(
+        PickZone::Deck,
+        CardFilter::Any,
+        0..=1,
+        PickDest::ActorHand,
+        RevealPick::Private,
+    )]);
     // Opposite assignments of named vs unnamed member of the same def; deck/prize defs unchanged.
-    let mut states = [false, true].map(|swap| {
-        let mut s = ready_main_state(&sp, 3);
-        let cs = [2, 2].map(|d| take_from_deck(&mut s, &sp, A, d));
-        for i in if swap { [0, 1] } else { [1, 0] } {
-            s.push_pile_front(
-                deck_pile(A),
-                cs[i],
-                Zone::Deck,
-                if i == 0 {
-                    0
-                } else {
-                    crate::state::REVEAL_OWNER_GROUP_UNKNOWN
-                },
-            );
-            s.cards[cs[i].0 as usize].flags = 1;
-        }
-        let other = take_from_deck(&mut s, &sp, A, 3);
-        s.push_pile_front(deck_pile(A), other, Zone::Deck, 0);
-        s.replace_prizes_from_deck(A);
-        s
-    });
+    let mut states = [false, true].map(|swap| owner_duplicate_world(&sp, swap, 0));
     assert_eq!(states[0].player_view(&sp, A), states[1].player_view(&sp, A));
     for s in &mut states {
         run_main_program(s, &sp);
-        s.apply_action(&sp, Action::Done).unwrap();
+        act(s, &sp, Action::Done);
         s.verify_invariants().unwrap();
         assert!(s.deck_multiset_known(A));
     }
@@ -1300,12 +1210,12 @@ fn v12_attach_mixed_duplicate() {
     assert_eq!(states[0].player_view(&sp, V), states[1].player_view(&sp, V));
     for s in &mut states {
         run_main_program(s, &sp);
-        s.apply_action(&sp, Action::ChooseSlot { slot: 0 }).unwrap();
+        act(s, &sp, choose_slot(0));
     }
     assert_eq!(states[0].player_view(&sp, V), states[1].player_view(&sp, V));
     for s in &mut states {
         choose(s, &sp, 2);
-        s.apply_chance(&sp, 0).unwrap();
+        resolve_chance(s, &sp, 0);
         s.verify_invariants().unwrap();
     }
     assert_eq!(
@@ -1356,7 +1266,7 @@ fn v12_control_pair_empty_overlap() {
         let actions = orig.legal_actions(&sp);
         for &action in actions.as_slice() {
             let mut s = orig.snapshot();
-            s.apply_action(&sp, action).unwrap();
+            act(&mut s, &sp, action);
             for seed in 0..32 {
                 let w = s.clone_with_permuted_hidden(&sp, V, seed);
                 assert_eq!(w.player_view(&sp, V), s.player_view(&sp, V));
@@ -1364,8 +1274,8 @@ fn v12_control_pair_empty_overlap() {
                 let acts = w.legal_actions(&sp);
                 for &a in acts.as_slice() {
                     let mut u = w.snapshot();
-                    u.apply_action(&sp, a).unwrap();
-                    u.apply_chance(&sp, 0).unwrap();
+                    act(&mut u, &sp, a);
+                    resolve_chance(&mut u, &sp, 0);
                     u.verify_invariants().unwrap();
                     let n = usize::from(hold != NONE_U8) + usize::from(a != Action::Done);
                     assert_eq!(u.player_view(&sp, V).opp_revealed_hand.len(), n);

@@ -76,10 +76,7 @@ impl MatchState {
                 frame.regs[0] = atk.base_damage;
                 frame.regs[1] = bonus_damage;
                 self.push_frame(frame);
-                self.header.phase = Phase::AwaitChance as u8;
-                self.header.prompt_kind = PromptKind::None as u8;
-                self.header.chance_kind = ChanceKind::CoinFlipAttackBonus as u8;
-                self.header.chance_outcomes = 2;
+                self.await_chance(ChanceKind::CoinFlipAttackBonus, 2);
             }
             AttackEffect::BenchSnipe { damage } => {
                 let mut frame = Frame32 {
@@ -89,9 +86,7 @@ impl MatchState {
                 };
                 frame.regs[0] = damage;
                 self.push_frame(frame);
-                self.header.chooser = seat as u8;
-                self.header.prompt_kind = PromptKind::ChooseBenchSnipeTarget as u8;
-                self.header.phase = Phase::AwaitPrompt as u8;
+                self.await_prompt(seat, PromptKind::ChooseBenchSnipeTarget);
             }
             effect => {
                 let (operation, argument) = match effect {
@@ -134,9 +129,7 @@ impl MatchState {
                     };
                     frame.flags[0] = argument;
                     self.push_frame(frame);
-                    self.header.chooser = seat as u8;
-                    self.header.prompt_kind = PromptKind::ChooseBenchCounterTarget as u8;
-                    self.header.phase = Phase::AwaitPrompt as u8;
+                    self.await_prompt(seat, PromptKind::ChooseBenchCounterTarget);
                 } else {
                     self.finish_attack_phase(spec);
                 }
@@ -162,9 +155,7 @@ impl MatchState {
                         resume_tag: ResumeTag::AttackSwitchSelf as u8,
                         ..Frame32::default()
                     });
-                    self.header.chooser = seat as u8;
-                    self.header.prompt_kind = PromptKind::ChooseOwnBenchSwitch as u8;
-                    self.header.phase = Phase::AwaitPrompt as u8;
+                    self.await_prompt(seat, PromptKind::ChooseOwnBenchSwitch);
                 } else {
                     self.finish_attack_phase(spec);
                 }
@@ -544,10 +535,7 @@ impl MatchState {
     }
 
     pub(crate) fn queue_damage_coin(&mut self, kind: ChanceKind) {
-        self.header.phase = Phase::AwaitChance as u8;
-        self.header.prompt_kind = PromptKind::None as u8;
-        self.header.chance_kind = kind as u8;
-        self.header.chance_outcomes = 2;
+        self.await_chance(kind, 2);
     }
 
     pub(crate) fn pending_damage(&self) -> bool {
@@ -795,44 +783,40 @@ impl MatchState {
             }
         }
 
-        // 4. Evaluate simultaneous win conditions.
-        let mut p0_wins = 0u8;
-        let mut p1_wins = 0u8;
-        if self.piles[prize_pile(Seat::P0)].len == 0 {
-            p0_wins += 1;
-        }
-        if self.piles[prize_pile(Seat::P1)].len == 0 {
-            p1_wins += 1;
-        }
-        let p0_no_board =
-            !self.board[active_slot(Seat::P0)].is_occupied() && self.bench_count(Seat::P0) == 0;
-        let p1_no_board =
-            !self.board[active_slot(Seat::P1)].is_occupied() && self.bench_count(Seat::P1) == 0;
-        if p1_no_board {
-            p0_wins += 1;
-        }
-        if p0_no_board {
-            p1_wins += 1;
-        }
+        let prize_wins = [Seat::P0, Seat::P1].map(|seat| self.piles[prize_pile(seat)].len == 0);
+        self.resolve_victory_or_promotions(spec, window, resume_tag, prize_wins)
+    }
 
+    pub(crate) fn resolve_victory_or_promotions(
+        &mut self,
+        spec: &MatchSpec,
+        window: KoWindow,
+        resume_tag: ResumeTag,
+        prize_wins: [bool; 2],
+    ) -> bool {
+        let seats = [Seat::P0, Seat::P1];
+        let no_board = seats.map(|seat| {
+            !self.board[active_slot(seat)].is_occupied() && self.bench_count(seat) == 0
+        });
+        let [p0_wins, p1_wins] = seats.map(|seat| {
+            u8::from(prize_wins[seat as usize]) + u8::from(no_board[seat.opponent() as usize])
+        });
         if p0_wins > 0 || p1_wins > 0 {
-            let outcome = if p0_wins > p1_wins {
-                MatchOutcome::Winner(Seat::P0)
-            } else if p1_wins > p0_wins {
-                MatchOutcome::Winner(Seat::P1)
-            } else if self.header.turn_limit == 0 {
-                // Standard2026_02 equal win-condition tie -> 6-prize tiebreaker game.
-                MatchOutcome::SuddenDeathTiebreak
-            } else {
-                MatchOutcome::Draw
+            let outcome = match p0_wins.cmp(&p1_wins) {
+                core::cmp::Ordering::Greater => MatchOutcome::Winner(Seat::P0),
+                core::cmp::Ordering::Less => MatchOutcome::Winner(Seat::P1),
+                core::cmp::Ordering::Equal if self.header.turn_limit == 0 => {
+                    // Standard2026_02 equal win-condition tie -> 6-prize tiebreaker game.
+                    MatchOutcome::SuddenDeathTiebreak
+                }
+                core::cmp::Ordering::Equal => MatchOutcome::Draw,
             };
             self.set_terminal(outcome);
             return true;
         }
 
-        // 5. Queue replacement promotions.
-        //    Official Advanced Manual p.12: on Attack/Checkup KOs, the player taking the
-        //    NEXT turn promotes first; on Main-phase KOs, the current turn player promotes first.
+        // Official Advanced Manual p.12: the next player promotes first after Attack/Checkup,
+        // and the current player promotes first during Main.
         let mut mask = 0u8;
         for seat in [Seat::P0, Seat::P1] {
             if !self.board[active_slot(seat)].is_occupied() && self.bench_count(seat) > 0 {
@@ -840,6 +824,7 @@ impl MatchState {
             }
         }
         if mask != 0 {
+            let active = self.active_seat();
             let first_promoter = match window {
                 KoWindow::Main => active,
                 KoWindow::Attack | KoWindow::Checkup => active.opponent(),
@@ -871,9 +856,7 @@ impl MatchState {
             None
         };
         if let Some(seat) = next_seat {
-            self.header.chooser = seat as u8;
-            self.header.prompt_kind = PromptKind::PromoteBenched as u8;
-            self.header.phase = Phase::AwaitPrompt as u8;
+            self.await_prompt(seat, PromptKind::PromoteBenched);
         } else {
             let frame = self.pop_frame().expect("promote resume frame");
             match ResumeTag::from_u8(frame.resume_tag) {

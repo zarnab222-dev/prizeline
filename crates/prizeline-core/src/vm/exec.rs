@@ -190,12 +190,7 @@ impl MatchState {
                     if ins == Instr::FlipCoinsUntilTails {
                         self.top_frame_mut().expect("vm frame").flags[2] = 0;
                     }
-                    let top = self.top_frame_mut().expect("vm frame");
-                    top.stage = 1;
-                    self.header.phase = Phase::AwaitChance as u8;
-                    self.header.prompt_kind = PromptKind::None as u8;
-                    self.header.chance_kind = ChanceKind::VmCoinFlip as u8;
-                    self.header.chance_outcomes = 2;
+                    self.await_vm_chance(ChanceKind::VmCoinFlip, 2, 1);
                     return;
                 }
                 Instr::Draw { seat, count } => {
@@ -215,11 +210,7 @@ impl MatchState {
                     let top = self.top_frame_mut().expect("vm frame");
                     top.flags[2] = moved;
                     top.flags[4] = target as u8;
-                    top.stage = 1;
-                    self.header.phase = Phase::AwaitChance as u8;
-                    self.header.prompt_kind = PromptKind::None as u8;
-                    self.header.chance_kind = ChanceKind::ShuffleDeck as u8;
-                    self.header.chance_outcomes = 1;
+                    self.await_vm_chance(ChanceKind::ShuffleDeck, 1, 1);
                     return;
                 }
                 Instr::ShuffleHandToBottomDeck { seat } => {
@@ -244,59 +235,26 @@ impl MatchState {
                     let top = self.top_frame_mut().expect("vm frame");
                     top.flags[2] = moved;
                     top.flags[4] = target as u8;
-                    top.stage = 1;
-                    self.header.phase = Phase::AwaitChance as u8;
-                    self.header.prompt_kind = PromptKind::None as u8;
-                    self.header.chance_kind = ChanceKind::ShuffleHandToBottom as u8;
-                    self.header.chance_outcomes = 1;
+                    self.await_vm_chance(ChanceKind::ShuffleHandToBottom, 1, 1);
                     return;
                 }
                 Instr::ShuffleDeck { seat } => {
                     let target = resolve_seat(actor, seat);
                     let top = self.top_frame_mut().expect("vm frame");
                     top.flags[4] = target as u8;
-                    top.stage = 1;
-                    self.header.phase = Phase::AwaitChance as u8;
-                    self.header.prompt_kind = PromptKind::None as u8;
-                    self.header.chance_kind = ChanceKind::ShuffleDeck as u8;
-                    self.header.chance_outcomes = 1;
+                    self.await_vm_chance(ChanceKind::ShuffleDeck, 1, 1);
                     return;
                 }
                 Instr::TopDeckSplit { look } => {
-                    let mut moved = 0u8;
-                    for _ in 0..look {
-                        if let Some(cid) = self.pop_pile_front(deck_pile(actor)) {
-                            let keep_pub = self.deterministic_deck_pop_public(actor, cid);
-                            self.on_private_deck_pop_with_spec(Some(spec), actor, cid);
-                            self.push_pile_back(
-                                reveal_pile(actor),
-                                cid,
-                                Zone::TempReveal,
-                                reveal_bit_for(actor) | keep_pub,
-                            );
-                            moved = moved.saturating_add(1);
-                        }
-                    }
+                    let moved = self.look_at_private_deck_top(spec, actor, look);
                     if moved == 0 {
                         self.advance_vm_pc();
                     } else if moved == 1 {
-                        if let Some(cid) = self.pop_pile_front(reveal_pile(actor)) {
-                            let keep_pub = self.cards[cid.0 as usize].reveal_mask & REVEAL_PUBLIC;
-                            self.push_pile_back(
-                                hand_pile(actor),
-                                cid,
-                                Zone::Hand,
-                                reveal_bit_for(actor) | keep_pub,
-                            );
-                        }
+                        self.keep_only_peeked_card(actor);
                         self.advance_vm_pc();
                     } else {
                         self.conceal_public_in_pile(reveal_pile(actor));
-                        let top = self.top_frame_mut().expect("vm frame");
-                        top.stage = 1;
-                        self.header.chooser = actor as u8;
-                        self.header.prompt_kind = PromptKind::VmChooseCardDef as u8;
-                        self.header.phase = Phase::AwaitPrompt as u8;
+                        self.prompt_vm(actor, PromptKind::VmChooseCardDef, 1);
                         return;
                     }
                 }
@@ -321,11 +279,7 @@ impl MatchState {
                         top.flags[1] = NONE_U8;
                         self.advance_vm_pc();
                     } else {
-                        let top = self.top_frame_mut().expect("vm frame");
-                        top.stage = 1;
-                        self.header.chooser = actor as u8;
-                        self.header.prompt_kind = PromptKind::VmChooseSlot as u8;
-                        self.header.phase = Phase::AwaitPrompt as u8;
+                        self.prompt_vm(actor, PromptKind::VmChooseSlot, 1);
                         return;
                     }
                 }
@@ -431,10 +385,7 @@ impl MatchState {
                     top.flags[5] = eff_min;
                     top.flags[6] = eff_max;
                     top.regs[0] = 0; // used_elements_mask
-                    top.stage = 1;
-                    self.header.chooser = actor as u8;
-                    self.header.prompt_kind = PromptKind::VmChooseCardDef as u8;
-                    self.header.phase = Phase::AwaitPrompt as u8;
+                    self.prompt_vm(actor, PromptKind::VmChooseCardDef, 1);
                     return;
                 }
                 Instr::DealScaledDamage { base, per_unit, scale, ignore_defender_effects }
@@ -886,11 +837,7 @@ impl MatchState {
                     if !has_target {
                         self.advance_vm_pc();
                     } else {
-                        let top = self.top_frame_mut().expect("vm frame");
-                        top.stage = 1;
-                        self.header.chooser = actor as u8;
-                        self.header.prompt_kind = PromptKind::VmChooseSlot as u8;
-                        self.header.phase = Phase::AwaitPrompt as u8;
+                        self.prompt_vm(actor, PromptKind::VmChooseSlot, 1);
                         return;
                     }
                 }
@@ -915,10 +862,7 @@ impl MatchState {
                     } else {
                         let top = self.top_frame_mut().expect("vm frame");
                         top.flags[4] = counters;
-                        top.stage = 1;
-                        self.header.chooser = actor as u8;
-                        self.header.prompt_kind = PromptKind::VmChooseSlot as u8;
-                        self.header.phase = Phase::AwaitPrompt as u8;
+                        self.prompt_vm(actor, PromptKind::VmChooseSlot, 1);
                         return;
                     }
                 }
@@ -936,11 +880,7 @@ impl MatchState {
                     {
                         self.advance_vm_pc();
                     } else {
-                        let top = self.top_frame_mut().expect("vm frame");
-                        top.stage = 1;
-                        self.header.chooser = actor as u8;
-                        self.header.prompt_kind = PromptKind::VmChooseSlot as u8;
-                        self.header.phase = Phase::AwaitPrompt as u8;
+                        self.prompt_vm(actor, PromptKind::VmChooseSlot, 1);
                         return;
                     }
                 }
@@ -974,11 +914,7 @@ impl MatchState {
                     {
                         self.advance_vm_pc();
                     } else {
-                        let top = self.top_frame_mut().expect("vm frame");
-                        top.stage = 1;
-                        self.header.chooser = actor as u8;
-                        self.header.prompt_kind = PromptKind::VmChooseSlot as u8;
-                        self.header.phase = Phase::AwaitPrompt as u8;
+                        self.prompt_vm(actor, PromptKind::VmChooseSlot, 1);
                         return;
                     }
                 }
@@ -1005,9 +941,7 @@ impl MatchState {
                             && is_active_slot(slot)
                             && self.bench_count(owner) > 0
                         {
-                            self.header.chooser = owner as u8;
-                            self.header.prompt_kind = PromptKind::PromoteBenched as u8;
-                            self.header.phase = Phase::AwaitPrompt as u8;
+                            self.await_prompt(owner, PromptKind::PromoteBenched);
                             return;
                         }
                     }
@@ -1016,11 +950,7 @@ impl MatchState {
                     if !self.has_any_evolution_skip(spec, actor) {
                         self.advance_vm_pc();
                     } else {
-                        let top = self.top_frame_mut().expect("vm frame");
-                        top.stage = 1;
-                        self.header.chooser = actor as u8;
-                        self.header.prompt_kind = PromptKind::VmChooseSlot as u8;
-                        self.header.phase = Phase::AwaitPrompt as u8;
+                        self.prompt_vm(actor, PromptKind::VmChooseSlot, 1);
                         return;
                     }
                 }
@@ -1034,11 +964,7 @@ impl MatchState {
                     if !has_target {
                         self.advance_vm_pc();
                     } else {
-                        let top = self.top_frame_mut().expect("vm frame");
-                        top.stage = 1;
-                        self.header.chooser = actor as u8;
-                        self.header.prompt_kind = PromptKind::VmChooseSlot as u8;
-                        self.header.phase = Phase::AwaitPrompt as u8;
+                        self.prompt_vm(actor, PromptKind::VmChooseSlot, 1);
                         return;
                     }
                 }
@@ -1347,10 +1273,7 @@ impl MatchState {
                 }
                 Instr::ReplacePrizesFromDeck => {
                     self.top_frame_mut().expect("vm frame").flags[4] = actor as u8;
-                    self.header.chance_kind = ChanceKind::ShufflePrizesToBottom as u8;
-                    self.header.chance_outcomes = 1;
-                    self.header.prompt_kind = PromptKind::None as u8;
-                    self.header.phase = Phase::AwaitChance as u8;
+                    self.await_chance(ChanceKind::ShufflePrizesToBottom, 1);
                     return;
                 }
                 Instr::CopyBenchAttack { filter } => {
@@ -1468,12 +1391,7 @@ impl MatchState {
                             break;
                         };
                         self.on_public_deck_pop_positional(spec, target, cid);
-                        self.push_pile_back(
-                            discard_pile(target),
-                            cid,
-                            Zone::Discard,
-                            REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
-                        );
+                        self.push_discard(target, cid);
                         self.top_frame_mut().unwrap().flags[3] |= VM_RECENT_DISCARD | if target != actor {VM_DISCARD_OPP} else {0};
                         let matched = match ins {
                             Instr::DiscardTopDeckCountMatching { filter, .. } =>
@@ -1495,11 +1413,7 @@ impl MatchState {
                         let top = self.top_frame_mut().expect("vm frame");
                         top.flags[4] = count;
                         top.flags[5] = 0;
-                        top.stage = 1;
-                        self.header.phase = Phase::AwaitChance as u8;
-                        self.header.prompt_kind = PromptKind::None as u8;
-                        self.header.chance_kind = ChanceKind::VmRandomHandDiscard as u8;
-                        self.header.chance_outcomes = u16::from(hand_len);
+                        self.await_vm_chance(ChanceKind::VmRandomHandDiscard, u16::from(hand_len), 1);
                         return;
                     }
                 }
@@ -1575,11 +1489,7 @@ impl MatchState {
     pub(super) fn queue_vm_deck_shuffle(&mut self, actor: Seat) {
         let top = self.top_frame_mut().expect("vm frame");
         top.flags[4] = actor as u8;
-        top.stage = 1;
-        self.header.phase = Phase::AwaitChance as u8;
-        self.header.prompt_kind = PromptKind::None as u8;
-        self.header.chance_kind = ChanceKind::ShuffleDeck as u8;
-        self.header.chance_outcomes = 1;
+        self.await_vm_chance(ChanceKind::ShuffleDeck, 1, 1);
     }
 
     /// Move cards held in the actor's reveal pile onto the top of the actor's deck,
@@ -1739,8 +1649,7 @@ impl MatchState {
             self.prompt_vm(actor, PromptKind::VmChooseSlot, 1);
         } else {
             self.top_frame_mut().expect("vm frame").flags[2] = done;
-            self.advance_vm_pc();
-            self.run_vm_loop(spec);
+            self.run_next_vm_instruction(spec);
         }
     }
 
@@ -1749,8 +1658,7 @@ impl MatchState {
         self.clear_stale_ko_markers(spec);
         let top = self.top_frame_mut().expect("vm frame");
         top.flags[2] = top.flags[4];
-        self.advance_vm_pc();
-        self.run_vm_loop(spec);
+        self.run_next_vm_instruction(spec);
     }
 
     pub(super) fn discard_attached(&mut self, spec: &MatchSpec, slot: usize, card: CardId) {
@@ -1758,12 +1666,7 @@ impl MatchState {
             && self.top_frame().is_some_and(|f| f.flags[7] != 0 && self.resolve_host_slot(f) == Some(slot));
         self.detach_card_from_slot(slot, card);
         let owner = Seat::from_u8(self.cards[card.0 as usize].owner);
-        self.push_pile_back(
-            discard_pile(owner),
-            card,
-            Zone::Discard,
-            REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
-        );
+        self.push_discard(owner, card);
         if returns {
             self.cards[card.0 as usize].flags = crate::state::DISCARD_RETURN_TO_ATTACKER;
         }
@@ -1771,9 +1674,12 @@ impl MatchState {
 
     pub(super) fn prompt_vm(&mut self, actor: Seat, prompt: PromptKind, stage: u8) {
         self.top_frame_mut().expect("vm frame").stage = stage;
-        self.header.chooser = actor as u8;
-        self.header.prompt_kind = prompt as u8;
-        self.header.phase = Phase::AwaitPrompt as u8;
+        self.await_prompt(actor, prompt);
+    }
+
+    fn await_vm_chance(&mut self, kind: ChanceKind, outcomes: u16, stage: u8) {
+        self.top_frame_mut().expect("vm frame").stage = stage;
+        self.await_chance(kind, outcomes);
     }
 
     pub(super) fn can_devolve(&self, spec: &MatchSpec, slot: usize, elem: Option<Element>) -> bool {
@@ -2067,8 +1973,7 @@ impl MatchState {
                 return;
             }
         }
-        self.advance_vm_pc();
-        self.run_vm_loop(spec);
+        self.run_next_vm_instruction(spec);
     }
 
     pub(super) fn place_vm_counters(&mut self, spec: &MatchSpec, slot: usize, count: u8) {

@@ -12,16 +12,13 @@ fn sorted_pile_defs(st: &MatchState, spec: &MatchSpec, pile: usize) -> Vec<CardD
 
 #[test]
 fn audit_f1_filtered_deck_search_phase_is_independent_of_hidden_matches() {
-    let spec = expansion_spec(vec![Instr::PickFromZone {
-        zone_owner: RelSeat::Actor,
-        src: PickZone::Deck,
-        filter: CardFilter::BasicEnergy,
-        min: 1,
-        max: 1,
-        distinct_elements: false,
-        dest: PickDest::ActorHand,
-        reveal_public: true,
-    }]);
+    let spec = expansion_spec(vec![pick_from_zone(
+        PickZone::Deck,
+        CardFilter::BasicEnergy,
+        1..=1,
+        PickDest::ActorHand,
+        RevealPick::Public,
+    )]);
     let actor = Seat::P0;
     let with_match = ready_main_state(&spec, 3);
     // Same public state, but both Basic Energy hidden in Prizes instead of the deck.
@@ -58,13 +55,13 @@ fn audit_f1_filtered_deck_search_phase_is_independent_of_hidden_matches() {
     // The chooser must take an available match, and may stop only when none remain.
     assert_eq!(
         with_match.legal_actions(&spec).as_slice(),
-        &[Action::ChooseCardDef { def_id: CardDefId(2) }]
+        &[choose_def(2)]
     );
     assert_eq!(no_match.legal_actions(&spec).as_slice(), &[Action::Done]);
     with_match
-        .apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(2) })
+        .apply_action(&spec, choose_def(2))
         .unwrap();
-    no_match.apply_action(&spec, Action::Done).unwrap();
+    act(&mut no_match, &spec, Action::Done);
     assert_eq!(with_match.phase(), Phase::Main);
     assert_eq!(no_match.phase(), Phase::Main);
     assert_eq!(no_match.top_frame(), None);
@@ -89,8 +86,8 @@ fn audit_f2_actor_resample_keeps_searched_deck_apart_from_prizes_through_shuffle
     let actor = Seat::P0;
     let mut st = ready_main_state(&spec, 3);
     run_main_program(&mut st, &spec);
-    st.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(4) }).unwrap();
-    st.apply_action(&spec, Action::Done).unwrap();
+    act(&mut st, &spec, choose_def(4));
+    act(&mut st, &spec, Action::Done);
     assert_eq!(st.phase(), Phase::AwaitChance);
     let deck = sorted_pile_defs(&st, &spec, deck_pile(actor));
     let prizes = sorted_pile_defs(&st, &spec, prize_pile(actor));
@@ -132,7 +129,7 @@ fn audit_f2_opponent_resample_never_breaks_a_selection_filter() {
         let (actor, opp) = (Seat::P0, Seat::P1);
         let mut st = ready_main_state(&spec, 3);
         run_main_program(&mut st, &spec);
-        st.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(4) }).unwrap();
+        act(&mut st, &spec, choose_def(4));
         let held = |st: &MatchState| pile_defs(st, &spec, reveal_pile(actor));
         for seed in 0..32 {
             let copy = st.clone_with_permuted_hidden(&spec, opp, seed);
@@ -141,8 +138,8 @@ fn audit_f2_opponent_resample_never_breaks_a_selection_filter() {
             }
             assert_eq!(st.player_view(&spec, opp), copy.player_view(&spec, opp));
         }
-        st.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(2) }).unwrap();
-        st.apply_chance(&spec, 0).unwrap();
+        act(&mut st, &spec, choose_def(2));
+        resolve_chance(&mut st, &spec, 0);
         assert_eq!(st.phase(), Phase::Main);
         for seed in 0..32 {
             let copy = st.clone_with_permuted_hidden(&spec, opp, seed);
@@ -166,9 +163,9 @@ fn audit_f3_actor_infoset_distinguishes_chosen_top_order_and_opponent_does_not()
         let mut st = start.snapshot();
         run_main_program(&mut st, &spec);
         for d in order {
-            st.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(d) }).unwrap();
+            act(&mut st, &spec, choose_def(d));
         }
-        st.apply_chance(&spec, 0).unwrap();
+        resolve_chance(&mut st, &spec, 0);
         assert_eq!(st.phase(), Phase::Main);
         st
     };
@@ -211,7 +208,7 @@ fn audit_f4_bottom_deck_pick_returns_unpicked_cards_in_original_order() {
     assert_eq!(before[before.len() - 3..], [CardDefId(2), CardDefId(3), CardDefId(5)]);
     run_main_program(&mut st, &spec);
     assert_eq!(st.prompt_kind(), PromptKind::VmChooseCardDef);
-    st.apply_action(&spec, Action::Done).unwrap();
+    act(&mut st, &spec, Action::Done);
     assert_eq!(st.phase(), Phase::Main);
     assert_eq!(pile_defs(&st, &spec, deck_pile(actor)), before);
     st.verify_invariants().unwrap();
@@ -259,7 +256,7 @@ fn audit_f6_end_of_turn_energy_leaves_with_its_owner_turn_only() {
     attach_from_deck(&mut st, &spec, Seat::P0, 4, 0);
     attach_from_deck(&mut st, &spec, Seat::P1, 4, 9);
     let discards = [st.piles[discard_pile(Seat::P0)].len, st.piles[discard_pile(Seat::P1)].len];
-    st.apply_action(&spec, Action::EndTurn).unwrap();
+    act(&mut st, &spec, Action::EndTurn);
     st.advance(&spec);
     assert_eq!(st.active_seat(), Seat::P1);
     assert!(!st.slot_has_attached_energy(&spec, 0, false), "P0's copy left at P0's turn end");
@@ -267,7 +264,7 @@ fn audit_f6_end_of_turn_energy_leaves_with_its_owner_turn_only() {
     assert_eq!(st.piles[discard_pile(Seat::P0)].len, discards[0] + 1);
     assert_eq!(st.piles[discard_pile(Seat::P1)].len, discards[1]);
     st.verify_invariants().unwrap();
-    st.apply_action(&spec, Action::EndTurn).unwrap();
+    act(&mut st, &spec, Action::EndTurn);
     st.advance(&spec);
     assert_eq!(st.active_seat(), Seat::P0);
     assert!(!st.slot_has_attached_energy(&spec, 9, false), "P1's copy left at P1's turn end");
@@ -285,10 +282,10 @@ fn audit_f7_protected_bench_is_a_legal_destination_that_receives_nothing() {
     let stadium = take_from_deck(&mut st, &spec, Seat::P0, 3);
     st.play_stadium(&spec, Seat::P0, stadium);
     run_main_program(&mut st, &spec);
-    assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::Done, Action::ChooseSlot { slot: 9 }]);
-    st.apply_action(&spec, Action::ChooseSlot { slot: 9 }).unwrap();
-    assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::ChooseSlot { slot: bench as u8 }]);
-    st.apply_action(&spec, Action::ChooseSlot { slot: bench as u8 }).unwrap();
+    assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::Done, choose_slot(9)]);
+    act(&mut st, &spec, choose_slot(9));
+    assert_eq!(st.legal_actions(&spec).as_slice(), &[choose_slot(bench as u8)]);
+    act(&mut st, &spec, choose_slot(bench as u8));
     assert_eq!(st.phase(), Phase::Main);
     assert_eq!(st.board[9].damage, 20, "source loses the counter");
     assert_eq!(st.board[bench].damage, 0, "protected Bench gains nothing");
@@ -308,15 +305,15 @@ fn audit_f8_prize_reduction_uses_the_cause_of_the_last_lethal_crossing() {
     let bench = move_def_deck_to_bench(&mut st, &spec, Seat::P1, CardDefId(1));
     attach_from_deck(&mut st, &spec, Seat::P1, 5, 9);
     st.board[9].damage = 180;
-    st.apply_action(&spec, Action::Attack { attack_idx: 0 }).unwrap();
+    act(&mut st, &spec, Action::Attack { attack_idx: 0 });
     assert_eq!(st.board[9].damage, 200, "attack damage crosses lethal");
     assert_ne!(st.board[9].flags & crate::state::SLOT_KO_BY_ATTACK_DAMAGE, 0);
-    st.apply_action(&spec, Action::ChooseSlot { slot: 9 }).unwrap();
-    st.apply_action(&spec, Action::ChooseSlot { slot: bench as u8 }).unwrap();
+    act(&mut st, &spec, choose_slot(9));
+    act(&mut st, &spec, choose_slot(bench as u8));
     assert_eq!(st.board[9].damage, 190);
     assert_eq!(st.board[9].flags & crate::state::SLOT_KO_BY_ATTACK_DAMAGE, 0, "marker cleared below lethal");
-    st.apply_action(&spec, Action::ChooseSlot { slot: bench as u8 }).unwrap();
-    st.apply_action(&spec, Action::ChooseSlot { slot: 9 }).unwrap();
+    act(&mut st, &spec, choose_slot(bench as u8));
+    act(&mut st, &spec, choose_slot(9));
     // Lethal again from a moved counter, not attack damage: no reduction, 2 Prizes.
     assert_eq!(st.piles[prize_pile(Seat::P0)].len, 0);
     assert_eq!(st.outcome(), Some(MatchOutcome::Winner(Seat::P0)));
@@ -364,14 +361,14 @@ fn audit_f10_discard_tools_asks_which_tool_on_a_multi_tool_host() {
     attach_from_deck(&mut st, &spec, Seat::P1, 3, 9);
     attach_from_deck(&mut st, &spec, Seat::P1, 5, 9);
     run_main_program(&mut st, &spec);
-    st.apply_action(&spec, Action::ChooseSlot { slot: 9 }).unwrap();
+    act(&mut st, &spec, choose_slot(9));
     assert_eq!(st.prompt_kind(), PromptKind::VmChooseCardDef);
     assert_eq!(st.prompt_context(&spec), Some([2, 9, NONE_U8]));
     assert_eq!(
         st.legal_actions(&spec).as_slice(),
-        &[Action::ChooseCardDef { def_id: CardDefId(3) }, Action::ChooseCardDef { def_id: CardDefId(5) }]
+        &[choose_def(3), choose_def(5)]
     );
-    st.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(5) }).unwrap();
+    act(&mut st, &spec, choose_def(5));
     assert_eq!(st.phase(), Phase::Main);
     let tools: Vec<_> = st.attachments(9).map(|c| spec.def_id_of(c)).collect();
     assert_eq!(tools, [CardDefId(3)], "the unchosen Tool stays attached");
@@ -383,7 +380,7 @@ fn audit_f10_discard_tools_asks_which_tool_on_a_multi_tool_host() {
     let mut st = ready_main_state(&spec, 3);
     attach_from_deck(&mut st, &spec, Seat::P1, 5, 9);
     run_main_program(&mut st, &spec);
-    st.apply_action(&spec, Action::ChooseSlot { slot: 9 }).unwrap();
+    act(&mut st, &spec, choose_slot(9));
     assert_eq!(st.phase(), Phase::Main);
     assert_eq!(st.attachments(9).count(), 0);
 }
@@ -393,43 +390,31 @@ fn audit_f10_discard_tools_asks_which_tool_on_a_multi_tool_host() {
 #[test]
 fn reaudit_r1_private_search_hides_which_publicly_stacked_card_was_picked() {
     let spec = expansion_spec(vec![
-        Instr::PickFromZone {
-            zone_owner: RelSeat::Actor,
-            src: PickZone::Deck,
-            filter: CardFilter::Any,
-            min: 0,
-            max: 2,
-            distinct_elements: false,
-            dest: PickDest::ActorTopDeckOrdered,
-            reveal_public: true,
-        },
-        Instr::PickFromZone {
-            zone_owner: RelSeat::Actor,
-            src: PickZone::Deck,
-            filter: CardFilter::Any,
-            min: 0,
-            max: 2,
-            distinct_elements: false,
-            dest: PickDest::ActorHand,
-            reveal_public: false,
-        },
+        pick_from_zone(
+            PickZone::Deck,
+            CardFilter::Any,
+            0..=2,
+            PickDest::ActorTopDeckOrdered,
+            RevealPick::Public,
+        ),
+        pick_from_zone(PickZone::Deck, CardFilter::Any, 0..=2, PickDest::ActorHand, RevealPick::Private),
     ]);
     let (actor, opp) = (Seat::P0, Seat::P1);
     let mut stacked = ready_main_state(&spec, 3);
     run_main_program(&mut stacked, &spec);
     for d in [4, 5] {
-        stacked.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(d) }).unwrap();
+        act(&mut stacked, &spec, choose_def(d));
     }
     // Peek the public stack right after placement, before the private search opens.
     let mut peek = stacked.snapshot();
-    peek.apply_chance(&spec, 0).unwrap();
+    resolve_chance(&mut peek, &spec, 0);
     assert_eq!(peek.phase(), Phase::AwaitPrompt);
-    stacked.apply_chance(&spec, 0).unwrap();
+    resolve_chance(&mut stacked, &spec, 0);
     // The private search has opened: public positions are void for the opponent.
     assert!(stacked.player_view(&spec, opp).opp_deck_known_top.is_empty());
     let pick = |d: u16| {
         let mut st = stacked.snapshot();
-        st.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(d) }).unwrap();
+        act(&mut st, &spec, choose_def(d));
         assert_eq!(st.phase(), Phase::AwaitPrompt, "still in the multi-pick prompt");
         st
     };
@@ -449,9 +434,9 @@ fn reaudit_r2_actor_prize_multiset_survives_ordered_placement() {
     let actor = Seat::P0;
     let mut st = ready_main_state(&spec, 3);
     run_main_program(&mut st, &spec);
-    st.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(4) }).unwrap();
-    st.apply_action(&spec, Action::Done).unwrap();
-    st.apply_chance(&spec, 0).unwrap();
+    act(&mut st, &spec, choose_def(4));
+    act(&mut st, &spec, Action::Done);
+    resolve_chance(&mut st, &spec, 0);
     assert_eq!(st.phase(), Phase::Main);
     assert_eq!(st.top_frame(), None, "placement completed");
     let deck = sorted_pile_defs(&st, &spec, deck_pile(actor));
@@ -507,7 +492,7 @@ fn reaudit_r3_mutual_locks_follow_first_player_and_identical_locks_exempt_each_o
     assert_eq!(st.resolved_active_ability_locks(&same), [Some(opp_only), Some(opp_only)]);
     assert!(!st.abilities_locked(&same, 0) && !st.abilities_locked(&same, 9));
     assert_eq!(st.root_passive(&same, 0), opp_only);
-    st.apply_action(&same, Action::Attack { attack_idx: 0 }).unwrap();
+    act(&mut st, &same, Action::Attack { attack_idx: 0 });
     assert_eq!(st.board[9].damage, 0, "ability-based shield applies");
     st.verify_invariants().unwrap();
 }
@@ -520,12 +505,12 @@ fn reaudit_r4_end_of_turn_energy_follows_the_host_board_not_the_card_owner() {
     // P0's copy attached to P1's Active.
     attach_from_deck(&mut st, &spec, Seat::P0, 4, 9);
     let p0_discard = st.piles[discard_pile(Seat::P0)].len;
-    st.apply_action(&spec, Action::EndTurn).unwrap();
+    act(&mut st, &spec, Action::EndTurn);
     st.advance(&spec);
     assert_eq!(st.active_seat(), Seat::P1);
     assert!(st.slot_has_attached_energy(&spec, 9, false), "survives P0's turn end");
     assert_eq!(st.piles[discard_pile(Seat::P0)].len, p0_discard);
-    st.apply_action(&spec, Action::EndTurn).unwrap();
+    act(&mut st, &spec, Action::EndTurn);
     st.advance(&spec);
     assert!(!st.slot_has_attached_energy(&spec, 9, false), "discarded at P1's turn end");
     assert_eq!(st.piles[discard_pile(Seat::P0)].len, p0_discard + 1, "to its owner's discard");
@@ -557,7 +542,7 @@ fn reaudit_r5_restored_hp_clears_the_attack_ko_marker() {
     assert_eq!(st.effective_hp(&spec, 9), 200);
     st.board[9].damage = 180;
     // Attack: 200/200 (lethal by attack) -> Stadium leaves, 200/230 -> 3 counters KO.
-    st.apply_action(&spec, Action::Attack { attack_idx: 0 }).unwrap();
+    act(&mut st, &spec, Action::Attack { attack_idx: 0 });
     assert_eq!(st.piles[prize_pile(Seat::P0)].len, 0, "full 2 Prizes");
     assert_eq!(st.outcome(), Some(MatchOutcome::Winner(Seat::P0)));
     st.verify_invariants().unwrap();
@@ -575,11 +560,11 @@ fn reaudit_r6_actor_sees_pending_ordered_picks_in_order_opponent_does_not() {
         let mut st = start.snapshot();
         run_main_program(&mut st, &spec);
         for d in order {
-            st.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(d) }).unwrap();
+            act(&mut st, &spec, choose_def(d));
         }
         assert_eq!(st.phase(), Phase::AwaitPrompt);
         if done {
-            st.apply_action(&spec, Action::Done).unwrap();
+            act(&mut st, &spec, Action::Done);
             assert_eq!(st.phase(), Phase::AwaitChance);
         }
         st
@@ -625,16 +610,7 @@ fn final_r1_private_search_preserves_public_stack_on_opp_resample_and_decline() 
 
     // 1. No-shuffle VM private deck search: before pick, decline, and private picks of A / B / C.
     let spec = expansion_spec(vec![
-        Instr::PickFromZone {
-            zone_owner: RelSeat::Actor,
-            src: PickZone::Deck,
-            filter: CardFilter::Any,
-            min: 0,
-            max: 1,
-            distinct_elements: false,
-            dest: PickDest::ActorHand,
-            reveal_public: false,
-        },
+        pick_from_zone(PickZone::Deck, CardFilter::Any, 0..=1, PickDest::ActorHand, RevealPick::Private),
     ]);
     let mut st = ready_main_state(&spec, 3);
     let c5 = take_from_deck(&mut st, &spec, Seat::P0, 5);
@@ -652,7 +628,7 @@ fn final_r1_private_search_preserves_public_stack_on_opp_resample_and_decline() 
 
     // Decline with 0 picks (no shuffle): physical and opponent-known top [5, 6] preserved.
     let mut declined = st.snapshot();
-    declined.apply_action(&spec, Action::Done).unwrap();
+    act(&mut declined, &spec, Action::Done);
     assert_eq!(
         declined.player_view(&spec, Seat::P1).opp_deck_known_top,
         [CardDefId(5), CardDefId(6)]
@@ -665,7 +641,7 @@ fn final_r1_private_search_preserves_public_stack_on_opp_resample_and_decline() 
     for pick_def in [5u16, 6, 1] {
         let mut picked = st.snapshot();
         picked
-            .apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(pick_def) })
+            .apply_action(&spec, choose_def(pick_def))
             .unwrap();
         assert_eq!(picked.phase(), Phase::Main);
         let v = picked.player_view(&spec, Seat::P1);
@@ -679,16 +655,13 @@ fn final_r1_private_search_preserves_public_stack_on_opp_resample_and_decline() 
     // 2. Stage-2 attachment prompt (`AttachToChosenActorSlots`): private energy pick of A, B,
     // or unrevealed C into `VmChooseSlot` hides deck top and preserves non-prize exclusion.
     let mut spec_att = expansion_spec(vec![
-        Instr::PickFromZone {
-            zone_owner: RelSeat::Actor,
-            src: PickZone::Deck,
-            filter: CardFilter::AnyEnergy,
-            min: 0,
-            max: 1,
-            distinct_elements: false,
-            dest: PickDest::AttachToChosenActorSlots,
-            reveal_public: false,
-        },
+        pick_from_zone(
+            PickZone::Deck,
+            CardFilter::AnyEnergy,
+            0..=1,
+            PickDest::AttachToChosenActorSlots,
+            RevealPick::Private,
+        ),
     ]);
     // Turn def 5 into a third distinct Energy so we can pick unrevealed C (5) vs stacked A (2) / B (4).
     spec_att.card_defs[5] = CardDef::basic_energy(CardDefId(5), 16, Element::Water);
@@ -701,8 +674,7 @@ fn final_r1_private_search_preserves_public_stack_on_opp_resample_and_decline() 
     let mut att_views = Vec::new();
     for pick_def in [2u16, 4, 5] {
         let mut s = st_att.snapshot();
-        s.apply_action(&spec_att, Action::ChooseCardDef { def_id: CardDefId(pick_def) })
-            .unwrap();
+        act(&mut s, &spec_att, choose_def(pick_def));
         assert_eq!(s.prompt_kind(), PromptKind::VmChooseSlot);
         let v = s.player_view(&spec_att, Seat::P1);
         assert!(v.opp_deck_known_top.is_empty());
@@ -735,14 +707,13 @@ fn final_r1_private_search_preserves_public_stack_on_opp_resample_and_decline() 
     let mut leg_post_views = Vec::new();
     for pick_def in [5u16, 6, 1] {
         let mut s = st_leg.snapshot();
-        s.apply_action(&spec_leg, Action::ChooseCardDef { def_id: CardDefId(pick_def) })
-            .unwrap();
+        act(&mut s, &spec_leg, choose_def(pick_def));
         assert_eq!(s.phase(), Phase::AwaitChance);
         let v_pre = s.player_view(&spec_leg, Seat::P1);
         assert!(v_pre.opp_deck_known_top.is_empty());
         assert_never_in_prizes(&s, &spec_leg, &[l5, l6]);
         leg_pre_views.push(v_pre);
-        s.apply_chance(&spec_leg, 0).unwrap();
+        resolve_chance(&mut s, &spec_leg, 0);
         assert_eq!(s.phase(), Phase::Main);
         let v_post = s.player_view(&spec_leg, Seat::P1);
         assert!(v_post.opp_deck_known_top.is_empty());
@@ -757,16 +728,7 @@ fn final_r1_private_search_preserves_public_stack_on_opp_resample_and_decline() 
     // 4. Subsequent `TopDeckSplit` after a private non-shuffle pick must preserve non-prize
     // exclusion on A/B through TempReveal into Hand and bottom of Deck.
     let spec_split = expansion_spec(vec![
-        Instr::PickFromZone {
-            zone_owner: RelSeat::Actor,
-            src: PickZone::Deck,
-            filter: CardFilter::Any,
-            min: 0,
-            max: 1,
-            distinct_elements: false,
-            dest: PickDest::ActorHand,
-            reveal_public: false,
-        },
+        pick_from_zone(PickZone::Deck, CardFilter::Any, 0..=1, PickDest::ActorHand, RevealPick::Private),
         Instr::TopDeckSplit { look: 2 },
     ]);
     let mut st_split = ready_main_state(&spec_split, 3);
@@ -775,35 +737,26 @@ fn final_r1_private_search_preserves_public_stack_on_opp_resample_and_decline() 
     st_split.push_pile_front(deck_pile(Seat::P0), s6, Zone::Deck, REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1);
     st_split.push_pile_front(deck_pile(Seat::P0), s5, Zone::Deck, REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1);
     run_main_program(&mut st_split, &spec_split);
-    st_split.apply_action(&spec_split, Action::ChooseCardDef { def_id: CardDefId(1) }).unwrap();
+    act(&mut st_split, &spec_split, choose_def(1));
     assert_eq!(st_split.prompt_kind(), PromptKind::VmChooseCardDef);
     assert_never_in_prizes(&st_split, &spec_split, &[s5, s6]);
-    st_split.apply_action(&spec_split, Action::ChooseCardDef { def_id: CardDefId(5) }).unwrap();
+    act(&mut st_split, &spec_split, choose_def(5));
     assert_eq!(st_split.phase(), Phase::Main);
     assert_never_in_prizes(&st_split, &spec_split, &[s5, s6]);
 
     // 5. Public deck search -> hand shuffle (`ShuffleHandIntoDeck` and legacy `ShuffleHandAndDraw`)
     // preserves non-prize exclusion for the publicly revealed card.
     let spec_shuf = expansion_spec(vec![
-        Instr::PickFromZone {
-            zone_owner: RelSeat::Actor,
-            src: PickZone::Deck,
-            filter: CardFilter::Any,
-            min: 1,
-            max: 1,
-            distinct_elements: false,
-            dest: PickDest::ActorHand,
-            reveal_public: true,
-        },
+        pick_from_zone(PickZone::Deck, CardFilter::Any, 1..=1, PickDest::ActorHand, RevealPick::Public),
         Instr::ShuffleHandIntoDeck { seat: RelSeat::Actor },
     ]);
     let mut st_shuf = ready_main_state(&spec_shuf, 3);
     let pub5 = st_shuf.find_first_in_pile_by_def(&spec_shuf, deck_pile(Seat::P0), CardDefId(5)).unwrap();
     run_main_program(&mut st_shuf, &spec_shuf);
-    st_shuf.apply_action(&spec_shuf, Action::ChooseCardDef { def_id: CardDefId(5) }).unwrap();
+    act(&mut st_shuf, &spec_shuf, choose_def(5));
     assert_eq!(st_shuf.phase(), Phase::AwaitChance);
     assert_never_in_prizes(&st_shuf, &spec_shuf, &[pub5]);
-    st_shuf.apply_chance(&spec_shuf, 0).unwrap();
+    resolve_chance(&mut st_shuf, &spec_shuf, 0);
     assert_eq!(st_shuf.phase(), Phase::Main);
     assert_never_in_prizes(&st_shuf, &spec_shuf, &[pub5]);
 }
@@ -821,11 +774,11 @@ fn final_r2_legacy_deck_search_keeps_actor_prizes_fixed_on_resample() {
     let mut st = ready_main_state(&spec, 3);
     let item = take_from_deck(&mut st, &spec, Seat::P0, 2);
     st.push_pile_back(hand_pile(Seat::P0), item, Zone::Hand, REVEAL_P0);
-    st.apply_action(&spec, Action::PlayTrainer { def_id: CardDefId(2) }).unwrap();
+    act(&mut st, &spec, Action::PlayTrainer { def_id: CardDefId(2) });
     assert_eq!(st.prompt_kind(), PromptKind::ChooseDeckSearchCard);
-    st.apply_action(&spec, Action::Done).unwrap();
+    act(&mut st, &spec, Action::Done);
     assert_eq!(st.phase(), Phase::AwaitChance);
-    st.apply_chance(&spec, 0).unwrap();
+    resolve_chance(&mut st, &spec, 0);
     assert_eq!(st.phase(), Phase::Main);
     let base_prizes = sorted_pile_defs(&st, &spec, prize_pile(Seat::P0));
     for seed in 0..64u64 {
@@ -848,7 +801,7 @@ fn final_r4_foreign_energy_returns_to_owner_discard_on_retreat_and_ko() {
     let b = take_from_deck(&mut st_retreat, &spec, Seat::P1, 0);
     let bslot = st_retreat.first_empty_bench_slot(Seat::P1).unwrap();
     st_retreat.place_basic_on_slot(bslot, b, false);
-    st_retreat.apply_action(&spec, Action::EndTurn).unwrap();
+    act(&mut st_retreat, &spec, Action::EndTurn);
     assert_eq!(st_retreat.active_seat(), Seat::P1);
     assert_eq!(st_retreat.phase(), Phase::Main);
     attach_from_deck(&mut st_retreat, &spec, Seat::P0, 4, 9);
@@ -867,7 +820,7 @@ fn final_r4_foreign_energy_returns_to_owner_discard_on_retreat_and_ko() {
     let p0_disc = st_ko.piles[discard_pile(Seat::P0)].len;
     let p1_disc = st_ko.piles[discard_pile(Seat::P1)].len;
     st_ko.board[9].damage = st_ko.effective_hp(&spec, 9) - 10;
-    st_ko.apply_action(&spec, Action::Attack { attack_idx: 0 }).unwrap();
+    act(&mut st_ko, &spec, Action::Attack { attack_idx: 0 });
     assert_eq!(st_ko.piles[discard_pile(Seat::P0)].len, p0_disc + 1);
     assert_eq!(st_ko.piles[discard_pile(Seat::P1)].len, p1_disc + 1);
     st_ko.verify_invariants().unwrap();
@@ -891,12 +844,12 @@ fn final_r5_loop_choice_restoring_hp_clears_stale_attack_ko_marker() {
     attach_from_deck(&mut st, &spec, Seat::P1, 5, b10);
     st.board[b10].damage = 180;
     // Snipe b10 for 20 -> 200/200 with attack-KO marker, then MoveOppDamageCounters (max 2).
-    st.apply_action(&spec, Action::Attack { attack_idx: 0 }).unwrap();
-    st.apply_action(&spec, Action::ChooseSlot { slot: b10 as u8 }).unwrap();
+    act(&mut st, &spec, Action::Attack { attack_idx: 0 });
+    act(&mut st, &spec, choose_slot(b10 as u8));
     assert_ne!(st.board[b10].flags & crate::state::SLOT_KO_BY_ATTACK_DAMAGE, 0);
     // Iteration 1: move 1 counter OFF b10 -> slot 9 (b10 drops to 190 < 200).
-    st.apply_action(&spec, Action::ChooseSlot { slot: b10 as u8 }).unwrap();
-    st.apply_action(&spec, Action::ChooseSlot { slot: 9 }).unwrap();
+    act(&mut st, &spec, choose_slot(b10 as u8));
+    act(&mut st, &spec, choose_slot(9));
     // `continue_vm_loop` MUST clear the stale attack-KO marker on b10.
     assert_eq!(
         st.board[b10].flags & crate::state::SLOT_KO_BY_ATTACK_DAMAGE,
@@ -904,8 +857,8 @@ fn final_r5_loop_choice_restoring_hp_clears_stale_attack_ko_marker() {
         "continue_vm_loop must clear stale attack-KO marker when b10 drops below lethal"
     );
     // Iteration 2: move 1 counter FROM slot 9 BACK ONTO b10 (b10 returns to 200 by effect).
-    st.apply_action(&spec, Action::ChooseSlot { slot: 9 }).unwrap();
-    st.apply_action(&spec, Action::ChooseSlot { slot: b10 as u8 }).unwrap();
+    act(&mut st, &spec, choose_slot(9));
+    act(&mut st, &spec, choose_slot(b10 as u8));
     assert_eq!(st.piles[prize_pile(Seat::P0)].len, 0, "full 2 Prizes awarded");
     assert_eq!(st.outcome(), Some(MatchOutcome::Winner(Seat::P0)));
     st.verify_invariants().unwrap();

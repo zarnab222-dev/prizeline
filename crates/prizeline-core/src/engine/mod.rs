@@ -144,9 +144,7 @@ impl MatchState {
                             self.header.chooser,
                         ]);
                         self.push_frame(resume);
-                        self.header.phase = Phase::AwaitPrompt as u8;
-                        self.header.prompt_kind = PromptKind::DiscardExcessBench as u8;
-                        self.header.chooser = seat as u8;
+                        self.await_prompt(seat, PromptKind::DiscardExcessBench);
                         return StepOutcome::Decision { chooser: seat };
                     }
                 }
@@ -159,10 +157,7 @@ impl MatchState {
                     };
                 }
                 Phase::SetupOpening => {
-                    self.header.phase = Phase::AwaitChance as u8;
-                    self.header.prompt_kind = PromptKind::None as u8;
-                    self.header.chance_kind = ChanceKind::SetupShuffleAndDeal as u8;
-                    self.header.chance_outcomes = 1;
+                    self.await_chance(ChanceKind::SetupShuffleAndDeal, 1);
                     return StepOutcome::Chance {
                         spec: ChanceSpec::OpeningDeal,
                         outcomes: 1,

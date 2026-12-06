@@ -29,16 +29,13 @@ impl MatchState {
         debug_assert_eq!(self.chooser(), chooser);
 
         match (prompt, ins) {
-            (PromptKind::VmChooseCardDef, Instr::RevealTopToBench {seat,filter,..}) => {
-                let owner=resolve_seat(actor,seat);
-                let mut defs=[CardDefId(0); MAX_CARDS];
-                let n=self.collect_distinct_pile_defs(spec,reveal_pile(owner),&mut defs);
-                for &id in &defs[..n] {
-                    let d=spec.def(id);
-                    if d.is_basic_creature() && !d.enter_only_via_effect && d.matches_in(spec,filter,self.vm_source_species(spec)) {
-                        list.push(Action::ChooseCardDef {def_id:id});
-                    }
-                }
+            (PromptKind::VmChooseCardDef, Instr::RevealTopToBench { seat, filter, .. }) => {
+                let owner = resolve_seat(actor, seat);
+                self.collect_pile_choices(spec, reveal_pile(owner), list, |def| {
+                    def.is_basic_creature()
+                        && !def.enter_only_via_effect
+                        && def.matches_in(spec, filter, self.vm_source_species(spec))
+                });
                 list.push(Action::Done);
             }
             (PromptKind::VmChooseCardDef, Instr::PickFromZone { src, filter, min, distinct_elements, dest: dest @ (PickDest::RevealInHand | PickDest::AttachAllToOneChosenSlot(_)), .. }) => {
@@ -100,35 +97,25 @@ impl MatchState {
                 }
             }
             (PromptKind::VmChooseCardDef, Instr::SearchAttachToChosenBoard { energy, .. }) => {
-                let mut defs = [CardDefId(0); MAX_CARDS];
-                let n = self.collect_distinct_pile_defs(spec, deck_pile(actor), &mut defs);
-                for &def_id in &defs[..n] {
-                    if spec.def(def_id).matches_filter(CardFilter::BasicEnergyOfElement(energy)) {
-                        list.push(Action::ChooseCardDef { def_id });
-                    }
-                }
+                self.collect_pile_choices(spec, deck_pile(actor), list, |def| {
+                    def.matches_filter(CardFilter::BasicEnergyOfElement(energy))
+                });
                 list.push(Action::Done);
             }
             (PromptKind::VmChooseCardDef, Instr::SwapHostWithDeckCard { filter }) => {
-                let mut defs = [CardDefId(0); MAX_CARDS];
-                let n = self.collect_distinct_pile_defs(spec, deck_pile(actor), &mut defs);
-                for &def_id in &defs[..n] {
-                    let def = spec.def(def_id);
-                    if def.supertype == Supertype::Creature && def.matches_in(spec, filter, self.vm_source_species(spec)) {
-                        list.push(Action::ChooseCardDef { def_id });
-                    }
-                }
+                self.collect_pile_choices(spec, deck_pile(actor), list, |def| {
+                    def.supertype == Supertype::Creature
+                        && def.matches_in(spec, filter, self.vm_source_species(spec))
+                });
                 list.push(Action::Done);
             }
             (PromptKind::VmChooseCardDef, Instr::GuessHiddenStat) => {
-                let mut defs = [CardDefId(0); MAX_CARDS];
-                let n = self.collect_distinct_pile_defs(spec, hand_pile(actor), &mut defs);
-                for &def_id in &defs[..n] {
-                    if spec.def(def_id).supertype == Supertype::Creature {
-                        list.push(Action::ChooseCardDef { def_id });
-                    }
+                self.collect_pile_choices(spec, hand_pile(actor), list, |def| {
+                    def.supertype == Supertype::Creature
+                });
+                if list.is_empty() {
+                    list.push(Action::Done);
                 }
-                if list.is_empty() {list.push(Action::Done);}
             }
             (PromptKind::VmChooseCount, Instr::GuessHiddenStat) => {
                 // Zero cannot be printed HP on an admitted creature. It represents
@@ -147,18 +134,7 @@ impl MatchState {
                 let filter = if frame.stage == 1 { first } else { second };
                 let skip = if frame.stage == 2 { frame.flags[1] } else { NONE_U8 };
                 let mut defs = [CardDefId(0); MAX_CARDS];
-                let mut n = 0usize;
-                let mut cur = self.piles[deck_pile(actor)].head;
-                while cur != NONE_U8 {
-                    if cur != skip {
-                        let def_id = spec.def_id_of(CardId(cur));
-                        if !defs[..n].contains(&def_id) {
-                            defs[n] = def_id;
-                            n += 1;
-                        }
-                    }
-                    cur = self.cards[cur as usize].next;
-                }
+                let n = self.collect_pile_defs_except(spec, deck_pile(actor), skip, &mut defs);
                 defs[..n].sort_unstable();
                 for &def_id in &defs[..n] {
                     if spec.def(def_id).matches_in(spec, filter, self.vm_source_species(spec)) {
@@ -198,11 +174,7 @@ impl MatchState {
                 }
             }
             (PromptKind::VmChooseCardDef, Instr::DiscardHandDownTo { .. } | Instr::DiscardHandExactly { .. }) => {
-                let mut defs = [CardDefId(0); MAX_CARDS];
-                let n = self.collect_distinct_pile_defs(spec, hand_pile(chooser), &mut defs);
-                for &def_id in &defs[..n] {
-                    list.push(Action::ChooseCardDef { def_id });
-                }
+                self.collect_pile_choices(spec, hand_pile(chooser), list, |_| true);
             }
             (PromptKind::VmChooseSlot, Instr::MoveHostEnergyUnitsToChosenBench { .. }) => {
                 let host = self.resolve_host_slot(frame).expect("energy host");
@@ -297,9 +269,16 @@ impl MatchState {
             (
                 PromptKind::VmChooseCardDef,
                 Instr::TopDeckPick {
-                    filter, min, dest, ..
+                    filter, min, ..
+                }
+                | Instr::BottomDeckPick {
+                    filter, min, ..
                 },
             ) => {
+                let dest = match ins {
+                    Instr::TopDeckPick { dest, .. } => dest,
+                    _ => PickDest::ActorHand,
+                };
                 let dest_ok = match dest {
                     PickDest::AttachToHost => self.resolve_host_slot(frame).is_some(),
                     PickDest::AttachToChosenActorSlots => {
@@ -308,32 +287,11 @@ impl MatchState {
                     _ => true,
                 };
                 if dest_ok {
-                    let mut defs = [CardDefId(0); MAX_CARDS];
-                    let n = self.collect_distinct_pile_defs(spec, reveal_pile(actor), &mut defs);
-                    for &def_id in &defs[..n] {
-                        if spec
-                            .def(def_id)
-                            .matches_in(spec, filter, self.vm_source_species(spec))
-                            && self.pick_card_has_destination(spec, dest, spec.def(def_id))
-                        {
-                            list.push(Action::ChooseCardDef { def_id });
-                        }
-                    }
-                }
-                if frame.flags[4] >= min || list.is_empty() {
-                    list.push(Action::Done);
-                }
-            }
-            (PromptKind::VmChooseCardDef, Instr::BottomDeckPick { filter, min, .. }) => {
-                let mut defs = [CardDefId(0); MAX_CARDS];
-                let n = self.collect_distinct_pile_defs(spec, reveal_pile(actor), &mut defs);
-                for &def_id in &defs[..n] {
-                    if spec
-                        .def(def_id)
-                        .matches_in(spec, filter, self.vm_source_species(spec))
-                    {
-                        list.push(Action::ChooseCardDef { def_id });
-                    }
+                    self.collect_pile_choices(spec, reveal_pile(actor), list, |def| {
+                        def.matches_in(spec, filter, self.vm_source_species(spec))
+                            && (dest == PickDest::ActorHand
+                                || self.pick_card_has_destination(spec, dest, def))
+                    });
                 }
                 if frame.flags[4] >= min || list.is_empty() {
                     list.push(Action::Done);
@@ -388,19 +346,15 @@ impl MatchState {
                     }
                 }
             }
-            (PromptKind::VmChooseCardDef, Instr::DiscardTools { .. }) => {
+            (
+                PromptKind::VmChooseCardDef,
+                Instr::DiscardTools { .. }
+                | Instr::DiscardOwnBoardEnergy { .. }
+                | Instr::DiscardOwnBoardEnergyFiltered { .. },
+            ) => {
                 let mut defs = [CardDefId(0); MAX_CARDS];
-                let n = self.attached_tool_defs(spec, frame.flags[5] as usize, &mut defs);
-                for &def_id in &defs[..n] {
-                    list.push(Action::ChooseCardDef { def_id });
-                }
-            }
-            (PromptKind::VmChooseCardDef, Instr::DiscardOwnBoardEnergy { .. } | Instr::DiscardOwnBoardEnergyFiltered { .. }) => {
-                let mut defs = [CardDefId(0); MAX_CARDS];
-                let n = self.distinct_host_matching_energy_defs(spec, frame.flags[5] as usize, board_energy_filter(ins), &mut defs);
-                for &def_id in &defs[..n] {
-                    list.push(Action::ChooseCardDef { def_id });
-                }
+                let n = self.loop_discard_defs(spec, ins, frame.flags[5] as usize, &mut defs);
+                list.extend_card_choices(defs[..n].iter().copied());
             }
             (PromptKind::VmChooseSlot, Instr::SwitchOwnMatchingBenchToActive { filter, .. }) => {
                 for s in self.own_matching_bench(spec, actor, filter) {
@@ -438,14 +392,7 @@ impl MatchState {
                 }
             }
             (PromptKind::VmChooseSlot, Instr::DistributeBenchCounters { .. }) => {
-                let opp = actor.opponent();
-                let limit = self.header.bench_limit[opp as usize] as usize;
-                for b in 0..limit {
-                    let s = bench_slot(opp, b);
-                    if self.board[s].is_occupied() {
-                        list.push(Action::ChooseSlot { slot: s as u8 });
-                    }
-                }
+                list.extend_slot_choices(self.occupied_bench_slots(actor.opponent()));
             }
             (PromptKind::VmChooseSlot, Instr::MoveDamageCounters { .. }) => {
                 if frame.stage == 1 {
@@ -472,14 +419,7 @@ impl MatchState {
                 }
             }
             (PromptKind::VmChooseSlot, Instr::SwitchActive { seat }) => {
-                let target_seat = resolve_seat(actor, seat);
-                let limit = self.header.bench_limit[target_seat as usize] as usize;
-                for b in 0..limit {
-                    let s = bench_slot(target_seat, b);
-                    if self.board[s].is_occupied() {
-                        list.push(Action::ChooseSlot { slot: s as u8 });
-                    }
-                }
+                list.extend_slot_choices(self.occupied_bench_slots(resolve_seat(actor, seat)));
             }
             (PromptKind::VmChooseSlot, Instr::EvolutionSkipBasicToStage2) => {
                 for s in seat_slot_range(actor) {
@@ -491,13 +431,9 @@ impl MatchState {
             (PromptKind::VmChooseCardDef, Instr::EvolutionSkipBasicToStage2) => {
                 let basic_slot = frame.flags[4] as usize;
                 let basic_def = spec.def_of(CardId(self.board[basic_slot].root_card));
-                let mut defs = [CardDefId(0); MAX_CARDS];
-                let n = self.collect_distinct_pile_defs(spec, hand_pile(actor), &mut defs);
-                for &def_id in &defs[..n] {
-                    if stage2_can_skip_onto_basic(spec, basic_def, spec.def(def_id)) {
-                        list.push(Action::ChooseCardDef { def_id });
-                    }
-                }
+                self.collect_pile_choices(spec, hand_pile(actor), list, |def| {
+                    stage2_can_skip_onto_basic(spec, basic_def, def)
+                });
             }
             (PromptKind::VmChooseSlot, Instr::DiscardOppEnergy { special_only }) => {
                 let opp = actor.opponent();
@@ -519,16 +455,10 @@ impl MatchState {
                     special_only,
                     &mut defs,
                 );
-                for &def_id in &defs[..n] {
-                    list.push(Action::ChooseCardDef { def_id });
-                }
+                list.extend_card_choices(defs[..n].iter().copied());
             }
             (PromptKind::VmChooseCardDef, Instr::TopDeckSplit { .. }) => {
-                let mut defs = [CardDefId(0); MAX_CARDS];
-                let n = self.collect_distinct_pile_defs(spec, reveal_pile(actor), &mut defs);
-                for &def_id in &defs[..n] {
-                    list.push(Action::ChooseCardDef { def_id });
-                }
+                self.collect_pile_choices(spec, reveal_pile(actor), list, |_| true);
             }
             (
                 PromptKind::VmChooseCardDef,
@@ -546,24 +476,18 @@ impl MatchState {
                 let picked = frame.flags[4];
                 let eff_min = frame.flags[5];
                 let used_mask = frame.regs[0];
-                let mut defs = [CardDefId(0); MAX_CARDS];
-                let n = self.collect_distinct_pile_defs(spec, src_pile, &mut defs);
                 if picked == frame.flags[6] {
                     list.push(Action::Done);
                     return;
                 }
-                for &def_id in &defs[..n] {
-                    let def = spec.def(def_id);
-                    if def.matches_in(spec, filter, self.vm_source_species(spec))
+                self.collect_pile_choices(spec, src_pile, list, |def| {
+                    def.matches_in(spec, filter, self.vm_source_species(spec))
                         && self.pick_card_has_destination(spec, dest, def)
                         && (dest != PickDest::ActorBench
                             || filter != CardFilter::SameSpeciesAsSource
                             || def.is_basic_creature())
                         && (!distinct_elements || (used_mask & (1u16 << (def.element as u8))) == 0)
-                    {
-                        list.push(Action::ChooseCardDef { def_id });
-                    }
-                }
+                });
                 if picked >= eff_min || list.is_empty() {
                     list.push(Action::Done);
                 }
@@ -637,9 +561,7 @@ impl MatchState {
                 let mut defs = [CardDefId(0); MAX_CARDS];
                 let src = frame.flags[4] as usize;
                 let n = self.distinct_attached_energy_defs(spec, src, &mut defs);
-                for &def_id in &defs[..n] {
-                    list.push(Action::ChooseCardDef { def_id });
-                }
+                list.extend_card_choices(defs[..n].iter().copied());
             }
             (
                 PromptKind::VmChooseCardDef,
@@ -648,9 +570,7 @@ impl MatchState {
                 if let Some(host) = self.resolve_host_slot(frame) {
                     let mut defs = [CardDefId(0); MAX_CARDS];
                     let n = self.distinct_host_matching_energy_defs(spec, host, filter, &mut defs);
-                    for &def_id in &defs[..n] {
-                        list.push(Action::ChooseCardDef { def_id });
-                    }
+                    list.extend_card_choices(defs[..n].iter().copied());
                 }
                 if frame.flags[4] >= min || list.is_empty() {
                     list.push(Action::Done);
@@ -691,14 +611,10 @@ impl MatchState {
             ) => {
                 let pile = pick_zone_pile(actor, src);
                 let source_species = self.vm_source_species(spec);
-                let mut defs = [CardDefId(0); MAX_CARDS];
-                let n = self.collect_distinct_pile_defs(spec, pile, &mut defs);
-                for &def_id in &defs[..n] {
-                    if spec.def(def_id).matches_in(spec, card_filter, source_species)
-                        && self.energy_accepts_host(spec, frame.flags[5] as usize, spec.def(def_id)) {
-                        list.push(Action::ChooseCardDef { def_id });
-                    }
-                }
+                self.collect_pile_choices(spec, pile, list, |def| {
+                    def.matches_in(spec, card_filter, source_species)
+                        && self.energy_accepts_host(spec, frame.flags[5] as usize, def)
+                });
                 if src == PickZone::Deck || list.is_empty() {
                     list.push(Action::Done);
                 }

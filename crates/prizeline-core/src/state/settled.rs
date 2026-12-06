@@ -236,8 +236,8 @@ impl MatchState {
             let s = seat as usize;
             let piles: [(SettledPile<'_>, usize, Zone, u8); 5] = [
                 (snap.hand[s], hand_pile(seat), Zone::Hand, reveal_bit_for(seat)),
-                (snap.discard[s], discard_pile(seat), Zone::Discard, SETTLED_PUBLIC),
-                (snap.lost[s], lost_pile(seat), Zone::LostZone, SETTLED_PUBLIC),
+                (snap.discard[s], discard_pile(seat), Zone::Discard, REVEAL_ALL),
+                (snap.lost[s], lost_pile(seat), Zone::LostZone, REVEAL_ALL),
                 (snap.deck[s], deck_pile(seat), Zone::Deck, 0),
                 (snap.prizes[s], prize_pile(seat), Zone::Prizes, 0),
             ];
@@ -375,7 +375,7 @@ impl MatchState {
             row.host = slot as u8;
             row.prev = prev;
             row.next = NONE_U8;
-            row.reveal_mask = SETTLED_PUBLIC;
+            row.reveal_mask = REVEAL_ALL;
             if prev == NONE_U8 {
                 self.board[slot].evo_head = e;
             } else {

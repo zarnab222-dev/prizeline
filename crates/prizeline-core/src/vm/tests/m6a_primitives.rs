@@ -14,16 +14,13 @@ fn m7c_sealed_hand_and_common_attachment_commit_before_reveal() {
         } else {
             PickDest::AttachAllToOneChosenSlot(BoardFilter::BenchOnly)
         };
-        let spec = expansion_spec(vec![Instr::PickFromZone {
-            zone_owner: RelSeat::Actor,
+        let spec = expansion_spec(vec![pick_from_zone(
             src,
-            filter: CardFilter::BasicEnergy,
-            min: 0,
-            max: 2,
-            distinct_elements: false,
+            CardFilter::BasicEnergy,
+            0..=2,
             dest,
-            reveal_public: true,
-        }]);
+            RevealPick::Public,
+        )]);
         let mut start = ready_main_state(&spec, 3);
         let bench = move_def_deck_to_bench(&mut start, &spec, actor, CardDefId(1));
         if hand {
@@ -33,9 +30,7 @@ fn m7c_sealed_hand_and_common_attachment_commit_before_reveal() {
         }
         run_main_program(&mut start, &spec);
         let mut picked = start.snapshot();
-        let choose = Action::ChooseCardDef {
-            def_id: CardDefId(2),
-        };
+        let choose = choose_def(2);
         selection_step(&mut picked, &spec, choose);
         selection_step(&mut start, &spec, Action::Done);
         assert_eq!(
@@ -66,9 +61,9 @@ fn m7c_sealed_hand_and_common_attachment_commit_before_reveal() {
             );
             assert_eq!(
                 picked.legal_actions(&spec).as_slice(),
-                [Action::ChooseSlot { slot: bench as u8 }]
+                [choose_slot(bench as u8)]
             );
-            selection_step(&mut picked, &spec, Action::ChooseSlot { slot: bench as u8 });
+            selection_step(&mut picked, &spec, choose_slot(bench as u8));
             m7c_flip(&mut picked, &spec, ChanceKind::ShuffleDeck, 0);
             assert_eq!(picked.attachments(bench).count(), 2);
         }
@@ -101,9 +96,7 @@ fn m7c_public_top_slice_benches_for_owner_and_only_reveals_slice() {
     selection_step(
         &mut st,
         &spec,
-        Action::ChooseCardDef {
-            def_id: CardDefId(1),
-        },
+        choose_def(1),
     );
     selection_step(&mut st, &spec, Action::Done);
     m7c_flip(&mut st, &spec, ChanceKind::ShuffleDeck, 0);
@@ -166,7 +159,7 @@ fn m7c_slot_operations_bounce_and_scaled_draw() {
         (30, 0, 1)
     );
     assert_eq!(st.piles[hand_pile(Seat::P0)].len, 2);
-    selection_step(&mut st, &spec, Action::ChooseSlot { slot: bench as u8 });
+    selection_step(&mut st, &spec, choose_slot(bench as u8));
     m7c_flip(&mut st, &spec, ChanceKind::ShuffleDeck, 0);
     assert_eq!(st.bench_count(owner), 0);
 }
@@ -188,7 +181,7 @@ fn m7c_returning_an_active_promotes_without_a_prize() {
         }
         let prizes = st.piles[prize_pile(actor.opponent())].len;
         run_main_program(&mut st, &spec);
-        selection_step(&mut st, &spec, Action::ChooseSlot { slot: 0 });
+        selection_step(&mut st, &spec, choose_slot(0));
         assert_eq!(st.piles[prize_pile(actor.opponent())].len, prizes);
         if replacement {
             assert_eq!(st.prompt_kind(), PromptKind::PromoteBenched);
@@ -206,16 +199,13 @@ fn m7c_returning_an_active_promotes_without_a_prize() {
 
 #[test]
 fn m7c_ordered_end_effect_can_read_newly_discarded_card() {
-    let spec_prog = Instr::PickFromZone {
-        zone_owner: RelSeat::Actor,
-        src: PickZone::Discard,
-        filter: CardFilter::AnyEnergy,
-        min: 0,
-        max: 1,
-        distinct_elements: false,
-        dest: PickDest::ActorHand,
-        reveal_public: true,
-    };
+    let spec_prog = pick_from_zone(
+        PickZone::Discard,
+        CardFilter::AnyEnergy,
+        0..=1,
+        PickDest::ActorHand,
+        RevealPick::Public,
+    );
     let mut spec = expansion_spec(vec![spec_prog]);
     spec.card_defs[4].energy_provision =
         crate::spec::EnergyProvision::EvolutionTripleColorlessEndOfTurnDiscard;
@@ -248,9 +238,7 @@ fn m7c_ordered_end_effect_can_read_newly_discarded_card() {
             selection_step(
                 &mut st,
                 &spec,
-                Action::ChooseCardDef {
-                    def_id: CardDefId(4),
-                },
+                choose_def(4),
             );
         }
         st.advance(&spec);
@@ -367,26 +355,20 @@ fn m7c_attachment_triggers_choose_order_within_the_same_event() {
 fn m7c_program_attachment_heals_after_resolution_and_deck_can_bench_an_evolution() {
     let actor = Seat::P0;
     let mut spec = expansion_spec(vec![
-        Instr::PickFromZone {
-            zone_owner: RelSeat::Actor,
-            src: PickZone::Hand,
-            filter: CardFilter::AnyEnergy,
-            min: 1,
-            max: 1,
-            distinct_elements: false,
-            dest: PickDest::AttachToHost,
-            reveal_public: true,
-        },
-        Instr::PickFromZone {
-            zone_owner: RelSeat::Actor,
-            src: PickZone::Deck,
-            filter: CardFilter::AnyCreature,
-            min: 0,
-            max: 1,
-            distinct_elements: false,
-            dest: PickDest::ActorBenchAnyStage,
-            reveal_public: true,
-        },
+        pick_from_zone(
+            PickZone::Hand,
+            CardFilter::AnyEnergy,
+            1..=1,
+            PickDest::AttachToHost,
+            RevealPick::Public,
+        ),
+        pick_from_zone(
+            PickZone::Deck,
+            CardFilter::AnyCreature,
+            0..=1,
+            PickDest::ActorBenchAnyStage,
+            RevealPick::Public,
+        ),
         Instr::ShuffleDeck {
             seat: RelSeat::Actor,
         },
@@ -414,17 +396,13 @@ fn m7c_program_attachment_heals_after_resolution_and_deck_can_bench_an_evolution
     selection_step(
         &mut st,
         &spec,
-        Action::ChooseCardDef {
-            def_id: CardDefId(2),
-        },
+        choose_def(2),
     );
     assert_eq!(st.board[0].damage, 50);
     selection_step(
         &mut st,
         &spec,
-        Action::ChooseCardDef {
-            def_id: CardDefId(6),
-        },
+        choose_def(6),
     );
     m7c_flip(&mut st, &spec, ChanceKind::ShuffleDeck, 0);
     assert_eq!(st.board[0].damage, 30);
@@ -619,9 +597,7 @@ fn m7c_interned_predicates_and_timing_bypass_for_search_and_hand() {
         assert!(
             !alias_search
                 .legal_actions(&spec)
-                .contains(&Action::ChooseCardDef {
-                    def_id: CardDefId(6)
-                })
+                .contains(&choose_def(6))
         );
         spec.card_defs[6].evolves_from_species = Some(11);
         run_main_program(&mut st, &spec);
@@ -629,11 +605,9 @@ fn m7c_interned_predicates_and_timing_bypass_for_search_and_hand() {
             selection_step(
                 &mut st,
                 &spec,
-                Action::ChooseCardDef {
-                    def_id: CardDefId(6),
-                },
+                choose_def(6),
             );
-            selection_step(&mut st, &spec, Action::ChooseSlot { slot: 0 });
+            selection_step(&mut st, &spec, choose_slot(0));
             m7c_flip(&mut st, &spec, ChanceKind::ShuffleDeck, 0);
             assert_eq!(spec.def_id_of(CardId(st.board[0].root_card)), CardDefId(6));
         } else {
@@ -676,9 +650,7 @@ fn m7c_swap_preserves_host_and_enter_only_rule() {
     selection_step(
         &mut st,
         &spec,
-        Action::ChooseCardDef {
-            def_id: CardDefId(1),
-        },
+        choose_def(1),
     );
     m7c_flip(&mut st, &spec, ChanceKind::ShuffleDeck, 0);
     let after = st.board[0];
@@ -848,15 +820,13 @@ fn m7c_move_filtered_energy_and_choose_three_to_keep() {
         if i == 1 {
             assert!(st.legal_actions(&spec).contains(&Action::Done));
         }
-        selection_step(&mut st, &spec, Action::ChooseSlot { slot: bench as u8 });
+        selection_step(&mut st, &spec, choose_slot(bench as u8));
         selection_step(
             &mut st,
             &spec,
-            Action::ChooseCardDef {
-                def_id: CardDefId(2),
-            },
+            choose_def(2),
         );
-        selection_step(&mut st, &spec, Action::ChooseSlot { slot: 0 });
+        selection_step(&mut st, &spec, choose_slot(0));
     }
     assert_eq!(st.attachments(0).count(), 2);
     assert_eq!(st.attachments(bench).count(), 1);
@@ -952,9 +922,7 @@ fn m7c_joint_search_conceals_all_eight_pick_patterns_until_completion() {
                 }
             }
             let action = if picks & (1 << stage) != 0 {
-                Action::ChooseCardDef {
-                    def_id: CardDefId(def),
-                }
+                choose_def(def)
             } else {
                 Action::Done
             };
@@ -964,7 +932,7 @@ fn m7c_joint_search_conceals_all_eight_pick_patterns_until_completion() {
         assert_eq!(after.opp_revealed_hand.len(), picks.count_ones() as usize);
         assert_eq!(after.public_events.len(), picks.count_ones() as usize);
         assert_eq!(st.phase(), Phase::AwaitChance);
-        st.apply_chance(&spec, 0).unwrap();
+        resolve_chance(&mut st, &spec, 0);
         assert_eq!(st.phase(), Phase::Main);
     }
 }
@@ -982,7 +950,7 @@ fn m7c_hidden_stat_uses_public_catalog_and_names_only_the_species() {
         330,
     ));
     let deck = &proto.card_to_def[..usize::from(proto.format.deck_size_per_seat)];
-    let spec = MatchSpec::with_programs(
+    let spec = mirrored_spec(
         proto.format,
         defs,
         vec![CompiledProgram::from_instrs(
@@ -999,7 +967,6 @@ fn m7c_hidden_stat_uses_public_catalog_and_names_only_the_species() {
             ],
         )],
         deck,
-        deck,
     )
     .unwrap();
     let mut start = ready_main_state(&spec, 3);
@@ -1013,9 +980,7 @@ fn m7c_hidden_stat_uses_public_catalog_and_names_only_the_species() {
         selection_step(
             &mut chosen,
             &spec,
-            Action::ChooseCardDef {
-                def_id: CardDefId(id),
-            },
+            choose_def(id),
         );
         let view = chosen.player_view(&spec, Seat::P1);
         assert_eq!(view.announced_species, Some(11));
@@ -1051,7 +1016,7 @@ fn m7c_flip(st: &mut MatchState, spec: &MatchSpec, kind: ChanceKind, outcome: u1
     for viewer in [Seat::P0, Seat::P1] {
         assert_opp_noninterference(st, spec, viewer);
     }
-    st.apply_chance(spec, outcome).unwrap();
+    resolve_chance(st, spec, outcome);
     st.verify_invariants().unwrap();
 }
 
@@ -1130,9 +1095,9 @@ fn m7c_targeted_hits_coins_allocate_before_applying_damage_or_counters() {
     let spec = expansion_spec(vec![Instr::TargetedHits(hits)]);
     let mut st = ready_main_state(&spec, 3);
     run_main_program(&mut st, &spec);
-    selection_step(&mut st, &spec, Action::ChooseSlot { slot: 9 });
+    selection_step(&mut st, &spec, choose_slot(9));
     assert_eq!(st.board[9].damage, 0);
-    selection_step(&mut st, &spec, Action::ChooseSlot { slot: 9 });
+    selection_step(&mut st, &spec, choose_slot(9));
     assert_eq!(st.board[9].damage, 20);
 }
 
@@ -1181,7 +1146,7 @@ fn hidden_stat_allows_an_intentional_miss_in_a_single_hp_catalog() {
         }
     }
     let deck = &proto.card_to_def[..usize::from(proto.format.deck_size_per_seat)];
-    let spec = MatchSpec::with_programs(
+    let spec = mirrored_spec(
         proto.format,
         defs,
         vec![CompiledProgram::from_instrs(
@@ -1210,7 +1175,6 @@ fn hidden_stat_allows_an_intentional_miss_in_a_single_hp_catalog() {
             ],
         )],
         deck,
-        deck,
     )
     .unwrap();
     let mut st = ready_main_state(&spec, 3);
@@ -1219,9 +1183,7 @@ fn hidden_stat_allows_an_intentional_miss_in_a_single_hp_catalog() {
     selection_step(
         &mut st,
         &spec,
-        Action::ChooseCardDef {
-            def_id: CardDefId(0),
-        },
+        choose_def(0),
     );
     for seed in 0..8 {
         let state = st.clone_with_permuted_hidden(&spec, Seat::P1, seed);
@@ -1274,9 +1236,7 @@ fn m7c_counted_moves_and_public_conditions() {
     selection_step(
         &mut st,
         &spec,
-        Action::ChooseCardDef {
-            def_id: CardDefId(3),
-        },
+        choose_def(3),
     );
     assert_eq!(st.board[0].damage, 10);
     for condition in [
@@ -1316,9 +1276,7 @@ fn m7b_selection_pair_is_private_until_joint_reveal_and_single_shuffle() {
     selection_step(
         &mut st,
         &spec,
-        Action::ChooseCardDef {
-            def_id: CardDefId(3),
-        },
+        choose_def(3),
     );
     let during = st.player_view(&spec, Seat::P1);
     let mut expected = before.clone();
@@ -1347,15 +1305,13 @@ fn m7b_selection_pair_is_private_until_joint_reveal_and_single_shuffle() {
     selection_step(
         &mut st,
         &spec,
-        Action::ChooseCardDef {
-            def_id: CardDefId(2),
-        },
+        choose_def(2),
     );
     let after = st.player_view(&spec, Seat::P1);
     assert_eq!(after.opp_revealed_hand, [CardDefId(2), CardDefId(3)]);
     assert_eq!(after.public_events.len(), before.public_events.len() + 2);
     assert_eq!(st.phase(), Phase::AwaitChance);
-    st.apply_chance(&spec, 0).unwrap();
+    resolve_chance(&mut st, &spec, 0);
     assert_eq!(st.phase(), Phase::Main);
     st.verify_invariants().unwrap();
 
@@ -1383,7 +1339,7 @@ fn m7b_selection_hand_owner_chooses_and_filtered_healing_applies_only_to_matches
     assert!(st.player_view(&spec, Seat::P0).legal_actions.is_empty());
     assert!(!st.legal_actions(&spec).contains(&Action::Done));
     for def_id in [3, 1] {
-        selection_step(&mut st, &spec, Action::ChooseCardDef { def_id: CardDefId(def_id) });
+        selection_step(&mut st, &spec, choose_def(def_id));
     }
     assert_eq!(st.player_view(&spec, Seat::P1).own_hand, [CardDefId(2)]);
     assert_eq!([st.board[0].damage, st.board[bench].damage, st.board[9].damage], [10, 10, 20]);
@@ -1406,10 +1362,10 @@ fn m7b_selection_board_discard_filters_and_scales_by_cards() {
     attach_from_deck(&mut st, &spec, Seat::P0, 2, bench);
     attach_from_deck(&mut st, &spec, Seat::P0, 5, bench);
     run_main_program(&mut st, &spec);
-    assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::ChooseSlot { slot: bench as u8 }]);
-    selection_step(&mut st, &spec, Action::ChooseSlot { slot: bench as u8 });
+    assert_eq!(st.legal_actions(&spec).as_slice(), &[choose_slot(bench as u8)]);
+    selection_step(&mut st, &spec, choose_slot(bench as u8));
     assert_eq!(st.legal_actions(&spec).len(), 2);
-    selection_step(&mut st, &spec, Action::ChooseCardDef { def_id: CardDefId(4) });
+    selection_step(&mut st, &spec, choose_def(4));
     selection_step(&mut st, &spec, Action::Done);
     assert_eq!(st.board[9].damage, 10);
     assert_eq!(st.attached_energy_units(&spec, bench), 1);
@@ -1437,9 +1393,9 @@ fn m7b_selection_host_units_count_provision_at_source_and_fix_one_recipient() {
         attach_from_deck(&mut st, &spec, Seat::P0, 2, 0);
         run_main_program(&mut st, &spec);
         if moving {
-            selection_step(&mut st, &spec, Action::ChooseSlot { slot: bench as u8 });
+            selection_step(&mut st, &spec, choose_slot(bench as u8));
         }
-        selection_step(&mut st, &spec, Action::ChooseCardDef { def_id: CardDefId(4) });
+        selection_step(&mut st, &spec, choose_def(4));
         assert_eq!(st.prompt_remaining_energy_units(&spec), Some(0));
         selection_step(&mut st, &spec, Action::Done);
         assert_eq!(st.phase(), Phase::Main);
@@ -1456,7 +1412,7 @@ fn m7b_selection_host_units_count_provision_at_source_and_fix_one_recipient() {
         attach_from_deck(&mut st, &spec, Seat::P0, id, 0);
     }
     run_main_program(&mut st, &spec);
-    selection_step(&mut st, &spec, Action::ChooseSlot { slot: b as u8 });
+    selection_step(&mut st, &spec, choose_slot(b as u8));
     for (idx, id) in [2, 2, 4].into_iter().enumerate() {
         for viewer in [Seat::P0, Seat::P1] {
             let view = st.player_view(&spec, viewer);
@@ -1466,7 +1422,7 @@ fn m7b_selection_host_units_count_provision_at_source_and_fix_one_recipient() {
             other.remaining_energy_units = Some(4);
             assert_ne!(view.infoset_hash(), other.infoset_hash());
         }
-        selection_step(&mut st, &spec, Action::ChooseCardDef { def_id: CardDefId(id) });
+        selection_step(&mut st, &spec, choose_def(id));
     }
     assert_eq!(st.attached_energy_units(&spec, a), 0);
     assert_eq!(st.attached_energy_units(&spec, b), 3);
@@ -1486,14 +1442,14 @@ fn m7b_selection_energy_transfers_use_provided_element_and_distinct_opposing_slo
     attach_from_deck(&mut st, &spec, Seat::P0, 4, 0);
     attach_from_deck(&mut st, &spec, Seat::P1, 2, b);
     run_main_program(&mut st, &spec);
-    selection_step(&mut st, &spec, Action::ChooseSlot { slot: 0 });
-    assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::ChooseCardDef { def_id: CardDefId(4) }]);
-    selection_step(&mut st, &spec, Action::ChooseCardDef { def_id: CardDefId(4) });
-    selection_step(&mut st, &spec, Action::ChooseSlot { slot: a as u8 });
-    selection_step(&mut st, &spec, Action::ChooseSlot { slot: b as u8 });
-    selection_step(&mut st, &spec, Action::ChooseCardDef { def_id: CardDefId(2) });
-    assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::ChooseSlot { slot: 9 }]);
-    selection_step(&mut st, &spec, Action::ChooseSlot { slot: 9 });
+    selection_step(&mut st, &spec, choose_slot(0));
+    assert_eq!(st.legal_actions(&spec).as_slice(), &[choose_def(4)]);
+    selection_step(&mut st, &spec, choose_def(4));
+    selection_step(&mut st, &spec, choose_slot(a as u8));
+    selection_step(&mut st, &spec, choose_slot(b as u8));
+    selection_step(&mut st, &spec, choose_def(2));
+    assert_eq!(st.legal_actions(&spec).as_slice(), &[choose_slot(9)]);
+    selection_step(&mut st, &spec, choose_slot(9));
     assert_eq!(st.attached_energy_units(&spec, a), 1);
     assert_eq!(st.attached_energy_units(&spec, b), 0);
     assert_eq!(st.attached_energy_units(&spec, 9), 1);
@@ -1520,16 +1476,16 @@ fn m7b_selection_deck_evolution_gates_by_public_timing_and_follows_one_lineage()
     selection_step(&mut fail, &spec, Action::Done);
     assert_eq!(fail.phase(), Phase::AwaitChance);
     assert_eq!(fail.evo_depth(0), 0);
-    selection_step(&mut st, &spec, Action::ChooseCardDef { def_id: CardDefId(1) });
-    assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::ChooseSlot { slot: 0 }]);
-    selection_step(&mut st, &spec, Action::ChooseSlot { slot: 0 });
+    selection_step(&mut st, &spec, choose_def(1));
+    assert_eq!(st.legal_actions(&spec).as_slice(), &[choose_slot(0)]);
+    selection_step(&mut st, &spec, choose_slot(0));
     let mut stop = st.snapshot();
     selection_step(&mut stop, &spec, Action::Done);
     assert_eq!(stop.evo_depth(0), 1);
-    selection_step(&mut st, &spec, Action::ChooseCardDef { def_id: CardDefId(6) });
+    selection_step(&mut st, &spec, choose_def(6));
     assert_eq!(st.evo_depth(0), 2);
     assert_eq!(st.evo_depth(fresh), 0);
-    st.apply_chance(&spec, 0).unwrap();
+    resolve_chance(&mut st, &spec, 0);
     assert_eq!(st.phase(), Phase::Main);
     st.verify_invariants().unwrap();
 }
@@ -1577,7 +1533,7 @@ fn m7b_prize_redeal_hides_partial_group_and_preserves_exact_positions() {
         assert_eq!(st.advance(&spec), crate::StepOutcome::Chance {
             spec: crate::ChanceSpec::MacroShuffle {seat, pile_len: 2}, outcomes: 1,
         });
-        st.apply_chance(&spec, 0).unwrap();
+        resolve_chance(st, &spec, 0);
         st.verify_invariants().unwrap();
         for viewer in [Seat::P0, Seat::P1] {
             let view = st.player_view(&spec, viewer);
@@ -1609,7 +1565,7 @@ fn m7b_prize_redeal_dissolves_split_group_symmetrically_with_zero_leak() {
             } else { 0 };
         }
         run_main_program(&mut st, &spec);
-        st.apply_chance(&spec, 0).unwrap();
+        resolve_chance(&mut st, &spec, 0);
         st.verify_invariants().unwrap();
         st
     };
@@ -1741,8 +1697,8 @@ fn m7b_prize_redeal_complete_group_keeps_unordered_members_and_replays() {
     }
     run_main_program(&mut st, &spec);
     let mut replay = st.snapshot();
-    st.apply_chance(&spec, 0).unwrap();
-    replay.apply_chance(&spec, 0).unwrap();
+    resolve_chance(&mut st, &spec, 0);
+    resolve_chance(&mut replay, &spec, 0);
     assert_eq!(st.canonical_hash(&spec, true), replay.canonical_hash(&spec, true));
     for viewer in [Seat::P0, Seat::P1] {
         let v = st.player_view(&spec, viewer);
@@ -1774,7 +1730,7 @@ fn m7b_prize_redeal_with_short_deck_hides_the_new_subset_even_after_a_search() {
     st.push_pile_front(deck_pile(seat), deck_top, Zone::Deck, REVEAL_PUBLIC);
     st.mark_deck_multiset_known(seat);
     run_main_program(&mut st, &spec);
-    st.apply_chance(&spec, 0).unwrap();
+    resolve_chance(&mut st, &spec, 0);
     assert!(!st.deck_multiset_known(seat));
     assert_eq!(st.piles[deck_pile(seat)].len, 1);
     assert_eq!(st.piles[prize_pile(seat)].len, 2);
@@ -1795,8 +1751,13 @@ fn m7b_prize_redeal_with_short_deck_hides_the_new_subset_even_after_a_search() {
 #[test]
 fn m7b_selection_attachment_recipient_is_used_only_after_success() {
     let spec = expansion_spec(vec![
-        Instr::PickFromZone { zone_owner: RelSeat::Actor, src: PickZone::Discard, filter: CardFilter::AnyEnergy,
-            min: 0, max: 1, distinct_elements: false, dest: PickDest::AttachToChosenActorSlots, reveal_public: true },
+        pick_from_zone(
+            PickZone::Discard,
+            CardFilter::AnyEnergy,
+            0..=1,
+            PickDest::AttachToChosenActorSlots,
+            RevealPick::Public,
+        ),
         Instr::PlaceCountersOnSelectedSlot { counters: 2 },
     ]);
     let mut st = ready_main_state(&spec, 3);
@@ -1805,8 +1766,8 @@ fn m7b_selection_attachment_recipient_is_used_only_after_success() {
     assert_eq!(st.board[0].damage, 0);
     move_def_deck_to_discard(&mut st, &spec, Seat::P0, CardDefId(2));
     run_main_program(&mut st, &spec);
-    selection_step(&mut st, &spec, Action::ChooseCardDef { def_id: CardDefId(2) });
-    selection_step(&mut st, &spec, Action::ChooseSlot { slot: bench as u8 });
+    selection_step(&mut st, &spec, choose_def(2));
+    selection_step(&mut st, &spec, choose_slot(bench as u8));
     assert_eq!(st.board[bench].damage, 20);
     assert_eq!(st.board[0].damage, 0);
     assert_eq!(st.attached_energy_units(&spec, bench), 1);
@@ -1895,14 +1856,14 @@ fn m7b_distinct_and_repeat_damage_are_resolved_after_all_target_choices() {
     let ignored = move_def_deck_to_bench(&mut st, &spec, Seat::P1, CardDefId(0));
     run_main_program(&mut st, &spec);
     assert_eq!(st.legal_actions(&spec).len(), 2);
-    st.apply_action(&spec, Action::ChooseSlot { slot: a as u8 }).unwrap();
+    act(&mut st, &spec, choose_slot(a as u8));
     assert_eq!(st.board[a].damage, 0);
     let (counts, remaining) = st.player_view(&spec, Seat::P1).pending_damage_allocation.unwrap();
     assert_eq!(counts[a - 9], 1);
     assert_eq!(remaining, 1);
     assert_eq!(st.legal_actions(&spec).len(), 1);
     assert_opp_noninterference(&st, &spec, Seat::P0);
-    st.apply_action(&spec, Action::ChooseSlot { slot: b as u8 }).unwrap();
+    act(&mut st, &spec, choose_slot(b as u8));
     assert_eq!((st.board[a].damage, st.board[b].damage, st.board[ignored].damage), (50, 50, 0));
     st.verify_invariants().unwrap();
 
@@ -1922,7 +1883,7 @@ fn m7b_distinct_and_repeat_damage_are_resolved_after_all_target_choices() {
     for target in [9, bench, 9, 9, bench, 9] {
         assert_eq!(st.board[9].damage, 0);
         assert_opp_noninterference(&st, &spec, Seat::P0);
-        st.apply_action(&spec, Action::ChooseSlot { slot: target as u8 }).unwrap();
+        act(&mut st, &spec, choose_slot(target as u8));
     }
     assert_eq!((st.board[9].damage, st.board[bench].damage), (50, 40));
     st.verify_invariants().unwrap();
@@ -2006,7 +1967,7 @@ fn m7b_effect_knockout_neither_adds_counters_nor_counts_as_attack_damage() {
     let mut state = ready_main_state(&spec, 3);
     move_def_deck_to_bench(&mut state, &spec, Seat::P1, CardDefId(1));
     state.board[9].damage = 20;
-    state.apply_action(&spec, Action::Attack { attack_idx: 0 }).unwrap();
+    act(&mut state, &spec, Action::Attack { attack_idx: 0 });
     for viewer in [Seat::P0, Seat::P1] {
         let view = state.player_view(&spec, viewer);
         let defender = view.board[9].as_ref().unwrap();
@@ -2014,7 +1975,7 @@ fn m7b_effect_knockout_neither_adds_counters_nor_counts_as_attack_damage() {
         assert_eq!(defender.damage, 20);
         assert_opp_noninterference(&state, &spec, viewer);
     }
-    state.apply_action(&spec, Action::ChooseSlot { slot: 0 }).unwrap();
+    act(&mut state, &spec, choose_slot(0));
     assert!(!state.board[9].is_occupied());
     assert!(!state.settled_main_history().ko_by_attack[1]);
     state.verify_invariants().unwrap();
@@ -2039,8 +2000,8 @@ fn m7b_ko_predicates_protection_and_target_minimum() {
         subject_incarnation: shielded.board[9].incarnation,
         subject_seat: Seat::P1 as u8, expiry_turn: 5, ..Default::default()
     });
-    st.apply_action(&spec, Action::Attack { attack_idx: 0 }).unwrap();
-    shielded.apply_action(&spec, Action::Attack { attack_idx: 0 }).unwrap();
+    act(&mut st, &spec, Action::Attack { attack_idx: 0 });
+    act(&mut shielded, &spec, Action::Attack { attack_idx: 0 });
     assert!(!st.board[9].is_occupied());
     assert!(shielded.board[9].is_occupied());
     st.verify_invariants().unwrap();
@@ -2052,7 +2013,7 @@ fn m7b_ko_predicates_protection_and_target_minimum() {
     st.board[9].damage = 30;
     run_main_program(&mut st, &spec);
     assert!(!st.legal_actions(&spec).contains(&Action::Done));
-    st.apply_action(&spec, Action::ChooseSlot { slot: 9 }).unwrap();
+    act(&mut st, &spec, choose_slot(9));
     assert_eq!(st.phase(), Phase::Main);
     assert_eq!(st.board[9].damage, 60);
     st.verify_invariants().unwrap();
@@ -2074,10 +2035,10 @@ fn m7b_defender_choice_and_attack_lock_survive_prompt_boundaries() {
     assert_eq!(st.chooser(), Seat::P1);
     assert_eq!(st.legal_actions(&spec).len(), 1);
     assert_opp_noninterference(&st, &spec, Seat::P1);
-    st.apply_action(&spec, Action::ChooseSlot { slot: eligible as u8 }).unwrap();
+    act(&mut st, &spec, choose_slot(eligible as u8));
     assert_eq!(st.chooser(), Seat::P0);
     assert_eq!(st.legal_actions(&spec).len(), 2);
-    st.apply_action(&spec, Action::ChooseCount { count: 1 }).unwrap();
+    act(&mut st, &spec, Action::ChooseCount { count: 1 });
     assert_eq!(st.board[9].incarnation, inc);
     st.header.active_seat = Seat::P1 as u8;
     st.header.chooser = Seat::P1 as u8;
@@ -2104,9 +2065,9 @@ fn m7b_attached_damage_trigger_follows_attacker_after_switch() {
     let mut st = ready_main_state(&spec, 3);
     let bench = move_def_deck_to_bench(&mut st, &spec, Seat::P0, CardDefId(1));
     attach_from_deck(&mut st, &spec, Seat::P1, 5, 9);
-    st.apply_action(&spec, Action::Attack { attack_idx: 0 }).unwrap();
+    act(&mut st, &spec, Action::Attack { attack_idx: 0 });
     assert_opp_noninterference(&st, &spec, Seat::P0);
-    st.apply_action(&spec, Action::ChooseSlot { slot: bench as u8 }).unwrap();
+    act(&mut st, &spec, choose_slot(bench as u8));
     assert_eq!((st.board[0].damage, st.board[bench].damage), (0, 40));
     st.verify_invariants().unwrap();
 }
@@ -2222,10 +2183,10 @@ fn m6a_bottom_deck_pick_takes_only_bottom_cards_and_keeps_privacy() {
     assert_eq!(st.piles[reveal_pile(actor)].len, 2);
     assert_eq!(
         st.legal_actions(&spec).as_slice(),
-        &[Action::Done, Action::ChooseCardDef { def_id: CardDefId(2) }]
+        &[Action::Done, choose_def(2)]
     );
     assert_opp_noninterference(&st, &spec, actor.opponent());
-    st.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(2) }).unwrap();
+    act(&mut st, &spec, choose_def(2));
     assert_eq!(st.phase(), Phase::Main);
     assert_eq!(st.piles[hand_pile(actor)].tail, energy.0, "picked the bottom copy");
     assert_eq!(st.piles[deck_pile(actor)].head, top, "top of deck untouched");
@@ -2255,8 +2216,8 @@ fn m6a_top_deck_ordered_search_shuffles_before_placing_in_pick_order() {
     let start = ready_main_state(&spec, 3);
     let deck_len = start.piles[deck_pile(actor)].len;
     let actions = [
-        Action::ChooseCardDef { def_id: CardDefId(4) },
-        Action::ChooseCardDef { def_id: CardDefId(2) },
+        choose_def(4),
+        choose_def(2),
     ];
     let play = |mut st: MatchState, check: bool| {
         run_main_program(&mut st, &spec);
@@ -2265,7 +2226,7 @@ fn m6a_top_deck_ordered_search_shuffles_before_placing_in_pick_order() {
             assert_opp_noninterference(&st, &spec, opp);
         }
         for a in actions {
-            st.apply_action(&spec, a).unwrap();
+            act(&mut st, &spec, a);
         }
         if check {
             assert_eq!(st.phase(), Phase::AwaitChance);
@@ -2274,7 +2235,7 @@ fn m6a_top_deck_ordered_search_shuffles_before_placing_in_pick_order() {
             st.verify_invariants().unwrap();
             assert_opp_noninterference(&st, &spec, opp);
         }
-        st.apply_chance(&spec, 0).unwrap();
+        resolve_chance(&mut st, &spec, 0);
         st
     };
     let st = play(start.snapshot(), true);
@@ -2299,9 +2260,9 @@ fn m6a_top_deck_ordered_search_shuffles_before_placing_in_pick_order() {
     // Declining every card still shuffles the searched deck.
     let mut st = start.snapshot();
     run_main_program(&mut st, &spec);
-    st.apply_action(&spec, Action::Done).unwrap();
+    act(&mut st, &spec, Action::Done);
     assert_eq!(st.phase(), Phase::AwaitChance);
-    st.apply_chance(&spec, 0).unwrap();
+    resolve_chance(&mut st, &spec, 0);
     assert_eq!(st.piles[deck_pile(actor)].len, deck_len);
 
     // Discard source: no shuffle, the held card lands on top.
@@ -2310,7 +2271,7 @@ fn m6a_top_deck_ordered_search_shuffles_before_placing_in_pick_order() {
     move_def_deck_to_discard(&mut st, &spec, actor, CardDefId(2));
     let below = st.piles[deck_pile(actor)].head;
     run_main_program(&mut st, &spec);
-    st.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(2) }).unwrap();
+    act(&mut st, &spec, choose_def(2));
     assert_eq!(st.phase(), Phase::Main);
     let head = st.piles[deck_pile(actor)].head;
     assert_eq!(spec.def_id_of(CardId(head)), CardDefId(2));
@@ -2337,12 +2298,12 @@ fn m6a_discard_tools_from_either_board_feeds_last_count() {
     run_main_program(&mut st, &spec);
     assert_eq!(
         st.legal_actions(&spec).as_slice(),
-        &[Action::Done, Action::ChooseSlot { slot: 0 }, Action::ChooseSlot { slot: 9 }]
+        &[Action::Done, choose_slot(0), choose_slot(9)]
     );
-    st.apply_action(&spec, Action::ChooseSlot { slot: 9 }).unwrap();
+    act(&mut st, &spec, choose_slot(9));
     assert_eq!(st.piles[discard_pile(Seat::P1)].len, 1);
-    assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::Done, Action::ChooseSlot { slot: 0 }]);
-    st.apply_action(&spec, Action::ChooseSlot { slot: 0 }).unwrap();
+    assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::Done, choose_slot(0)]);
+    act(&mut st, &spec, choose_slot(0));
     assert_eq!(st.phase(), Phase::Main);
     assert_eq!(st.piles[discard_pile(Seat::P0)].len, 1);
     assert!(!st.slot_has_tool(0) && !st.slot_has_tool(9));
@@ -2358,8 +2319,8 @@ fn m6a_discard_tools_from_either_board_feeds_last_count() {
     attach_from_deck(&mut st, &spec, Seat::P0, 5, 0);
     attach_from_deck(&mut st, &spec, Seat::P1, 5, 9);
     run_main_program(&mut st, &spec);
-    assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::Done, Action::ChooseSlot { slot: 9 }]);
-    st.apply_action(&spec, Action::Done).unwrap();
+    assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::Done, choose_slot(9)]);
+    act(&mut st, &spec, Action::Done);
     assert!(st.slot_has_tool(0) && st.slot_has_tool(9));
     assert_eq!(st.board[9].damage, 0);
     st.verify_invariants().unwrap();
@@ -2384,19 +2345,19 @@ fn m6a_discard_own_board_energy_chooses_cards_and_scales_damage() {
     let b = bench as u8;
     assert_eq!(
         st.legal_actions(&spec).as_slice(),
-        &[Action::Done, Action::ChooseSlot { slot: 0 }, Action::ChooseSlot { slot: b }]
+        &[Action::Done, choose_slot(0), choose_slot(b)]
     );
-    st.apply_action(&spec, Action::ChooseSlot { slot: 0 }).unwrap();
+    act(&mut st, &spec, choose_slot(0));
     assert_eq!(
         st.legal_actions(&spec).as_slice(),
-        &[Action::ChooseCardDef { def_id: CardDefId(2) }, Action::ChooseCardDef { def_id: CardDefId(4) }]
+        &[choose_def(2), choose_def(4)]
     );
     assert_eq!(st.prompt_context(&spec), Some([2, 0, NONE_U8]));
     assert_eq!(st.prompt_selected_host_slot(&spec), Some(0));
-    st.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(4) }).unwrap();
-    st.apply_action(&spec, Action::ChooseSlot { slot: b }).unwrap();
-    assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::Done, Action::ChooseSlot { slot: 0 }]);
-    st.apply_action(&spec, Action::ChooseSlot { slot: 0 }).unwrap();
+    act(&mut st, &spec, choose_def(4));
+    act(&mut st, &spec, choose_slot(b));
+    assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::Done, choose_slot(0)]);
+    act(&mut st, &spec, choose_slot(0));
     assert_eq!(st.phase(), Phase::Main);
     assert_eq!(st.piles[discard_pile(Seat::P0)].len, 3);
     assert!(st.slot_has_attached_energy(&spec, 9, false), "opponent energy untouched");
@@ -2425,9 +2386,9 @@ fn m6a_switch_matching_bench_to_active_and_poison() {
     st.board[0].special_conditions = COND_CONFUSED;
     let water_inc = st.board[water].incarnation;
     run_main_program(&mut st, &spec);
-    assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::ChooseSlot { slot: water as u8 }]);
+    assert_eq!(st.legal_actions(&spec).as_slice(), &[choose_slot(water as u8)]);
     assert_ne!(fire, water);
-    st.apply_action(&spec, Action::ChooseSlot { slot: water as u8 }).unwrap();
+    act(&mut st, &spec, choose_slot(water as u8));
     assert_eq!(st.board[0].incarnation, water_inc);
     assert_eq!(st.board[0].special_conditions, COND_POISONED);
     assert_eq!(st.board[water].special_conditions, 0, "switched-out Active is cleared");
@@ -2449,19 +2410,19 @@ fn m6a_move_opp_damage_counters_conserves_and_respects_shields() {
     st.board[9].damage = 30;
     st.board[0].damage = 50;
     run_main_program(&mut st, &spec);
-    assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::Done, Action::ChooseSlot { slot: 9 }]);
+    assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::Done, choose_slot(9)]);
     assert_eq!(st.prompt_remaining_damage_counters(&spec), Some(2));
-    st.apply_action(&spec, Action::ChooseSlot { slot: 9 }).unwrap();
+    act(&mut st, &spec, choose_slot(9));
     assert_eq!(st.prompt_context(&spec), Some([2, 9, NONE_U8]));
-    assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::ChooseSlot { slot: bench as u8 }]);
-    st.apply_action(&spec, Action::ChooseSlot { slot: bench as u8 }).unwrap();
+    assert_eq!(st.legal_actions(&spec).as_slice(), &[choose_slot(bench as u8)]);
+    act(&mut st, &spec, choose_slot(bench as u8));
     assert_eq!(st.prompt_remaining_damage_counters(&spec), Some(1));
     assert_eq!(
         st.legal_actions(&spec).as_slice(),
-        &[Action::Done, Action::ChooseSlot { slot: 9 }, Action::ChooseSlot { slot: bench as u8 }]
+        &[Action::Done, choose_slot(9), choose_slot(bench as u8)]
     );
-    st.apply_action(&spec, Action::ChooseSlot { slot: 9 }).unwrap();
-    st.apply_action(&spec, Action::ChooseSlot { slot: bench as u8 }).unwrap();
+    act(&mut st, &spec, choose_slot(9));
+    act(&mut st, &spec, choose_slot(bench as u8));
     assert_eq!(st.phase(), Phase::Main);
     assert_eq!((st.board[9].damage, st.board[bench].damage), (10, 20));
     assert_eq!(total_damage(&st, Seat::P1), 30);
@@ -2493,8 +2454,8 @@ fn m6a_heal_slot_and_discard_attached_energy() {
     attach_from_deck(&mut st, &spec, Seat::P0, 2, bench);
     st.board[0].damage = 50;
     run_main_program(&mut st, &spec);
-    assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::ChooseSlot { slot: 0 }]);
-    st.apply_action(&spec, Action::ChooseSlot { slot: 0 }).unwrap();
+    assert_eq!(st.legal_actions(&spec).as_slice(), &[choose_slot(0)]);
+    act(&mut st, &spec, choose_slot(0));
     assert_eq!(st.phase(), Phase::Main);
     assert_eq!(st.board[0].damage, 0);
     assert!(!st.slot_has_attached_energy(&spec, 0, false));
@@ -2615,7 +2576,7 @@ fn m6a_trait_tool_reduces_prizes_on_every_attack_knockout() {
         move_def_deck_to_bench(&mut st, &spec, Seat::P1, CardDefId(1));
         attach_from_deck(&mut st, &spec, Seat::P1, 5, 9);
         st.board[9].damage = 190;
-        st.apply_action(&spec, Action::Attack { attack_idx: 0 }).unwrap();
+        act(&mut st, &spec, Action::Attack { attack_idx: 0 });
         assert_eq!(st.piles[prize_pile(Seat::P0)].len, prizes_left);
         assert_eq!(st.header.flags[Seat::P1 as usize] & crate::state::PRIZE_REDUCTION_USED, 0);
         if prizes_left == 0 {
@@ -2639,7 +2600,7 @@ fn m6a_damage_boost_for_trait_stacks_per_source_on_own_board() {
         for _ in 0..p1_copies {
             move_def_deck_to_bench(&mut st, &spec, Seat::P1, CardDefId(1));
         }
-        st.apply_action(&spec, Action::Attack { attack_idx: 0 }).unwrap();
+        act(&mut st, &spec, Action::Attack { attack_idx: 0 });
         assert_eq!(st.board[9].damage, expected, "{copies} {p1_copies} {mask:#x}");
     }
     // An ability-locked source grants nothing.
@@ -2650,7 +2611,7 @@ fn m6a_damage_boost_for_trait_stacks_per_source_on_own_board() {
     move_def_deck_to_bench(&mut st, &spec, Seat::P0, CardDefId(1));
     let stadium = take_from_deck(&mut st, &spec, Seat::P0, 3);
     st.play_stadium(&spec, Seat::P0, stadium);
-    st.apply_action(&spec, Action::Attack { attack_idx: 0 }).unwrap();
+    act(&mut st, &spec, Action::Attack { attack_idx: 0 });
     assert_eq!(st.board[9].damage, 20);
 }
 
@@ -2661,11 +2622,11 @@ fn m6a_prevent_bench_damage_to_self_only_on_bench() {
     let mut st = ready_main_state(&spec, 3);
     let bench = move_def_deck_to_bench(&mut st, &spec, Seat::P1, CardDefId(1));
     run_main_program(&mut st, &spec);
-    st.apply_action(&spec, Action::ChooseSlot { slot: bench as u8 }).unwrap();
+    act(&mut st, &spec, choose_slot(bench as u8));
     assert_eq!(st.board[bench].damage, 0);
     st.swap_active_with_bench(Seat::P1, bench);
     run_main_program(&mut st, &spec);
-    st.apply_action(&spec, Action::ChooseSlot { slot: 9 }).unwrap();
+    act(&mut st, &spec, choose_slot(9));
     assert_eq!(st.board[9].damage, 30, "no protection while Active");
     st.verify_invariants().unwrap();
 }
@@ -2677,14 +2638,14 @@ fn m6a_evolution_energy_provides_three_and_is_discarded_at_turn_end() {
     let mut st = ready_main_state(&spec, 3);
     move_def_deck_to_hand(&mut st, &spec, Seat::P0, CardDefId(4));
     move_def_deck_to_hand(&mut st, &spec, Seat::P0, CardDefId(6));
-    st.apply_action(&spec, Action::AttachEnergy { def_id: CardDefId(4), slot: 0 }).unwrap();
+    act(&mut st, &spec, Action::AttachEnergy { def_id: CardDefId(4), slot: 0 });
     let colorless = Element::Colorless as usize;
     assert_eq!(st.attached_energy_pool(&spec, 0)[colorless], 1);
-    st.apply_action(&spec, Action::Evolve { def_id: CardDefId(6), slot: 0 }).unwrap();
+    act(&mut st, &spec, Action::Evolve { def_id: CardDefId(6), slot: 0 });
     assert_eq!(st.attached_energy_pool(&spec, 0)[colorless], 3);
     assert_eq!(st.attached_energy_units(&spec, 0), 3);
     let discard = st.piles[discard_pile(Seat::P0)].len;
-    st.apply_action(&spec, Action::EndTurn).unwrap();
+    act(&mut st, &spec, Action::EndTurn);
     st.advance(&spec);
     assert_eq!(st.active_seat(), Seat::P1);
     assert!(!st.slot_has_attached_energy(&spec, 0, false));
@@ -2705,7 +2666,7 @@ fn m6a_hand_bench_condition_benches_a_non_basic_creature() {
     move_def_deck_to_hand(&mut st, &spec, Seat::P0, CardDefId(6));
     let play = Action::PlayBasicToBench { def_id: CardDefId(6) };
     assert!(st.legal_actions(&spec).contains(&play));
-    st.apply_action(&spec, play).unwrap();
+    act(&mut st, &spec, play);
     let slot = bench_slot(Seat::P0, 0);
     assert_eq!(spec.def_id_of(CardId(st.board[slot].root_card)), CardDefId(6));
     assert_eq!(st.board[slot].turn_entered, 3);

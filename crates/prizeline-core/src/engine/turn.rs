@@ -57,9 +57,7 @@ impl MatchState {
             let max_draw = diff.min(self.piles[deck_pile(beneficiary)].len);
             if max_draw > 0 {
                 self.header.mulligan_draws_pending = max_draw;
-                self.header.chooser = beneficiary as u8;
-                self.header.prompt_kind = PromptKind::ChooseMulliganDrawCount as u8;
-                self.header.phase = Phase::AwaitPrompt as u8;
+                self.await_prompt(beneficiary, PromptKind::ChooseMulliganDrawCount);
                 return true;
             }
         }
@@ -251,12 +249,7 @@ impl MatchState {
         if discard {
             self.detach_card_from_slot(slot as usize, source);
             let owner = Seat::from_u8(self.cards[source.0 as usize].owner);
-            self.push_pile_back(
-                discard_pile(owner),
-                source,
-                Zone::Discard,
-                REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
-            );
+            self.push_discard(owner, source);
         } else {
             self.queue_card_trigger(
                 self.active_seat(),
@@ -293,49 +286,26 @@ impl MatchState {
                     }
                     self.header.checkup_stage = 1;
                 }
-                1 => {
-                    // Burn on ending active seat.
-                    self.header.checkup_stage = 2;
-                    let slot = active_slot(order[0]);
+                stage @ (1 | 2) => {
+                    let seat = order[usize::from(stage - 1)];
+                    let slot = active_slot(seat);
+                    self.header.checkup_stage = stage + 1;
                     if self.board[slot].is_occupied()
                         && (self.board[slot].special_conditions & COND_BURNED) != 0
                     {
                         self.add_slot_damage(spec, slot, 20);
-                        self.queue_checkup_flip(order[0], slot as u8, ChanceKind::CheckupBurnFlip);
+                        self.queue_checkup_flip(seat, slot as u8, ChanceKind::CheckupBurnFlip);
                         return;
                     }
                 }
-                2 => {
-                    // Burn on opponent active seat.
-                    self.header.checkup_stage = 3;
-                    let slot = active_slot(order[1]);
-                    if self.board[slot].is_occupied()
-                        && (self.board[slot].special_conditions & COND_BURNED) != 0
-                    {
-                        self.add_slot_damage(spec, slot, 20);
-                        self.queue_checkup_flip(order[1], slot as u8, ChanceKind::CheckupBurnFlip);
-                        return;
-                    }
-                }
-                3 => {
-                    // Asleep on ending active seat.
-                    self.header.checkup_stage = 4;
-                    let slot = active_slot(order[0]);
+                stage @ (3 | 4) => {
+                    let seat = order[usize::from(stage - 3)];
+                    let slot = active_slot(seat);
+                    self.header.checkup_stage = stage + 1;
                     if self.board[slot].is_occupied()
                         && (self.board[slot].special_conditions & COND_ASLEEP) != 0
                     {
-                        self.queue_checkup_flip(order[0], slot as u8, ChanceKind::CheckupSleepFlip);
-                        return;
-                    }
-                }
-                4 => {
-                    // Asleep on opponent active seat.
-                    self.header.checkup_stage = 5;
-                    let slot = active_slot(order[1]);
-                    if self.board[slot].is_occupied()
-                        && (self.board[slot].special_conditions & COND_ASLEEP) != 0
-                    {
-                        self.queue_checkup_flip(order[1], slot as u8, ChanceKind::CheckupSleepFlip);
+                        self.queue_checkup_flip(seat, slot as u8, ChanceKind::CheckupSleepFlip);
                         return;
                     }
                 }
@@ -381,10 +351,7 @@ impl MatchState {
         };
         frame.flags[0] = slot;
         self.push_frame(frame);
-        self.header.phase = Phase::AwaitChance as u8;
-        self.header.prompt_kind = PromptKind::None as u8;
-        self.header.chance_kind = kind as u8;
-        self.header.chance_outcomes = 2;
+        self.await_chance(kind, 2);
     }
 
     pub(crate) fn finish_attack_to_checkup_or_second_attack(&mut self, spec: &MatchSpec) {

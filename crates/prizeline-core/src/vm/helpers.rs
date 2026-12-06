@@ -165,12 +165,7 @@ impl MatchState {
                 || is_pub_group_member;
             match rest_dest {
                 TopDeckRest::Discard => {
-                    self.push_pile_back(
-                        discard_pile(actor),
-                        card,
-                        Zone::Discard,
-                        REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
-                    );
+                    self.push_discard(actor, card);
                 }
                 TopDeckRest::ShuffleToBottom => {
                     let cur_pub = if !conceal_rest && was_pub_rest {
@@ -235,19 +230,14 @@ impl MatchState {
                 Zone::Deck,
                 reveal_bit_for(actor) | crate::state::REVEAL_OWNER_KNOWN_NOT_PRIZE | cur_pub,
             );
-            self.advance_vm_pc();
-            self.run_vm_loop(spec);
+            self.run_next_vm_instruction(spec);
         } else if rest_dest == TopDeckRest::ShuffleToBottom && moved_to_buf > 1 {
             let top = self.top_frame_mut().expect("vm frame");
             top.flags[4] = actor as u8;
             top.stage = 1;
-            self.header.phase = Phase::AwaitChance as u8;
-            self.header.prompt_kind = PromptKind::None as u8;
-            self.header.chance_kind = ChanceKind::ShuffleHandToBottom as u8;
-            self.header.chance_outcomes = 1;
+            self.await_chance(ChanceKind::ShuffleHandToBottom, 1);
         } else {
-            self.advance_vm_pc();
-            self.run_vm_loop(spec);
+            self.run_next_vm_instruction(spec);
         }
     }
 
@@ -378,8 +368,7 @@ impl MatchState {
             self.prompt_vm(actor, PromptKind::VmChooseSlot, 1);
             return;
         }
-        self.advance_vm_pc();
-        self.run_vm_loop(spec);
+        self.run_next_vm_instruction(spec);
     }
 
     pub(super) fn host_energy_matches_filter(
@@ -431,6 +420,16 @@ impl MatchState {
         }
         out[..n].sort_unstable();
         n
+    }
+
+    pub(super) fn loop_discard_defs(
+        &self, spec: &MatchSpec, instr: Instr, slot: usize, out: &mut [CardDefId; MAX_CARDS],
+    ) -> usize {
+        if matches!(instr, Instr::DiscardTools { .. }) {
+            self.attached_tool_defs(spec, slot, out)
+        } else {
+            self.distinct_host_matching_energy_defs(spec, slot, board_energy_filter(instr), out)
+        }
     }
 
     pub(super) fn find_host_matching_energy_by_def(
@@ -582,8 +581,7 @@ impl MatchState {
             self.queue_vm_deck_shuffle(actor);
             return;
         }
-        self.advance_vm_pc();
-        self.run_vm_loop(spec);
+        self.run_next_vm_instruction(spec);
     }
 
     pub(crate) fn public_look_owner(&self, spec: &MatchSpec) -> Option<Seat> {
@@ -771,8 +769,7 @@ impl MatchState {
             }
         } else {
             self.take_group_selection();
-            self.advance_vm_pc();
-            self.run_vm_loop(spec);
+            self.run_next_vm_instruction(spec);
         }
     }
 

@@ -417,15 +417,7 @@ impl MatchState {
     }
 
     pub(crate) fn attachments(&self, slot: usize) -> impl Iterator<Item = CardId> + '_ {
-        let mut cur = self.board[slot].attach_head;
-        std::iter::from_fn(move || {
-            if cur == NONE_U8 {
-                return None;
-            }
-            let card = CardId(cur);
-            cur = self.cards[cur as usize].next;
-            Some(card)
-        })
+        self.linked_cards(self.board[slot].attach_head)
     }
 
     pub(super) fn gated_effects<'a>(
@@ -616,6 +608,13 @@ impl MatchState {
             .count()
     }
 
+    #[inline]
+    pub(crate) fn occupied_bench_slots(&self, seat: Seat) -> impl Iterator<Item = usize> + '_ {
+        (0..usize::from(self.bench_limit(seat)))
+            .map(move |i| bench_slot(seat, i))
+            .filter(|&slot| self.board[slot].is_occupied())
+    }
+
     /// Check seat-wide (`incarnation == 0`) or creature-bound (`incarnation == id`) lasting effect.
     pub(crate) fn has_lasting_effect(
         &self,
@@ -707,12 +706,7 @@ impl MatchState {
             let next = self.cards[cur as usize].next;
             let old = CardId(cur);
             let old_owner = Seat::from_u8(self.cards[old.0 as usize].owner);
-            self.push_pile_back(
-                discard_pile(old_owner),
-                old,
-                Zone::Discard,
-                REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
-            );
+            self.push_discard(old_owner, old);
             cur = next;
         }
         self.header.stadium_card = NONE_U8;

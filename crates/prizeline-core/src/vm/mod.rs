@@ -19,7 +19,7 @@ use crate::state::{
     seat_slot_range, shuffle_buf_pile, slot_owner,
 };
 use crate::view::{Action, ActionList};
-use crate::{CardId, MAX_CARDS, MatchOutcome, Seat};
+use crate::{CardId, MAX_CARDS, Seat};
 
 mod triggers;
 mod filters;

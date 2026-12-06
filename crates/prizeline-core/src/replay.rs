@@ -54,7 +54,7 @@ fn spec_fingerprint(spec: &MatchSpec) -> u64 {
 }
 
 impl ReplayHeader {
-    fn verify(&self, spec: &MatchSpec) -> Result<(), ReplayError> {
+    fn verified_initial_state(&self, spec: &MatchSpec) -> Result<MatchState, ReplayError> {
         if self.ruleset != spec.format.ruleset {
             return Err(ReplayError::RulesetMismatch {
                 recorded: self.ruleset,
@@ -64,7 +64,7 @@ impl ReplayHeader {
         if self.spec_fingerprint != spec_fingerprint(spec) {
             return Err(ReplayError::SpecMismatch);
         }
-        Ok(())
+        Ok(MatchState::new_initial(spec, self.run_seed, self.episode_id, self.first_seat))
     }
 }
 
@@ -255,13 +255,9 @@ impl ReplayRecorder {
 
     /// Resolve the pending chance node from the match's own RNG stream.
     pub fn sample_chance(&mut self, spec: &MatchSpec) -> Result<(u16, StepOutcome), StepError> {
-        let chance = self.pending_chance()?;
+        let chance = pending_chance_spec(self.pending)?;
         let (outcome, next) = self.state.sample_chance(spec)?;
-        self.pending = next;
-        self.events.push(ReplayEvent::Chance {
-            spec: chance,
-            outcome,
-        });
+        self.record_chance(chance, outcome, next);
         Ok((outcome, next))
     }
 
@@ -272,13 +268,18 @@ impl ReplayRecorder {
         spec: &MatchSpec,
         outcome: u16,
     ) -> Result<StepOutcome, StepError> {
-        let chance = self.pending_chance()?;
-        self.pending = self.state.apply_chance(spec, outcome)?;
+        let chance = pending_chance_spec(self.pending)?;
+        let next = self.state.apply_chance(spec, outcome)?;
+        self.record_chance(chance, outcome, next);
+        Ok(next)
+    }
+
+    fn record_chance(&mut self, chance: ChanceSpec, outcome: u16, next: StepOutcome) {
+        self.pending = next;
         self.events.push(ReplayEvent::Chance {
             spec: chance,
             outcome,
         });
-        Ok(self.pending)
     }
 
     /// Snapshot the log so far; valid mid-match as a checkpoint.
@@ -290,13 +291,13 @@ impl ReplayRecorder {
             final_strategic_hash: self.state.canonical_hash(spec, false),
         }
     }
+}
 
-    fn pending_chance(&self) -> Result<ChanceSpec, StepError> {
-        match self.pending {
-            StepOutcome::Chance { spec, .. } => Ok(spec),
-            StepOutcome::Decision { .. } => Err(StepError::NotAtChance),
-            StepOutcome::Terminal { .. } => Err(StepError::MatchAlreadyTerminal),
-        }
+fn pending_chance_spec(step: StepOutcome) -> Result<ChanceSpec, StepError> {
+    match step {
+        StepOutcome::Chance { spec, .. } => Ok(spec),
+        StepOutcome::Decision { .. } => Err(StepError::NotAtChance),
+        StepOutcome::Terminal { .. } => Err(StepError::MatchAlreadyTerminal),
     }
 }
 
@@ -377,13 +378,7 @@ impl DualReplayLog {
     }
 
     fn replay(&self, spec: &MatchSpec, source: ChanceSource) -> Result<MatchState, ReplayError> {
-        self.header.verify(spec)?;
-        let mut state = MatchState::new_initial(
-            spec,
-            self.header.run_seed,
-            self.header.episode_id,
-            self.header.first_seat,
-        );
+        let mut state = self.header.verified_initial_state(spec)?;
         let mut live = state.advance(spec);
         for (index, &event) in self.events.iter().enumerate() {
             live = match (event, live) {
@@ -557,13 +552,7 @@ impl LineTree {
     /// Lay a recorded log out as the tree's main line by outcome replay and
     /// verify the recording specification and both final hashes.
     pub fn from_log(log: &DualReplayLog, spec: &MatchSpec) -> Result<Self, ReplayError> {
-        log.header.verify(spec)?;
-        let root = MatchState::new_initial(
-            spec,
-            log.header.run_seed,
-            log.header.episode_id,
-            log.header.first_seat,
-        );
+        let root = log.header.verified_initial_state(spec)?;
         let mut tree = Self::new(root, spec);
         let mut tip = Self::ROOT;
         for (index, &event) in log.events.iter().enumerate() {
@@ -769,11 +758,7 @@ impl LineTree {
             parent: parent_id,
             error,
         };
-        let chance = match state.advance(spec) {
-            StepOutcome::Chance { spec, .. } => spec,
-            StepOutcome::Decision { .. } => return Err(reject(StepError::NotAtChance)),
-            StepOutcome::Terminal { .. } => return Err(reject(StepError::MatchAlreadyTerminal)),
-        };
+        let chance = pending_chance_spec(state.advance(spec)).map_err(reject)?;
         let outcome = match outcome {
             Some(forced) => {
                 state.apply_chance(spec, forced).map_err(reject)?;
@@ -892,11 +877,16 @@ mod tests {
     use crate::rng::{RngDomain, keyed_u64};
     use crate::spec::{
         AttackDef, AttackEffect, CardDef, CardDefId, CardFilter, Element, EnergyCost, FormatConfig,
-        PassiveEffect, SimpleEffect, Stage, Supertype, TrainerKind,
+        SimpleEffect, TrainerKind,
     };
     use crate::state::{
-        ChanceKind, PUB_EVENT_SEARCH_REVEAL, Phase, PromptKind, active_slot, bench_slot, deck_pile,
+        PUB_EVENT_SEARCH_REVEAL, Phase, PromptKind, active_slot, bench_slot, deck_pile,
         hand_pile, prize_pile, reveal_bit_for,
+    };
+
+    use crate::test_support::{
+        choose_slot, resolve_chance,
+        attach_from_deck, enter_main, move_def_deck_to_hand as move_deck_to_hand, place_from_deck,
     };
 
     const CREATURE_A: CardDefId = CardDefId(0);
@@ -909,71 +899,20 @@ mod tests {
     const RESHUFFLE_SUPPORTER: CardDefId = CardDefId(7);
 
     fn attack(base_damage: u16, effect: AttackEffect) -> Option<AttackDef> {
-        Some(AttackDef {
-            usable_turn_one_going_first: false,
-            cost: EnergyCost::FREE,
-            base_damage,
-            effect,
-            program: None,
-        })
+        Some(crate::test_support::attack(EnergyCost::FREE, base_damage, effect))
     }
 
     fn creature(id: CardDefId, hp: u16, attacks: [Option<AttackDef>; 2]) -> CardDef {
         CardDef {
-            hand_bench_condition: None,
-            setup_place_active: false,
-            enter_only_via_effect: false,
-            evolution_alias: None,
-            allow_turn_one_first_supporter: false,
-            is_combined_stadium: false,
-            id,
-            species_id: id.0,
-            supertype: Supertype::Creature,
-            stage: Some(Stage::Basic),
-            evolves_from_species: None,
-            trainer_kind: None,
-            energy_kind: None,
-            element: Element::Colorless,
-            hp,
-            weakness: None,
-            resistance: None,
-            retreat_cost: 0,
-            prize_value: 1,
-            has_rule_box: false,
-            is_tera: false,
-            is_ace_spec: false,
-            trait_mask: 0,
-            energy_provides: Element::Colorless,
-            energy_amount: 0,
-            energy_provision: crate::spec::EnergyProvision::Standard,
             attacks,
-            ability: None,
-            stadium_ability: None,
-            trainer_effect: None,
-            trainer_program: None,
-            trigger: None,
-            passive_when: None,
-            second_passive: None,
-            passive: PassiveEffect::None,
+            ..CardDef::basic_creature(id, id.0, Element::Colorless, hp)
         }
     }
 
     fn trainer(id: CardDefId, kind: TrainerKind, effect: SimpleEffect) -> CardDef {
         CardDef {
-            hand_bench_condition: None,
-            setup_place_active: false,
-            enter_only_via_effect: false,
-            evolution_alias: None,
-            allow_turn_one_first_supporter: false,
-            is_combined_stadium: false,
-            supertype: Supertype::Trainer,
-            stage: None,
-            trainer_kind: Some(kind),
-            hp: 0,
-            prize_value: 0,
-            attacks: [None, None],
             trainer_effect: Some(effect),
-            ..creature(id, 1, [None, None])
+            ..crate::test_support::trainer(id, id.0, kind)
         }
     }
 
@@ -1083,14 +1022,6 @@ mod tests {
         .expect("recording succeeds")
     }
 
-    fn move_deck_to_hand(st: &mut MatchState, spec: &MatchSpec, seat: Seat, def: CardDefId) {
-        let card = st
-            .find_first_in_pile_by_def(spec, deck_pile(seat), def)
-            .expect("card in deck");
-        st.remove_from_pile(deck_pile(seat), card);
-        st.push_pile_back(hand_pile(seat), card, Zone::Hand, reveal_bit_for(seat));
-    }
-
     /// Hand-built turn-3 Main state for P0: both seats have an active A and a
     /// benched B, P0 holds four flip items plus one of each other item, and P1's
     /// active carries five energy so every flip item stays playable.
@@ -1101,11 +1032,7 @@ mod tests {
                 (CREATURE_A, active_slot(seat)),
                 (CREATURE_B, bench_slot(seat, 0)),
             ] {
-                let card = st
-                    .find_first_in_pile_by_def(spec, deck_pile(seat), def)
-                    .expect("creature in deck");
-                st.remove_from_pile(deck_pile(seat), card);
-                st.place_basic_on_slot(slot, card, false);
+                place_from_deck(&mut st, spec, seat, def.0, slot);
             }
         }
         for def in [
@@ -1120,11 +1047,7 @@ mod tests {
             move_deck_to_hand(&mut st, spec, Seat::P0, def);
         }
         for _ in 0..5 {
-            let card = st
-                .find_first_in_pile_by_def(spec, deck_pile(Seat::P1), ENERGY)
-                .expect("energy in deck");
-            st.remove_from_pile(deck_pile(Seat::P1), card);
-            st.attach_card_to_slot(active_slot(Seat::P1), card, Zone::AttachedEnergy);
+            attach_from_deck(&mut st, spec, Seat::P1, ENERGY.0, active_slot(Seat::P1));
         }
         for seat in [Seat::P0, Seat::P1] {
             for _ in 0..spec.format.prizes_per_seat {
@@ -1132,12 +1055,7 @@ mod tests {
                 st.push_pile_back(prize_pile(seat), card, Zone::Prizes, 0);
             }
         }
-        st.header.turn = 3;
-        st.header.active_seat = Seat::P0 as u8;
-        st.header.chooser = Seat::P0 as u8;
-        st.header.phase = Phase::Main as u8;
-        st.header.prompt_kind = PromptKind::MainAction as u8;
-        st.header.chance_kind = ChanceKind::None as u8;
+        enter_main(&mut st, Seat::P0, 3);
         st.verify_invariants().expect("crafted state is consistent");
         st
     }
@@ -1176,9 +1094,7 @@ mod tests {
             let outcome = coin_outcome(tree, node);
             outcomes.push(outcome);
             if outcome == 1 {
-                let target = Action::ChooseSlot {
-                    slot: active_slot(Seat::P1) as u8,
-                };
+                let target = choose_slot(active_slot(Seat::P1) as u8);
                 node = tree
                     .branch_action(node, spec, target, same, true)
                     .expect("heads prompts for a discard target");
@@ -1791,7 +1707,7 @@ mod tests {
             .apply_action(&spec, Action::PlayTrainer { def_id: FLIP_ITEM })
             .unwrap();
         let mut after = before.snapshot();
-        after.apply_chance(&spec, 1).unwrap();
+        resolve_chance(&mut after, &spec, 1);
         assert_eq!(before.cards, after.cards);
         assert_eq!(before.events, after.events);
         assert!(
@@ -1799,7 +1715,7 @@ mod tests {
         );
         assert!(transition_reveals(&spec, &before, &after));
         let mut tails = before.snapshot();
-        tails.apply_chance(&spec, 0).unwrap();
+        resolve_chance(&mut tails, &spec, 0);
         assert!(!transition_reveals(&spec, &before, &tails));
     }
 
@@ -1861,7 +1777,7 @@ mod tests {
         let spec = test_spec();
         let mut st = MatchState::new_initial(&spec, 5, 0, Seat::P0);
         st.advance(&spec);
-        st.apply_chance(&spec, 0).unwrap();
+        resolve_chance(&mut st, &spec, 0);
         let actor = st.chooser();
         let opponent = actor.opponent();
         let setup_view = st.player_view(&spec, opponent);

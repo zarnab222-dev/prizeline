@@ -140,7 +140,7 @@ fn hand_case(n: u8, settled: bool, partial: bool) {
     for s in &mut roots {
         run_main_program(s, &sp);
         if settled {
-            s.apply_chance(&sp, 0).unwrap();
+            resolve_chance(s, &sp, 0);
         }
         s.verify_invariants().unwrap();
     }
@@ -203,16 +203,13 @@ fn private_filtered_hand_picks_rejected_at_admission() {
             rest_dest: TopDeckRest::Bottom,
             reveal_public: false,
         },
-        Instr::PickFromZone {
-            zone_owner: RelSeat::Actor,
-            src: PickZone::Deck,
-            filter: CardFilter::BasicEnergy,
-            min: 0,
-            max: 1,
-            distinct_elements: false,
-            dest: PickDest::ActorHand,
-            reveal_public: false,
-        },
+        pick_from_zone(
+            PickZone::Deck,
+            CardFilter::BasicEnergy,
+            0..=1,
+            PickDest::ActorHand,
+            RevealPick::Private,
+        ),
     ] {
         assert!(try_expansion_spec(vec![op]).is_err());
     }
@@ -354,7 +351,7 @@ fn hand_bottom_owner_support() {
                 run_main_program(&mut s, &sp);
                 let mut hand = defs(&s, &sp, shuffle_buf_pile(A));
                 hand.sort_unstable();
-                s.apply_chance(&sp, 0).unwrap();
+                resolve_chance(&mut s, &sp, 0);
                 let check = |w: &MatchState, nonce| {
                     let deck = defs(w, &sp, deck_pile(A));
                     let mut suffix = deck[deck.len() - hand.len()..].to_vec();
@@ -390,16 +387,13 @@ fn r17_w1_shuffle_after_split_redeal_has_zero_leak() {
         vec![CompiledProgram::from_instrs(
             vec![reveal_cond],
             vec![
-                Instr::PickFromZone {
-                    zone_owner: RelSeat::Actor,
-                    src: PickZone::Hand,
-                    filter: CardFilter::BasicEnergy,
-                    min: 1,
-                    max: 1,
-                    distinct_elements: false,
-                    dest: PickDest::RevealInHand,
-                    reveal_public: true,
-                },
+                pick_from_zone(
+                    PickZone::Hand,
+                    CardFilter::BasicEnergy,
+                    1..=1,
+                    PickDest::RevealInHand,
+                    RevealPick::Public,
+                ),
                 Instr::ShuffleHandToBottomDeck { seat: RelSeat::Actor },
                 Instr::Draw { seat: RelSeat::Actor, count: 8 },
                 Instr::ReplacePrizesFromDeck,
@@ -416,20 +410,20 @@ fn r17_w1_shuffle_after_split_redeal_has_zero_leak() {
         move_def_deck_to_hand(&mut root, &sp, A, CardDefId(d));
     }
     run_main_program(&mut root, &sp);
-    root.apply_action(&sp, Action::ChooseCardDef { def_id: CardDefId(2) }).unwrap();
+    act(&mut root, &sp, choose_def(2));
     let mut prior = None;
     for counter in [0, 1] {
         let mut s = root.snapshot();
         s.header.rng_counter = counter;
         assert_eq!(s.header.chance_kind, ChanceKind::ShuffleHandToBottom as u8);
-        s.apply_chance(&sp, 0).unwrap();
+        resolve_chance(&mut s, &sp, 0);
         s.verify_invariants().unwrap();
         assert_eq!(s.header.chance_kind, ChanceKind::ShufflePrizesToBottom as u8);
-        s.apply_chance(&sp, 0).unwrap();
+        resolve_chance(&mut s, &sp, 0);
         s.verify_invariants().unwrap();
         assert_eq!(s.header.chance_kind, ChanceKind::ShuffleDeck as u8);
         let before = s.player_view(&sp, V);
-        s.apply_chance(&sp, 0).unwrap();
+        resolve_chance(&mut s, &sp, 0);
         s.verify_invariants().unwrap();
         let after = s.player_view(&sp, V);
         if let Some((first_before, first_after)) = &prior {
@@ -444,21 +438,18 @@ fn r17_w1_shuffle_after_split_redeal_has_zero_leak() {
 #[test]
 fn r17_w2_w3_unpreconditioned_mandatory_hand_reads_rejected_at_admission() {
     assert!(try_expansion_spec(vec![Instr::GuessHiddenStat]).is_err());
-    let mandatory_reveal = Instr::PickFromZone {
-        zone_owner: RelSeat::Actor,
-        src: PickZone::Hand,
-        filter: CardFilter::BasicEnergy,
-        min: 1,
-        max: 1,
-        distinct_elements: false,
-        dest: PickDest::RevealInHand,
-        reveal_public: true,
-    };
+    let mandatory_reveal = pick_from_zone(
+        PickZone::Hand,
+        CardFilter::BasicEnergy,
+        1..=1,
+        PickDest::RevealInHand,
+        RevealPick::Public,
+    );
     assert!(try_expansion_spec(vec![mandatory_reveal]).is_err());
     // Double GuessHiddenStat or double mandatory RevealInHand also rejected even with precondition.
     let proto = expansion_spec(vec![]);
     let deck = &proto.card_to_def[..usize::from(proto.format.deck_size_per_seat)];
-    assert!(MatchSpec::with_programs(
+    assert!(mirrored_spec(
         proto.format,
         proto.card_defs.clone(),
         vec![CompiledProgram::from_instrs(
@@ -471,9 +462,8 @@ fn r17_w2_w3_unpreconditioned_mandatory_hand_reads_rejected_at_admission() {
             vec![Instr::GuessHiddenStat, Instr::GuessHiddenStat, Instr::Halt],
         )],
         deck,
-        deck,
     ).is_err());
-    assert!(MatchSpec::with_programs(
+    assert!(mirrored_spec(
         proto.format,
         proto.card_defs.clone(),
         vec![CompiledProgram::from_instrs(
@@ -486,7 +476,6 @@ fn r17_w2_w3_unpreconditioned_mandatory_hand_reads_rejected_at_admission() {
             vec![mandatory_reveal, mandatory_reveal, Instr::Halt],
         )],
         deck,
-        deck,
     ).is_err());
 }
 
@@ -496,7 +485,7 @@ fn r17_w4_guess_couples_equal_public_hand_multisets() {
     let mut catalog = proto.card_defs.clone();
     catalog[1].species_id = catalog[0].species_id;
     let deck = &proto.card_to_def[..usize::from(proto.format.deck_size_per_seat)];
-    let sp = MatchSpec::with_programs(
+    let sp = mirrored_spec(
         proto.format,
         catalog,
         vec![
@@ -508,16 +497,13 @@ fn r17_w4_guess_couples_equal_public_hand_multisets() {
                     min: 2,
                 }],
                 vec![
-                    Instr::PickFromZone {
-                        zone_owner: RelSeat::Actor,
-                        src: PickZone::Hand,
-                        filter: CardFilter::AnyCreature,
-                        min: 2,
-                        max: 2,
-                        distinct_elements: false,
-                        dest: PickDest::RevealInHand,
-                        reveal_public: true,
-                    },
+                    pick_from_zone(
+                        PickZone::Hand,
+                        CardFilter::AnyCreature,
+                        2..=2,
+                        PickDest::RevealInHand,
+                        RevealPick::Public,
+                    ),
                     Instr::Halt,
                 ],
             ),
@@ -536,7 +522,6 @@ fn r17_w4_guess_couples_equal_public_hand_multisets() {
             ),
         ],
         deck,
-        deck,
     )
     .unwrap();
     let roots = [[0, 1], [1, 0]].map(|order| {
@@ -546,7 +531,7 @@ fn r17_w4_guess_couples_equal_public_hand_multisets() {
         }
         run_main_program(&mut s, &sp);
         for d in [0, 1] {
-            s.apply_action(&sp, Action::ChooseCardDef { def_id: CardDefId(d) }).unwrap();
+            act(&mut s, &sp, choose_def(d));
         }
         s.start_vm_program(
             &sp,
@@ -558,7 +543,7 @@ fn r17_w4_guess_couples_equal_public_hand_multisets() {
             NONE_U8,
             crate::vm::VmContext::Main,
         );
-        s.apply_action(&sp, Action::ChooseCardDef { def_id: CardDefId(0) }).unwrap();
+        act(&mut s, &sp, choose_def(0));
         s.verify_invariants().unwrap();
         s
     });
@@ -571,7 +556,7 @@ fn r17_w4_guess_couples_equal_public_hand_multisets() {
             let mut w = s.clone_with_permuted_hidden(&sp, V, nonce);
             w.verify_invariants().unwrap();
             assert_eq!(w.player_view(&sp, V), observed);
-            w.apply_action(&sp, Action::GuessHp { hp: 200 }).unwrap();
+            act(&mut w, &sp, Action::GuessHp { hp: 200 });
             w.verify_invariants().unwrap();
             let view = w.player_view(&sp, V);
             (view.opp_hand_len, view.public_events)
@@ -609,23 +594,20 @@ fn r17_w2_w3_pc0_hand_precondition_preserved_under_opponent_sampling() {
                     min: 1,
                 }],
                 vec![
-                    Instr::PickFromZone {
-                        zone_owner: RelSeat::Actor,
-                        src: PickZone::Hand,
-                        filter: CardFilter::AnyCreature,
-                        min: 1,
-                        max: 1,
-                        distinct_elements: false,
-                        dest: PickDest::RevealInHand,
-                        reveal_public: true,
-                    },
+                    pick_from_zone(
+                        PickZone::Hand,
+                        CardFilter::AnyCreature,
+                        1..=1,
+                        PickDest::RevealInHand,
+                        RevealPick::Public,
+                    ),
                     Instr::Halt,
                 ],
             ),
             CardFilter::AnyCreature,
         ),
     ] {
-        let sp = MatchSpec::with_programs(proto.format, catalog.clone(), vec![prog], deck, deck)
+        let sp = mirrored_spec(proto.format, catalog.clone(), vec![prog], deck)
             .unwrap();
         let mut s = ready_main_state(&sp, 7);
         // Strip A's hand down to 1 trainer (def 3) + 1 creature (def 0) + 1 non-creature (def 2)
@@ -637,8 +619,7 @@ fn r17_w2_w3_pc0_hand_precondition_preserved_under_opponent_sampling() {
         move_def_deck_to_hand(&mut s, &sp, A, CardDefId(0));
         move_def_deck_to_hand(&mut s, &sp, A, CardDefId(2));
         s.verify_invariants().unwrap();
-        s.apply_action(&sp, Action::PlayTrainer { def_id: CardDefId(3) })
-            .unwrap();
+        act(&mut s, &sp, Action::PlayTrainer { def_id: CardDefId(3) });
         assert_eq!(s.phase(), Phase::AwaitPrompt);
         assert_eq!(s.chooser(), A);
         let expected_view = s.player_view(&sp, V);
@@ -656,7 +637,7 @@ fn r17_w2_w3_pc0_hand_precondition_preserved_under_opponent_sampling() {
     }
     // Programs that run another instruction before GuessHiddenStat / mandatory RevealInHand are rejected.
     assert!(
-        MatchSpec::with_programs(
+        mirrored_spec(
             proto.format,
             proto.card_defs.clone(),
             vec![CompiledProgram::from_instrs(
@@ -676,7 +657,6 @@ fn r17_w2_w3_pc0_hand_precondition_preserved_under_opponent_sampling() {
                 ],
             )],
             deck,
-            deck,
         )
         .is_err()
     );
@@ -691,7 +671,7 @@ fn r17_v2_f1_f2_f3_constructive_hand_precondition_sampling() {
         catalog[3].trainer_kind = Some(TrainerKind::Item);
         catalog[3].trainer_program = Some(ProgramId(0));
         let deck = &proto.card_to_def[..usize::from(proto.format.deck_size_per_seat)];
-        let sp = MatchSpec::with_programs(
+        let sp = mirrored_spec(
             proto.format,
             catalog,
             vec![CompiledProgram::from_instrs(
@@ -704,7 +684,6 @@ fn r17_v2_f1_f2_f3_constructive_hand_precondition_sampling() {
                 vec![Instr::GuessHiddenStat, Instr::Halt],
             )],
             deck,
-            deck,
         )
         .unwrap();
         let mut s = ready_main_state(&sp, 3);
@@ -715,10 +694,8 @@ fn r17_v2_f1_f2_f3_constructive_hand_precondition_sampling() {
         move_def_deck_to_hand(&mut s, &sp, A, CardDefId(0));
         move_def_deck_to_hand(&mut s, &sp, A, CardDefId(1));
         move_def_deck_to_hand(&mut s, &sp, A, CardDefId(2));
-        s.apply_action(&sp, Action::PlayTrainer { def_id: CardDefId(3) })
-            .unwrap();
-        s.apply_action(&sp, Action::ChooseCardDef { def_id: CardDefId(0) })
-            .unwrap();
+        act(&mut s, &sp, Action::PlayTrainer { def_id: CardDefId(3) });
+        act(&mut s, &sp, choose_def(0));
         assert_eq!(s.chooser(), V);
         let expected_view = s.player_view(&sp, V);
         for nonce in 0..64u64 {
@@ -748,7 +725,7 @@ fn r17_v2_f1_f2_f3_constructive_hand_precondition_sampling() {
             program: ProgramId(0),
         });
         let deck = &proto.card_to_def[..usize::from(proto.format.deck_size_per_seat)];
-        let sp = MatchSpec::with_programs(
+        let sp = mirrored_spec(
             proto.format,
             catalog,
             vec![CompiledProgram::from_instrs(
@@ -761,7 +738,6 @@ fn r17_v2_f1_f2_f3_constructive_hand_precondition_sampling() {
                 vec![Instr::GuessHiddenStat, Instr::Halt],
             )],
             deck,
-            deck,
         )
         .unwrap();
         let mut s = ready_main_state(&sp, 5);
@@ -772,15 +748,14 @@ fn r17_v2_f1_f2_f3_constructive_hand_precondition_sampling() {
         move_def_deck_to_hand(&mut s, &sp, A, CardDefId(1));
         move_def_deck_to_hand(&mut s, &sp, A, CardDefId(2));
         move_def_deck_to_hand(&mut s, &sp, A, CardDefId(4));
-        s.apply_action(&sp, Action::PlayBasicToBench { def_id: CardDefId(0) })
-            .unwrap();
+        act(&mut s, &sp, Action::PlayBasicToBench { def_id: CardDefId(0) });
         assert_eq!(s.prompt_kind(), PromptKind::VmConfirmTrigger);
         let expected_view = s.player_view(&sp, V);
         for nonce in 0..64u64 {
             let mut w = s.clone_with_permuted_hidden(&sp, V, nonce);
             w.verify_invariants().unwrap();
             assert_eq!(w.player_view(&sp, V), expected_view);
-            w.apply_action(&sp, Action::ChooseCount { count: 1 }).unwrap();
+            act(&mut w, &sp, Action::ChooseCount { count: 1 });
             let legal = w.legal_actions(&sp);
             assert!(
                 !legal.as_slice().contains(&Action::Done)
@@ -860,8 +835,7 @@ fn r17_v2_f1_f2_f3_constructive_hand_precondition_sampling() {
             s.push_pile_back(prize_pile(A), c, Zone::Prizes, 0);
         }
         s.verify_invariants().unwrap();
-        s.apply_action(&sp, Action::PlayTrainer { def_id: CardDefId(2) })
-            .unwrap();
+        act(&mut s, &sp, Action::PlayTrainer { def_id: CardDefId(2) });
         assert_eq!(s.phase(), Phase::AwaitPrompt);
         let expected_view = s.player_view(&sp, V);
         for nonce in 0..16u64 {
@@ -879,8 +853,7 @@ fn r17_v2_f1_f2_f3_constructive_hand_precondition_sampling() {
             assert_eq!(creatures, 29, "nonce={nonce}");
         }
         // Also verify stage 2 (announced species) with min=29 completes instantly in O(N).
-        s.apply_action(&sp, Action::ChooseCardDef { def_id: CardDefId(0) })
-            .unwrap();
+        act(&mut s, &sp, choose_def(0));
         assert_eq!(s.chooser(), V);
         let stage2_view = s.player_view(&sp, V);
         for nonce in 0..16u64 {
@@ -913,7 +886,7 @@ fn r17_property_fuzz_hand_preconditions_and_held_attach() {
             filter: CardFilter::BasicEnergy,
             min: 1,
         });
-        assert!(MatchSpec::with_programs(proto.format, proto.card_defs.clone(), vec![p], deck, deck).is_err());
+        assert!(mirrored_spec(proto.format, proto.card_defs.clone(), vec![p], deck).is_err());
     }
 
     // 2. Private AttachToChosenActorSlots from Hand with min=2 (held_pos active at stage 2)
@@ -923,7 +896,7 @@ fn r17_property_fuzz_hand_preconditions_and_held_attach() {
         let mut catalog = proto.card_defs.clone();
         catalog[3].trainer_kind = Some(TrainerKind::Item);
         catalog[3].trainer_program = Some(ProgramId(0));
-        let sp = MatchSpec::with_programs(
+        let sp = mirrored_spec(
             proto.format,
             catalog,
             vec![CompiledProgram::from_instrs(
@@ -934,20 +907,16 @@ fn r17_property_fuzz_hand_preconditions_and_held_attach() {
                     min: 2,
                 }],
                 vec![
-                    Instr::PickFromZone {
-                        zone_owner: RelSeat::Actor,
-                        src: PickZone::Hand,
-                        filter: CardFilter::BasicEnergy,
-                        min: 2,
-                        max: 2,
-                        distinct_elements: false,
-                        dest: PickDest::AttachToChosenActorSlots,
-                        reveal_public: false,
-                    },
+                    pick_from_zone(
+                        PickZone::Hand,
+                        CardFilter::BasicEnergy,
+                        2..=2,
+                        PickDest::AttachToChosenActorSlots,
+                        RevealPick::Private,
+                    ),
                     Instr::Halt,
                 ],
             )],
-            deck,
             deck,
         )
         .unwrap();
@@ -986,8 +955,8 @@ fn r17_property_fuzz_hand_preconditions_and_held_attach() {
                 s.cards[head].reveal_mask |= crate::state::REVEAL_KNOWN_NOT_PRIZE;
             }
             s.verify_invariants().unwrap();
-            s.apply_action(&sp, Action::PlayTrainer { def_id: CardDefId(3) }).unwrap();
-            s.apply_action(&sp, Action::ChooseCardDef { def_id: CardDefId(2) }).unwrap();
+            act(&mut s, &sp, Action::PlayTrainer { def_id: CardDefId(3) });
+            act(&mut s, &sp, choose_def(2));
             assert_eq!(s.prompt_kind(), PromptKind::VmChooseSlot);
             let expected_view = s.player_view(&sp, V);
             for nonce in 0..32u64 {
@@ -997,11 +966,11 @@ fn r17_property_fuzz_hand_preconditions_and_held_attach() {
                 let held = CardId(w.piles[reveal_pile(A)].head);
                 assert!(sp.def_of(held).matches_in(&sp, CardFilter::BasicEnergy, None));
                 // Complete slot choice and verify a second BasicEnergy is still in hand!
-                w.apply_action(&sp, Action::ChooseSlot { slot: 0 }).unwrap();
+                act(&mut w, &sp, choose_slot(0));
                 let legal = w.legal_actions(&sp);
                 assert!(
                     !legal.as_slice().contains(&Action::Done)
-                        && legal.as_slice().contains(&Action::ChooseCardDef { def_id: CardDefId(2) }),
+                        && legal.as_slice().contains(&choose_def(2)),
                     "deal={deal_seed} nonce={nonce} lost remaining hand Energy: {legal:?}"
                 );
             }
