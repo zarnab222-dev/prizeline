@@ -815,7 +815,8 @@ fn hidden_zone_read_by_condition(cond: Condition) -> Option<PickZone> {
         | Condition::HostExtraEnergyAtLeast(_)
         | Condition::HostAttachedEnergyCardsAtLeast { .. }
         | Condition::HostEnergyUnitsAtLeast { .. }
-        | Condition::CanMoveEnergy { .. } => None,
+        | Condition::CanMoveEnergy { .. }
+        | Condition::HandAtMostBoardMatching { .. } => None,
     }
 }
 

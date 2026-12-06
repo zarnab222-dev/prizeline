@@ -655,6 +655,7 @@ impl ReferenceOracle {
                         pending_effect_ko: false,
                         moved_to_active_this_turn: false,
                     cant_evolve_this_turn: false,
+                    evolved_this_turn: false,
                     });
                     continue;
                 }
@@ -676,6 +677,7 @@ impl ReferenceOracle {
                     pending_effect_ko: false,
                     moved_to_active_this_turn: s.moved_to_active_this_turn,
                     cant_evolve_this_turn: false,
+                    evolved_this_turn: !s.under_evolutions.is_empty() && s.turn_entered == self.turn,
                 });
             }
         }

@@ -109,6 +109,8 @@ pub enum BoardFilter {
     ActiveWithTrait(u32),
     TwoSpecies(u16, u16),
     BasicWithTrait(u32),
+    /// Matches only the current ability/program host slot.
+    HostOnly,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -223,6 +225,12 @@ pub enum Condition {
         dst: BoardFilter,
         energy: CardFilter,
     },
+    /// Public hand-size check: actor's hand (excluding a Trainer currently being played from hand)
+    /// has at most as many cards as `seat` has board slots matching `filter`.
+    HandAtMostBoardMatching {
+        seat: RelSeat,
+        filter: BoardFilter,
+    },
 }
 
 /// Reactive trigger timing windows (pinned to Standard2026_02 deferral semantics).
@@ -330,6 +338,8 @@ pub enum SlotTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SlotAction {
     Heal(u16),
+    /// Heal `amount` damage only if the target slot is a Rule Box creature.
+    HealIfRuleBox(u16),
     ClearConditions,
     DiscardTool,
     DiscardEnergy { special_only: bool },

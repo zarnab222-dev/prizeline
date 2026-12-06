@@ -361,11 +361,18 @@ impl MatchState {
                     {
                         for slot_idx in seat_slot_range(seat) {
                             let s = &self.board[slot_idx];
+                            let active_boosted = is_active_slot(slot_idx)
+                                && self
+                                    .root_effects(spec, slot_idx, |p| {
+                                        p == PassiveEffect::EvolveIgnoringTimingWhileActive
+                                    })
+                                    .next()
+                                    .is_some();
                             if s.is_occupied()
-                                && s.flags & crate::state::SLOT_CANT_EVOLVE_THIS_TURN == 0
-                                && ((turn > 2 && s.turn_entered < turn)
-                                    || (is_active_slot(slot_idx) && self.root_effects(spec, slot_idx, |p| p == PassiveEffect::EvolveIgnoringTimingWhileActive).next().is_some())
-                                    || self.stadium_effects(spec,slot_idx,|p|matches!(p,PassiveEffect::AllowSameTurnEvolution{..})).any(|p|matches!(p,PassiveEffect::AllowSameTurnEvolution { element } if turn > 2 && def.element == element && spec.def_of(CardId(s.root_card)).element == element)))
+                                && (active_boosted
+                                    || (s.flags & crate::state::SLOT_CANT_EVOLVE_THIS_TURN == 0
+                                        && ((turn > 2 && s.turn_entered < turn)
+                                            || self.stadium_effects(spec,slot_idx,|p|matches!(p,PassiveEffect::AllowSameTurnEvolution{..})).any(|p|matches!(p,PassiveEffect::AllowSameTurnEvolution { element } if turn > 2 && def.element == element && spec.def_of(CardId(s.root_card)).element == element)))))
                             {
                                 let target_def = spec.def_of(CardId(s.root_card));
                                 if target_def.species_id == req_species || (target_def.evolution_alias.is_some_and(|(species, filter)| species == req_species && def.matches_in(spec,filter,Some(target_def.species_id)))
@@ -590,7 +597,15 @@ impl MatchState {
                 return;
             }
             let pool = self.attached_energy_pool(spec, act);
-            for (i, maybe_atk) in self.attack_sources(spec, act).flat_map(|card| spec.def_of(card).attacks).enumerate() {
+            for (i, (src_card, local_idx, maybe_atk)) in self
+                .attack_sources(spec, act)
+                .flat_map(|card| {
+                    let attacks = spec.def_of(card).attacks;
+                    [(card, 0u16, attacks[0]), (card, 1u16, attacks[1])]
+                })
+                .enumerate()
+            {
+                let species_key = (spec.def_of(src_card).species_id << 1) | local_idx;
                 if let Some(atk) = maybe_atk
                     && (turn > 1 || spec.format.allow_turn1_attack || atk.usable_turn_one_going_first)
                     && !self.has_lasting_effect(EffectKind::CantAttack, seat, act_slot.incarnation)
@@ -599,7 +614,11 @@ impl MatchState {
                         .any(|e| {
                             e.kind == EffectKind::CantUseAttackSlot as u8
                                 && e.subject_incarnation == act_slot.incarnation
-                                && e.param == i as u16
+                                && if (e.flags & 2) != 0 {
+                                    e.param == species_key
+                                } else {
+                                    e.param == i as u16
+                                }
                         })
                     && self.attack_cost_met(spec,act,i,atk.cost,&pool)
                     && atk.program.is_none_or(|pid| {
@@ -1154,7 +1173,8 @@ impl MatchState {
         self.ability_group_used[seat as usize] = 0;
         for slot_idx in seat_slot_range(seat) {
             self.board[slot_idx].ability_used_mask = 0;
-            self.board[slot_idx].flags &= !crate::state::SLOT_CANT_EVOLVE_THIS_TURN;
+            self.board[slot_idx].flags &= !(crate::state::SLOT_CANT_EVOLVE_THIS_TURN
+                | crate::state::SLOT_EVOLVED_THIS_TURN);
         }
 
         if let Some(cid) = self.pop_pile_front(deck_pile(seat)) {
@@ -3067,8 +3087,9 @@ impl MatchState {
         }
         self.set_played_supporter_traits(0);
         for slot in &mut self.board {
-            slot.flags &=
-                !(crate::state::SLOT_CANT_EVOLVE_THIS_TURN | crate::state::SLOT_MOVED_TO_ACTIVE);
+            slot.flags &= !(crate::state::SLOT_CANT_EVOLVE_THIS_TURN
+                | crate::state::SLOT_EVOLVED_THIS_TURN
+                | crate::state::SLOT_MOVED_TO_ACTIVE);
         }
         self.header.turn = self.header.turn.saturating_add(1);
         self.header.active_seat = next_seat as u8;

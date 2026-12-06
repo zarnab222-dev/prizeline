@@ -154,6 +154,11 @@ pub fn render_condition(cond: Condition) -> String {
             render_board_filter(src),
             render_board_filter(dst),
         ),
+        Condition::HandAtMostBoardMatching { seat, filter } => format!(
+            "your hand has at most as many cards as {} has {}",
+            if seat == RelSeat::Actor { "you" } else { "your opponent" },
+            render_board_filter(filter),
+        ),
     }
 }
 
@@ -228,6 +233,7 @@ pub fn render_board_filter(filter: BoardFilter) -> String {
         BoardFilter::BenchAndRuleBox => "Benched creature with a rule box".into(),
         BoardFilter::TwoSpecies(a, b) => format!("creature of species {a} or {b}"),
         BoardFilter::BasicWithTrait(mask) => format!("Basic creature with a trait in mask {mask:#x}"),
+        BoardFilter::HostOnly => "this creature".to_string(),
         BoardFilter::RuleBox => "creature with a rule box".into(),
         BoardFilter::HasTrait(mask) => format!("creature with a trait in mask {mask:#x}"),
         BoardFilter::HasSpecies(id) => format!("creature of species {id}"),

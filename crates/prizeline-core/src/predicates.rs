@@ -139,7 +139,8 @@ impl Predicates {
             | Condition::AllOwnBoardMatch(f)
             | Condition::ActiveMatches { filter: f, .. }
             | Condition::HasBoardMatching { filter: f, .. }
-            | Condition::BoardCountAtLeast { filter: f, .. } => self.check_board(f),
+            | Condition::BoardCountAtLeast { filter: f, .. }
+            | Condition::HandAtMostBoardMatching { filter: f, .. } => self.check_board(f),
             Condition::HasZoneMatching { filter, .. }
             | Condition::HostAttachedEnergyCardsAtLeast { filter, .. } => {
                 self.check_card(filter, PickDest::ActorHand)

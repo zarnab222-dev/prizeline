@@ -77,6 +77,8 @@ pub(crate) const SLOT_KO_BY_TERA_ATTACK_DAMAGE: u8 = 1 << 2;
 /// Discard-only row flag; cleared as soon as the physical card leaves discard.
 pub(crate) const DISCARD_RETURN_TO_ATTACKER: u8 = 1;
 pub(crate) const SLOT_CANT_EVOLVE_THIS_TURN: u8 = 1 << 3;
+/// Slot evolved earlier this turn (blocks Salvatore `ignore_timing`, cleared at turn start).
+pub(crate) const SLOT_EVOLVED_THIS_TURN: u8 = 1 << 7;
 /// An instruction knocked out this incarnation independently of its damage counters.
 pub(crate) const SLOT_KO_TRIGGER_QUEUED: u8 = 1 << 6;
 pub(crate) const SLOT_MOVED_TO_ACTIVE: u8 = 1 << 5;
@@ -1526,6 +1528,7 @@ impl MatchState {
         self.board[slot].turn_entered = self.header.turn;
         self.board[slot].special_conditions = 0;
         self.board[slot].ability_used_mask = 0;
+        self.board[slot].flags |= SLOT_EVOLVED_THIS_TURN;
         self.discard_invalid_energy(spec, slot);
     }
 
@@ -1693,7 +1696,7 @@ impl MatchState {
 
         if self.board[act].is_occupied() {
             let inc = self.board[act].incarnation;
-            self.prune_incarnation_effects(inc);
+            self.prune_incarnation_effects_on_switch(inc);
             self.board[act].special_conditions = 0;
         }
 
@@ -2544,6 +2547,14 @@ impl MatchState {
     }
 
     pub(crate) fn prune_incarnation_effects(&mut self, incarnation: u16) {
+        self.prune_incarnation_effects_inner(incarnation, false);
+    }
+
+    pub(crate) fn prune_incarnation_effects_on_switch(&mut self, incarnation: u16) {
+        self.prune_incarnation_effects_inner(incarnation, true);
+    }
+
+    fn prune_incarnation_effects_inner(&mut self, incarnation: u16, on_switch: bool) {
         if incarnation == 0 {
             return;
         }
@@ -2551,7 +2562,10 @@ impl MatchState {
         let mut write = 0usize;
         for read in 0..len {
             let e = self.effects[read];
-            if e.subject_incarnation != incarnation {
+            let keep_trainer_shield = on_switch
+                && e.kind == EffectKind::PreventDamageAndEffectsFromFilter as u8
+                && (e.flags & 1) != 0;
+            if e.subject_incarnation != incarnation || keep_trainer_shield {
                 self.effects[write] = e;
                 write += 1;
             }
@@ -3085,7 +3099,11 @@ impl MatchState {
             let ko_bits = slot.flags
                 & (SLOT_KO_BY_ATTACK_DAMAGE
                     | SLOT_KO_BY_TERA_ATTACK_DAMAGE
-                    | SLOT_CANT_EVOLVE_THIS_TURN | SLOT_EFFECT_KO | SLOT_MOVED_TO_ACTIVE | SLOT_KO_TRIGGER_QUEUED);
+                    | SLOT_CANT_EVOLVE_THIS_TURN
+                    | SLOT_EVOLVED_THIS_TURN
+                    | SLOT_EFFECT_KO
+                    | SLOT_MOVED_TO_ACTIVE
+                    | SLOT_KO_TRIGGER_QUEUED);
             if slot.lethal_attacker != 0 { h.write_u16(slot.lethal_attacker); h.write_u8(slot.lethal_prize_reduction); }
             if ko_bits != 0 {
                 h.write_u8(ko_bits);
@@ -4861,6 +4879,7 @@ pub struct SettledBoardSlot<'a> {
     pub ability_used_mask: u8,
     pub moved_to_active_this_turn: bool,
     pub cant_evolve_this_turn: bool,
+    pub evolved_this_turn: bool,
 }
 
 /// Public KO history, indexed by the seat that lost the creatures. During that
@@ -5484,6 +5503,9 @@ impl MatchState {
         }
         if bs.cant_evolve_this_turn {
             b.flags |= SLOT_CANT_EVOLVE_THIS_TURN;
+        }
+        if bs.evolved_this_turn {
+            b.flags |= SLOT_EVOLVED_THIS_TURN;
         }
         Ok(())
     }

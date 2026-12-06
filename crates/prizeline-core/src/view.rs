@@ -218,6 +218,7 @@ pub struct BoardSlotView {
     pub pending_effect_ko: bool,
     pub moved_to_active_this_turn: bool,
     pub cant_evolve_this_turn: bool,
+    pub evolved_this_turn: bool,
 }
 
 /// Position, span, and known members of an unordered group.
@@ -442,6 +443,9 @@ impl PlayerView {
                     if b.cant_evolve_this_turn {
                         h.write_u8(0xB5);
                     }
+                    if b.evolved_this_turn {
+                        h.write_u8(0xB6);
+                    }
                     h.write_u8(b.under_evolutions.len() as u8);
                     for &d in &b.under_evolutions {
                         h.write_u16(d.0);
@@ -624,6 +628,7 @@ impl MatchState {
                         pending_effect_ko: false,
                         moved_to_active_this_turn: false,
                         cant_evolve_this_turn: false,
+                        evolved_this_turn: false,
                     });
                     continue;
                 }
@@ -662,6 +667,7 @@ impl MatchState {
                     pending_effect_ko: s.flags & crate::state::SLOT_EFFECT_KO != 0,
                     moved_to_active_this_turn: s.flags & crate::state::SLOT_MOVED_TO_ACTIVE != 0,
                     cant_evolve_this_turn: (s.flags & crate::state::SLOT_CANT_EVOLVE_THIS_TURN) != 0,
+                    evolved_this_turn: (s.flags & crate::state::SLOT_EVOLVED_THIS_TURN) != 0,
                 });
             }
         }
@@ -967,6 +973,7 @@ pub struct VisibleBoardSlotRefs {
     pub pending_effect_ko: bool,
     pub moved_to_active_this_turn: bool,
     pub cant_evolve_this_turn: bool,
+    pub evolved_this_turn: bool,
 }
 
 /// Every card identity visible to one viewer plus anonymous hidden-zone counts.
@@ -1074,6 +1081,7 @@ impl MatchState {
                     pending_effect_ko: false,
                     moved_to_active_this_turn: false,
                         cant_evolve_this_turn: false,
+                        evolved_this_turn: false,
                 });
                 continue;
             }
@@ -1111,6 +1119,7 @@ impl MatchState {
                 pending_effect_ko: s.flags & crate::state::SLOT_EFFECT_KO != 0,
                 moved_to_active_this_turn: s.flags & crate::state::SLOT_MOVED_TO_ACTIVE != 0,
                     cant_evolve_this_turn: (s.flags & crate::state::SLOT_CANT_EVOLVE_THIS_TURN) != 0,
+                    evolved_this_turn: (s.flags & crate::state::SLOT_EVOLVED_THIS_TURN) != 0,
             });
         }
 

@@ -489,6 +489,17 @@ impl MatchState {
         filter: BoardFilter,
         source_species: Option<u16>,
     ) -> bool {
+        self.slot_matches_board_filter_host(spec, slot, filter, source_species, None)
+    }
+
+    pub(crate) fn slot_matches_board_filter_host(
+        &self,
+        spec: &MatchSpec,
+        slot: usize,
+        filter: BoardFilter,
+        source_species: Option<u16>,
+        host_slot: Option<usize>,
+    ) -> bool {
         if !self.board[slot].is_occupied() {
             return false;
         }
@@ -556,6 +567,7 @@ impl MatchState {
             BoardFilter::EvolvedOfElement(elem) => {
                 def.element == elem && self.board[slot].evo_head != NONE_U8
             }
+            BoardFilter::HostOnly => host_slot == Some(slot),
         }
     }
 
@@ -596,6 +608,22 @@ impl MatchState {
         pid: ProgramId,
         attack_idx: Option<u8>,
     ) -> bool {
+        self.eval_attack_program_preconditions_inner(
+            spec, seat, host_slot, source, pid, attack_idx, false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn eval_attack_program_preconditions_inner(
+        &self,
+        spec: &MatchSpec,
+        seat: Seat,
+        host_slot: Option<usize>,
+        source: Option<CardId>,
+        pid: ProgramId,
+        attack_idx: Option<u8>,
+        ignore_repeat_attack_gate: bool,
+    ) -> bool {
         let source = source.or_else(|| {
             host_slot
                 .filter(|&s| self.board[s].is_occupied())
@@ -605,6 +633,11 @@ impl MatchState {
             source.filter(|c| self.cards[c.0 as usize].zone == Zone::Hand as u8);
         let prog = spec.program(pid);
         let matches = |&cond: &Condition| {
+            if ignore_repeat_attack_gate
+                && matches!(cond, Condition::AttackUnusedLastOwnTurn { .. })
+            {
+                return true;
+            }
             self.eval_condition_for_attack(
                 spec,
                 seat,
@@ -865,10 +898,27 @@ impl MatchState {
             }
             Condition::CanMoveEnergy { src, dst, energy } => {
                 let ins = Instr::MoveEnergyBetween { src, dst, energy, max: 1 };
+                let src_sp = source.map(|c| spec.def_of(c).species_id);
                 seat_slot_range(seat).any(|s| {
-                    self.energy_move_source(spec, ins, s)
-                        && seat_slot_range(seat).any(|d| self.energy_move_dest(spec, ins, s, d))
+                    self.energy_move_source_with_host(spec, ins, s, src_sp, host_slot)
+                        && seat_slot_range(seat).any(|d| {
+                            self.energy_move_dest_with_host(spec, ins, s, d, src_sp, host_slot)
+                        })
                 })
+            }
+            Condition::HandAtMostBoardMatching { seat: target, filter } => {
+                let mut hand_len = self.piles[hand_pile(seat)].len;
+                if exclude_hand_card.is_some() {
+                    hand_len = hand_len.saturating_sub(1);
+                }
+                let owner = resolve_seat(seat, target);
+                let src_sp = source.map(|c| spec.def_of(c).species_id);
+                let board_count = seat_slot_range(owner)
+                    .filter(|&s| {
+                        self.slot_matches_board_filter_host(spec, s, filter, src_sp, host_slot)
+                    })
+                    .count();
+                usize::from(hand_len) <= board_count
             }
         }
     }
@@ -891,7 +941,11 @@ impl MatchState {
             let body = self.board[slot];
             self.slot_matches_board_filter_from(spec, slot, target, self.vm_source_species(spec))
                 && (!chain_stage2 || spec.def_of(CardId(body.root_card)).is_basic_creature())
-                && (ignore_timing
+                && ((ignore_timing
+                    && body.flags
+                        & (crate::state::SLOT_CANT_EVOLVE_THIS_TURN
+                            | crate::state::SLOT_EVOLVED_THIS_TURN)
+                        == 0)
                     || (self.turn() > 2
                         && body.turn_entered < self.turn()
                         && body.flags & crate::state::SLOT_CANT_EVOLVE_THIS_TURN == 0))
@@ -1891,7 +1945,18 @@ impl MatchState {
                             self.advance_vm_pc();
                             continue;
                         }
-                        let atk_slot_param = u16::from((frame_copy.flags[7] & 0x7F).saturating_sub(1));
+                        let atk_ordinal = usize::from((frame_copy.flags[7] & 0x7F).saturating_sub(1));
+                        let atk_slot_param = atk_ordinal as u16;
+                        let (cant_use_param, cant_use_species_tag) = if kind == HostLockKind::CantUseAttackSlot
+                            && let Some(src_card) = self.attack_sources(spec, slot).nth(atk_ordinal / 2)
+                        {
+                            (
+                                (spec.def_of(src_card).species_id << 1) | ((atk_ordinal % 2) as u16),
+                                1u8,
+                            )
+                        } else {
+                            (atk_slot_param, 0u8)
+                        };
                         let (effect, param) = match kind {
                             HostLockKind::PreventDamageAndEffects => (
                                 crate::EffectKind::PreventDamageAndEffectsHost,
@@ -1903,7 +1968,7 @@ impl MatchState {
                             ),
                             HostLockKind::CantUseAttackSlot => (
                                 crate::EffectKind::CantUseAttackSlot,
-                                atk_slot_param,
+                                cant_use_param,
                             ),
                             HostLockKind::CantRetreatOppActive => (
                                 crate::EffectKind::CantRetreat,
@@ -1920,8 +1985,16 @@ impl MatchState {
                             }
                         };
                         let [lo,hi] = if matches!(kind, HostLockKind::PreventDamageAndEffectsFromFilter(_)) {frame_copy.pc.to_le_bytes()} else {[0;2]};
+                        let effect_flags = if matches!(kind, HostLockKind::PreventDamageAndEffectsFromFilter(_)) {
+                            u8::from(VmContext::from_u8(frame_copy.flags[3]) == VmContext::Main)
+                        } else if cant_use_species_tag != 0 {
+                            2u8
+                        } else {
+                            0u8
+                        };
                         self.push_effect(Effect16 {
                             reserved: [lo,hi,0,0,0],
+                            flags: effect_flags,
                             kind: effect as u8,
                             subject_incarnation: self.board[slot].incarnation,
                             source_card: frame_copy.source_card,
@@ -1929,7 +2002,6 @@ impl MatchState {
                             expiry_turn: self.header.turn.saturating_add(u16::from(turns_ahead)),
                             expiry_phase: Phase::TurnStartDraw as u8,
                             param,
-                            ..Effect16::default()
                         });
                     }
                     self.advance_vm_pc();
@@ -2184,6 +2256,11 @@ impl MatchState {
                     {
                         match action {
                             SlotAction::Heal(amount) => self.reduce_slot_damage(spec, slot, amount),
+                            SlotAction::HealIfRuleBox(amount) => {
+                                if spec.def_of(CardId(self.board[slot].root_card)).has_rule_box {
+                                    self.reduce_slot_damage(spec, slot, amount);
+                                }
+                            }
                             SlotAction::ClearConditions => self.board[slot].special_conditions = 0,
                             SlotAction::DiscardTool | SlotAction::DiscardEnergy { .. } => {
                                 let options = {
@@ -2667,7 +2744,8 @@ impl MatchState {
                     let owner = if frame_copy.flags[3] & VM_DISCARD_OPP != 0 {actor.opponent()} else {actor};
                     let last=self.piles[discard_pile(owner)].tail;
                     if recent && last != NONE_U8 && spec.def_of(CardId(last)).matches_in(spec,filter,self.vm_source_species(spec)) {
-                        let mask=self.printed_attack_mask(spec,actor,host_slot,spec.def_of(CardId(last)),(frame_copy.flags[7] & 0x7F).checked_sub(1));
+                        let allow_copy = usize::from(self.header.frame_len) + 2 <= crate::MAX_FRAMES;
+                        let mask=self.printed_attack_mask(spec,actor,host_slot,spec.def_of(CardId(last)),(frame_copy.flags[7] & 0x7F).checked_sub(1), allow_copy);
                         if mask.count_ones() > 1 {
                             self.top_frame_mut().unwrap().regs[0]=spec.def_id_of(CardId(last)).0;
                             self.top_frame_mut().unwrap().flags[5]=mask;
@@ -3151,16 +3229,43 @@ impl MatchState {
     }
 
     fn energy_move_source(&self, spec: &MatchSpec, ins: Instr, slot: usize) -> bool {
-        !matches!(ins, Instr::MoveEnergyBetween {src,..} if !self.slot_matches_board_filter_from(spec,slot,src,self.vm_source_species(spec)))
+        let host = self.top_frame().and_then(|f| self.resolve_host_slot(f));
+        self.energy_move_source_with_host(spec, ins, slot, self.vm_source_species(spec), host)
+    }
+
+    fn energy_move_source_with_host(
+        &self,
+        spec: &MatchSpec,
+        ins: Instr,
+        slot: usize,
+        source_species: Option<u16>,
+        host_slot: Option<usize>,
+    ) -> bool {
+        !matches!(ins, Instr::MoveEnergyBetween { src, .. } if !self.slot_matches_board_filter_host(spec, slot, src, source_species, host_slot))
             && (ins != Instr::MoveOppActiveEnergyToBench || is_active_slot(slot))
             && !self.vm_effect_blocked(spec, slot)
-            && self.attachments(slot).any(|c| self.energy_can_move(spec, ins, slot, c))
+            && self
+                .attachments(slot)
+                .any(|c| self.energy_can_move_with_host(spec, ins, slot, c, source_species, host_slot))
     }
 
     fn energy_move_dest(&self, spec: &MatchSpec, ins: Instr, src: usize, dst: usize) -> bool {
+        let host = self.top_frame().and_then(|f| self.resolve_host_slot(f));
+        self.energy_move_dest_with_host(spec, ins, src, dst, self.vm_source_species(spec), host)
+    }
+
+    fn energy_move_dest_with_host(
+        &self,
+        spec: &MatchSpec,
+        ins: Instr,
+        src: usize,
+        dst: usize,
+        source_species: Option<u16>,
+        host_slot: Option<usize>,
+    ) -> bool {
         src != dst
             && self.board[dst].is_occupied()
-            && !matches!(ins, Instr::MoveEnergyBetween { dst: filter, .. } if !self.slot_matches_board_filter_from(spec, dst, filter, self.vm_source_species(spec)))
+            && !matches!(ins, Instr::MoveEnergyBetween { dst: filter, .. } if !self.slot_matches_board_filter_host(spec, dst, filter, source_species, host_slot))
             && (!matches!(
                 ins,
                 Instr::MoveHostEnergyToBench { .. } | Instr::MoveOppActiveEnergyToBench
@@ -3172,7 +3277,37 @@ impl MatchState {
     }
 
     fn energy_can_move(&self, spec: &MatchSpec, ins: Instr, slot: usize, card: CardId) -> bool {
-        self.cards[card.0 as usize].zone == Zone::AttachedEnergy as u8
+        let host = self.top_frame().and_then(|f| self.resolve_host_slot(f));
+        self.energy_can_move_with_host(spec, ins, slot, card, self.vm_source_species(spec), host)
+    }
+
+    fn energy_can_move_with_host(
+        &self,
+        spec: &MatchSpec,
+        ins: Instr,
+        slot: usize,
+        card: CardId,
+        source_species: Option<u16>,
+        host_slot: Option<usize>,
+    ) -> bool {
+        let rem_ok = match ins {
+            Instr::MoveEnergyBetween { max, .. } => {
+                let already = self
+                    .top_frame()
+                    .filter(|f| {
+                        f.resume_tag == ResumeTag::VmExec as u8
+                            && matches!(
+                                spec.program(ProgramId(f.program_id)).instrs.get(f.pc as usize),
+                                Some(Instr::MoveEnergyBetween { .. })
+                            )
+                    })
+                    .map_or(0, |f| f.flags[6]);
+                already == 0 || self.energy_units(spec, slot, card).1.max(1) <= max.saturating_sub(already)
+            }
+            _ => true,
+        };
+        rem_ok
+            && self.cards[card.0 as usize].zone == Zone::AttachedEnergy as u8
             && match ins {
                 Instr::MoveAttachedEnergy { basic_only: true } | Instr::MoveHostEnergyToBench { basic_only: true } =>
                     spec.def_of(card).energy_kind == Some(crate::EnergyKind::Basic),
@@ -3181,7 +3316,8 @@ impl MatchState {
                     self.energy_provides_element(spec, slot, card, element),
                 _ => true,
             }
-            && seat_slot_range(slot_owner(slot)).any(|dst| self.energy_move_dest(spec, ins, slot, dst))
+            && seat_slot_range(slot_owner(slot))
+                .any(|dst| self.energy_move_dest_with_host(spec, ins, slot, dst, source_species, host_slot))
     }
 
     fn vm_effect_blocked(&self, spec: &MatchSpec, slot: usize) -> bool {
@@ -4559,10 +4695,13 @@ impl MatchState {
                         ins,
                         Instr::MoveOppEnergyBetweenOppSlots | Instr::MoveOppActiveEnergyToBench
                     );
+                    let mut moved_units = 1u8;
+                    let mut discarded_invalid = false;
                     if opp_move || !self.vm_effect_blocked(spec, slot as usize) {
                         let card = self
                             .find_attached_energy_by_def(spec, src, CardDefId(frame_copy.regs[0]))
                             .expect("chosen energy");
+                        moved_units = self.energy_units(spec, src, card).1.max(1);
                         self.detach_card_from_slot(src, card);
                         if opp_move && self.vm_effect_blocked(spec, slot as usize) {
                             let owner = Seat::from_u8(self.cards[card.0 as usize].owner);
@@ -4579,13 +4718,15 @@ impl MatchState {
                                 card,
                                 PickZone::Discard,
                             );
+                            discarded_invalid = self.cards[card.0 as usize].zone == Zone::Discard as u8;
                         }
                     }
                     if let Instr::MoveEnergyBetween { max, .. } = ins {
-                        let done = frame_copy.flags[6] + 1;
+                        let done = frame_copy.flags[6].saturating_add(moved_units);
                         self.top_frame_mut().unwrap().flags[6] = done;
                         self.top_frame_mut().unwrap().flags[2] = done;
-                        if done < max
+                        if !discarded_invalid
+                            && done < max
                             && seat_slot_range(actor).any(|s| {
                                 self.energy_move_source(spec, ins, s)
                                     && seat_slot_range(actor).any(|d| self.energy_move_dest(spec, ins, s, d))
@@ -5028,6 +5169,9 @@ impl MatchState {
                         self.top_frame_mut().expect("vm frame").flags[2] = 1;
                     }
                     self.switch_in_play(spec, target_seat, slot as usize);
+                    if matches!(ins, Instr::SwitchActive { seat: RelSeat::Actor }) {
+                        self.top_frame_mut().expect("vm frame").flags[1] = slot;
+                    }
                 }
                 self.advance_vm_pc();
                 self.run_vm_loop(spec);
@@ -5835,6 +5979,7 @@ impl MatchState {
             host_slot,
             spec.def_of(CardId(self.board[slot].root_card)),
             attack_idx,
+            false,
         )
     }
 
@@ -5845,23 +5990,26 @@ impl MatchState {
         host_slot: Option<usize>,
         def: &CardDef,
         attack_idx: Option<u8>,
+        allow_copy_attacks: bool,
     ) -> u8 {
         let mut mask = 0u8;
         for (idx, atk) in def.attacks.into_iter().enumerate() {
             let Some(atk) = atk else { continue };
             let ok = match atk.program {
                 Some(pid) => {
-                    !spec.program(pid).instrs.iter().any(|i| {
-                        matches!(
-                            i,
-                            Instr::CopyLastDiscardedAttack { .. }
-                                | Instr::CopyBenchAttack { .. }
-                                | Instr::CopyOppAttack { .. }
-                                | Instr::CopyOppActiveAttackIfTera
+                    (allow_copy_attacks
+                        || !spec.program(pid).instrs.iter().any(|i| {
+                            matches!(
+                                i,
+                                Instr::CopyLastDiscardedAttack { .. }
+                                    | Instr::CopyBenchAttack { .. }
+                                    | Instr::CopyOppAttack { .. }
+                                    | Instr::CopyOppActiveAttackIfTera
+                            )
+                        }))
+                        && self.eval_attack_program_preconditions_inner(
+                            spec, actor, host_slot, None, pid, attack_idx, true,
                         )
-                    }) && self.eval_attack_program_preconditions(
-                        spec, actor, host_slot, None, pid, attack_idx,
-                    )
                 }
                 None => true,
             };
@@ -5894,11 +6042,16 @@ impl MatchState {
         def: CardDefId,
         idx: usize,
     ) {
-        self.record_attack(spec, actor, def, idx as u8);
         let atk = spec.def(def).attacks[idx].expect("copied attack");
         let caller = *self.top_frame().expect("caller vm frame");
         self.advance_vm_pc();
         if let Some(pid) = atk.program {
+            let host = self.resolve_host_slot(&caller);
+            let attack_idx = (caller.flags[7] & 0x7F).checked_sub(1);
+            if !self.eval_attack_program_preconditions(spec, actor, host, None, pid, attack_idx) {
+                self.run_vm_loop(spec);
+                return;
+            }
             let context = VmContext::from_u8(caller.flags[3]);
             self.push_vm_program(
                 spec,
