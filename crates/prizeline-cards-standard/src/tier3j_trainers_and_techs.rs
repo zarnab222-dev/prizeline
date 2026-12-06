@@ -1,14 +1,16 @@
 //! Independently verified Standard printings for the Wave 3j shard (Trainers & Techs).
 //!
 //! Assigned printings skipped because `prizeline-core` lacks an exact primitive:
-//! - Xerosic's Machinations (SFA/64) and Hand Trimmer (TEF/150): no instruction lets a seat
-//!   other than the actor choose which of its own hand cards to discard down to a hand size
-//!   (every VM prompt is answered by the actor; `DiscardRandomHand` is random, not chosen).
+//! - Xerosic's Machinations (SFA/64) and Hand Trimmer (TEF/150): `DiscardHandDownTo`
+//!   gives each owner the discard choices, but legality needs a public opposing hand-size
+//!   threshold. The verifier rejects even `HasZoneMatching(Hand, Any)` on the opponent.
 //! - Rabsca (TEF/24): no passive prevents both attack damage and attack effects on every
 //!   friendly Benched creature (`PreventBenchAttackDamageNonRuleBox` covers damage to
 //!   non-Rule-Box creatures only; `PreventBenchDamageToSelf` covers the host only).
-//! - Lisia's Appeal (SSP/179): `SwitchActive { seat: Opponent }` offers every opposing Bench
-//!   slot; there is no opponent-side gust restricted to a `BoardFilter` (Basic).
+//! - Lisia's Appeal (SSP/179): the filtered switch can select a Basic, but the play
+//!   precondition cannot require a Basic on the opposing Bench specifically.
+//! - Punk Helmet (PFL/92): the damage trigger captures the attacker, but tests the
+//!   defender's element at dispatch. An intervening switch can replace the damaged host.
 //! - Hop's Bag (JTG/147): no `CardFilter` combines Basic stage with a trait mask, and
 //!   `PickDest::ActorBench` rejects `CardFilter::HasTrait`.
 //! - Postwick (JTG/154): `DamageBoostForTrait` is only read from board-slot passives of the
@@ -22,7 +24,7 @@ use crate::{
     traits::TRAIT_MEGA,
 };
 use prizeline_core::{
-    CardFilter, Condition, Element, EnergyCost, PickDest, PickZone,
+    BoardFilter, CardFilter, Condition, Element, EnergyCost, PickDest, PickZone,
     RelSeat::{Actor, Opponent},
     bytecode::TopDeckRest,
 };
@@ -161,6 +163,30 @@ pub const ENTRIES: &[StandardCardEntry] = &[
             "Search the deck for at most one Mega Evolution ex creature, show it, add it to hand, then randomize the deck.",
         ),
     ),
+    trainer(
+        "Roto-Stick",
+        "PRE",
+        "127",
+        TrainerKind::Item,
+        false,
+        &[Effect::DeckSearchAndShuffle],
+        verified(
+            "https://limitlesstcg.com/cards/PRE/127",
+            "Inspect the first four privately. Any Supporters the player keeps become public as they enter hand. Randomize the remaining deck.",
+        ),
+    ),
+    trainer(
+        "Repel",
+        "MEG",
+        "126",
+        TrainerKind::Item,
+        false,
+        &[Effect::SwitchActive],
+        verified(
+            "https://limitlesstcg.com/cards/MEG/126",
+            "Requires an occupied opposing Bench. The other player chooses which of their Benched creatures replaces their Active.",
+        ),
+    ),
 ];
 
 const fn alias(
@@ -268,6 +294,18 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
                     true,
                 );
                 b.shuffle_deck(Actor);
+            })?,
+            ("PRE", "127") => trainer_draft(|b| {
+                // A nonempty deck still gets shuffled when all four inspected cards are kept.
+                b.precondition(Condition::DeckNonEmpty(Actor))
+                    .top_deck_pick_revealed(4, 0, 4, CardFilter::Supporter, TopDeckRest::Bottom)
+                    .when(Condition::DeckNonEmpty(Actor), |b| {
+                        b.shuffle_deck(Actor);
+                    });
+            })?,
+            ("MEG", "126") => trainer_draft(|b| {
+                b.precondition(Condition::HasBenchCreature(Opponent))
+                    .switch_active_filtered(Opponent, Opponent, BoardFilter::Any);
             })?,
             _ => return Ok(None),
         };
@@ -470,7 +508,7 @@ mod tests {
             &rellors,
         )
         .unwrap();
-        assert_eq!(ENTRIES.len(), 7);
+        assert_eq!(ENTRIES.len(), 9);
         for entry in ENTRIES {
             assert_eq!(entry.provenance.status, CardVerificationStatus::Verified);
             verify_ruling_ref(&entry.provenance.ruling).unwrap();
@@ -553,6 +591,8 @@ mod tests {
             ("Hassel", CoreTrainerKind::Supporter, false),
             ("Lucian", CoreTrainerKind::Supporter, false),
             ("Mega Signal", CoreTrainerKind::Item, false),
+            ("Roto-Stick", CoreTrainerKind::Item, false),
+            ("Repel", CoreTrainerKind::Item, false),
         ] {
             let def = &pool.card_defs[id(name).0 as usize];
             assert_eq!(def.supertype, Supertype::Trainer, "{name}");
@@ -811,11 +851,101 @@ mod tests {
     }
 
     #[test]
+    fn roto_stick_exposes_only_selected_supporters_and_shuffles_once() {
+        let board = board_with("Rellor", "Dhelmise");
+        for take in 0..=4 {
+            let mut g = Game::new(
+                &board,
+                &Zones {
+                    hand: &["Roto-Stick"],
+                    deck_top: &["Hassel", "Lucian", "Hassel", "Lucian", "Boss's Orders"],
+                    ..Zones::default()
+                },
+            );
+            let before = g.view().own_deck_len;
+            g.act(play("Roto-Stick"));
+            let window = ["Hassel", "Lucian", "Hassel", "Lucian"];
+            let mut inspected = window.map(id);
+            inspected.sort_unstable();
+            assert_eq!(g.view().own_revealed, inspected);
+            assert!(!g.legal(choose("Boss's Orders")));
+            assert!(g.opp_view().public_events.is_empty());
+            for name in &window[..take] {
+                g.act(choose(name));
+            }
+            if take < 4 {
+                g.act(Action::Done);
+            }
+            assert_eq!(g.state.phase(), Phase::AwaitChance);
+            g.state.apply_chance(&g.spec, 0).unwrap();
+            g.state.verify_invariants().unwrap();
+            let v = g.view();
+            assert_eq!(v.phase, Phase::Main);
+            assert_eq!(v.own_deck_len, before - take as u8);
+            let mut picked: Vec<_> = window[..take].iter().map(|name| id(name)).collect();
+            let reveals: Vec<_> = picked
+                .iter()
+                .map(|&def_id| PublicEvent::SearchReveal { seat: Seat::P0, def_id })
+                .collect();
+            picked.sort_unstable();
+            assert_eq!(v.own_hand, picked);
+            assert_eq!(g.opp_view().opp_revealed_hand, picked);
+            assert_eq!(g.opp_view().public_events, reveals);
+        }
+    }
+
+    #[test]
+    fn roto_stick_handles_short_decks_and_filters_non_supporters() {
+        let board = board_with("Rellor", "Dhelmise");
+        let mut g = Game::new(
+            &board,
+            &Zones {
+                hand: &["Roto-Stick"],
+                deck_top: &["Repel", "Lucian"],
+                discard: &["Psychic Energy"; 50],
+                ..Zones::default()
+            },
+        );
+        g.act(play("Roto-Stick"));
+        let mut inspected = [id("Repel"), id("Lucian")];
+        inspected.sort_unstable();
+        assert_eq!(g.view().own_revealed, inspected);
+        assert!(!g.legal(choose("Repel")));
+        g.act(choose("Lucian"));
+        g.act(Action::Done);
+        g.resolve(&[]);
+        assert_eq!(g.view().own_hand, [id("Lucian")]);
+        assert_eq!(g.view().own_deck_len, 1);
+    }
+
+    #[test]
+    fn repel_requires_an_opposing_bench_and_gives_that_player_the_choice() {
+        let mut board = board_with("Rellor", "Dhelmise");
+        board[1] = basic("Yveltal");
+        let zones = Zones { hand: &["Repel"], ..Zones::default() };
+        assert!(!Game::new(&board, &zones).legal(play("Repel")));
+        board[OPP_BENCH] = basic("Yveltal");
+        board[OPP_BENCH + 1] = basic("Rellor");
+        let mut g = Game::new(&board, &zones);
+        g.act(play("Repel"));
+        let slots = [OPP_BENCH, OPP_BENCH + 1].map(|slot| Action::ChooseSlot { slot: slot as u8 });
+        assert_eq!(g.state.chooser(), Seat::P1);
+        assert!(g.view().legal_actions.is_empty());
+        assert_eq!(g.opp_view().legal_actions, slots);
+        g.act(slots[1]);
+        let v = g.view();
+        assert_eq!((v.phase, v.chooser), (Phase::Main, Seat::P0));
+        for (slot, name) in [(OPP_ACTIVE, "Rellor"), (OPP_BENCH, "Yveltal"), (OPP_BENCH + 1, "Dhelmise")] {
+            assert_eq!(v.board[slot].as_ref().unwrap().root_def, Some(id(name)));
+        }
+        assert_eq!(v.own_discard, [id("Repel")]);
+    }
+
+    #[test]
     fn deck_dependent_trainers_are_unplayable_on_an_empty_deck() {
         let board = board_with("Rellor", "Dhelmise");
-        let hand = ["Brilliant Blender", "Mega Signal", "Hassel"];
-        // 1 in play + 6 Prizes + 3 in hand + 50 discarded = 60: the deck is empty.
-        let discard = vec!["Psychic Energy"; 50];
+        let hand = ["Brilliant Blender", "Mega Signal", "Hassel", "Roto-Stick"];
+        let discard = vec!["Psychic Energy"; 60 - 1 - 6 - hand.len()];
         let g = Game::new(
             &board,
             &Zones {

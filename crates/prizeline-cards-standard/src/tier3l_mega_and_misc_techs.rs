@@ -1,15 +1,16 @@
-//! Independently verified Standard printings for the Wave 3l shard (Mega & Misc Techs).
+//! Independently verified Standard printings for the Mega & Misc Techs shard.
 //!
 //! Assigned printings whose effects need a core primitive that does not exist yet are left out
 //! of `ENTRIES` instead of being approximated (see the shard report).
 
 use crate::{
     CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry,
-    author::{CardDraft, attack, cost_c, pick, prog},
-    traits::TRAIT_MEGA,
+    author::{CardDraft, ability, attack, cost_c, pick, prog},
+    traits::{TRAIT_MEGA, TRAIT_TERA},
 };
 use prizeline_core::{
-    BoardFilter, CardFilter, Condition, Element, EnergyCost, PickDest, PickZone, RelSeat::Actor,
+    BoardFilter, CardFilter, Condition, Element, EnergyCost, PickDest, PickZone,
+    RelSeat::{Actor, Opponent},
     bytecode::DamageScale,
 };
 use prizeline_dsl::{
@@ -95,6 +96,84 @@ pub const ENTRIES: &[StandardCardEntry] = &[
         ),
         ..SUPPORTER
     },
+    StandardCardEntry {
+        canonical_name: "Mega Absol ex",
+        canonical_set: "MEG",
+        canonical_number: "86",
+        element: Some(ElementType::Darkness),
+        hp: 280,
+        prize_value: 3,
+        trait_mask: TRAIT_MEGA,
+        has_rule_box: true,
+        categories: &[
+            Effect::ActiveAttackDamage,
+            Effect::OpponentHandRevealDiscard,
+        ],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/MEG/86",
+            "Six counters on the defender allow the first attack to score an effect KO. The second hits for 200 and lets the attacker inspect the opposing hand and select one card to discard.",
+        ),
+        ..BASIC_CREATURE
+    },
+    StandardCardEntry {
+        canonical_name: "Mega Darkrai ex",
+        canonical_set: "PBL",
+        canonical_number: "48",
+        element: Some(ElementType::Darkness),
+        hp: 280,
+        prize_value: 3,
+        trait_mask: TRAIT_MEGA,
+        has_rule_box: true,
+        categories: &[Effect::ActiveAttackDamage],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/PBL/48",
+            "A damaged friendly Bench member raises the first hit from 110 to 220. The second attack scores an effect KO against a defender with any Special Condition.",
+        ),
+        ..BASIC_CREATURE
+    },
+    StandardCardEntry {
+        canonical_name: "Mega Dragonite ex",
+        canonical_set: "ASC",
+        canonical_number: "152",
+        stage: Some(CreatureStage::Stage2),
+        element: Some(ElementType::Dragon),
+        hp: 370,
+        prize_value: 3,
+        trait_mask: TRAIT_MEGA,
+        has_rule_box: true,
+        categories: &[
+            Effect::SwitchActive,
+            Effect::ActiveAttackDamage,
+            Effect::EnergyRemoval,
+        ],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/ASC/152",
+            "Each copy can bring a friendly Bench member forward once per turn, including itself. Its attack hits for 330 before the attacker sheds two Energy units.",
+        ),
+        ..BASIC_CREATURE
+    },
+    StandardCardEntry {
+        canonical_name: "Hydreigon ex",
+        canonical_set: "SSP",
+        canonical_number: "119",
+        stage: Some(CreatureStage::Stage2),
+        element: Some(ElementType::Darkness),
+        hp: 330,
+        prize_value: 2,
+        trait_mask: TRAIT_TERA,
+        has_rule_box: true,
+        is_tera: true,
+        categories: &[
+            Effect::ActiveAttackDamage,
+            Effect::BenchSnipeDamage,
+            Effect::PreventBenchAttackDamage,
+        ],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/SSP/119",
+            "The 200 hit mills three opposing cards. The other attack assigns 130 to the defender and 130 apiece to two distinct opposing Bench members, or as many as are present. Tera protects this creature from attack damage while Benched.",
+        ),
+        ..BASIC_CREATURE
+    },
 ];
 
 const fn alias(
@@ -162,7 +241,7 @@ fn kaleidowaltz(b: &mut ProgramBuilder) {
 }
 
 pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildError>> {
-    use Element::{Fighting, Lightning};
+    use Element::{Darkness, Fighting, Grass, Lightning, Metal, Psychic, Water};
     use PickDest::{ActorDiscard, ActorHand};
     use PickZone::{Deck, Hand};
 
@@ -217,6 +296,113 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
                 );
                 b.shuffle_deck(Actor);
             })?,
+            ("MEG", "86") => CardDraft {
+                weakness: Some(Grass),
+                retreat: 2,
+                attacks: vec![
+                    attack(EnergyCost::single(Darkness, 1, 1), 0, |b| {
+                        b.when(Condition::OppActiveDamageCountersEqual(6), |b| {
+                            b.ko_opp_active();
+                        });
+                    })?,
+                    attack(EnergyCost::single(Darkness, 2, 1), 200, |b| {
+                        b.deal_active_damage(200)
+                            .when(Condition::HandNonEmpty(Opponent), |b| {
+                                b.with_revealed_opp_hand(|b| {
+                                    b.pick_from_zone(
+                                        Opponent,
+                                        Hand,
+                                        CardFilter::Any,
+                                        1,
+                                        1,
+                                        false,
+                                        PickDest::ZoneOwnerDiscard,
+                                        true,
+                                    );
+                                });
+                            });
+                    })?,
+                ],
+                ..CardDraft::default()
+            },
+            ("PBL", "48") => CardDraft {
+                weakness: Some(Grass),
+                retreat: 2,
+                attacks: vec![
+                    attack(EnergyCost::single(Darkness, 2, 0), 110, |b| {
+                        let [base, bonus, done] = [(); 3].map(|()| b.declare_label());
+                        // Two damaged friendlies guarantee a damaged Bench. With only
+                        // one, the bonus applies precisely when the Active is healthy.
+                        b.jump_if_to(
+                            Condition::BoardCountAtLeast {
+                                seat: Actor,
+                                filter: BoardFilter::Damaged,
+                                min: 2,
+                            },
+                            bonus,
+                        );
+                        b.jump_if_to(Condition::OwnActiveMatches(BoardFilter::Damaged), base)
+                            .jump_if_to(
+                                Condition::HasBoardMatching {
+                                    seat: Actor,
+                                    filter: BoardFilter::Damaged,
+                                },
+                                bonus,
+                            )
+                            .bind_label(base)
+                            .deal_active_damage(110)
+                            .jump_to(done)
+                            .bind_label(bonus)
+                            .deal_active_damage(220)
+                            .bind_label(done);
+                    })?,
+                    attack(EnergyCost::single(Darkness, 3, 0), 0, |b| {
+                        b.when(Condition::OppActiveHasSpecialCondition, |b| {
+                            b.ko_opp_active();
+                        });
+                    })?,
+                ],
+                ..CardDraft::default()
+            },
+            ("ASC", "152") => CardDraft {
+                evolves_from: Some("Dragonair"),
+                retreat: 2,
+                ability: Some(ability(None, false, |b| {
+                    b.precondition(Condition::HasBenchCreature(Actor))
+                        .switch_active(Actor);
+                })?),
+                attacks: vec![attack(
+                    EnergyCost::dual(Water, 1, Lightning, 2, 0),
+                    330,
+                    |b| {
+                        b.deal_active_damage(330).discard_host_energy_by_units(2);
+                    },
+                )?],
+                ..CardDraft::default()
+            },
+            ("SSP", "119") => CardDraft {
+                evolves_from: Some("Zweilous"),
+                weakness: Some(Grass),
+                retreat: 3,
+                attacks: vec![
+                    attack(EnergyCost::single(Darkness, 1, 1), 200, |b| {
+                        b.deal_active_damage(200).discard_top_deck(Opponent, 3);
+                    })?,
+                    attack(
+                        EnergyCost::triple(Psychic, 1, Darkness, 1, Metal, 1, 1),
+                        130,
+                        |b| {
+                            b.deal_active_damage(130).bench_snipe_filtered(
+                                130,
+                                BoardFilter::BenchOnly,
+                                false,
+                                2,
+                            );
+                        },
+                    )?,
+                ],
+                ..CardDraft::default()
+            },
             _ => return Ok(None),
         };
         Ok(Some(draft))
@@ -269,9 +455,16 @@ mod tests {
             deck_top: &[(CardDefId, i32)],
             hand: &[(CardDefId, i32)],
         ) -> Self {
+            Self::with_zones(board, [deck_top, &[]], [hand, &[]])
+        }
+
+        fn with_zones(
+            board: &[SettledBoardSlot<'_>; MAX_BOARD_SLOTS],
+            deck_tops: [&[(CardDefId, i32)]; 2],
+            hands: [&[(CardDefId, i32)]; 2],
+        ) -> Self {
             let filler = card("Psychic Energy");
             let prize_cards = [filler; 6];
-            let hands = [hand, &[]];
             let deck = |seat: Seat, slots: &[SettledBoardSlot<'_>], top: &[(CardDefId, i32)]| {
                 let in_play = slots
                     .iter()
@@ -298,8 +491,8 @@ mod tests {
                     .collect::<Vec<_>>();
                 (defs, pile)
             };
-            let (p0, pile0) = deck(Seat::P0, &board[..OPP_ACTIVE], deck_top);
-            let (p1, pile1) = deck(Seat::P1, &board[OPP_ACTIVE..], &[]);
+            let (p0, pile0) = deck(Seat::P0, &board[..OPP_ACTIVE], deck_tops[0]);
+            let (p1, pile1) = deck(Seat::P1, &board[OPP_ACTIVE..], deck_tops[1]);
             let pool = compile_standard_card_pool().unwrap();
             let spec = MatchSpec::with_programs(
                 FormatConfig::STANDARD_2026_02,
@@ -396,6 +589,7 @@ mod tests {
                 .iter()
                 .flatten()
                 .map(|a| a.program.unwrap())
+                .chain(def.ability.and_then(|a| a.program))
                 .chain(def.trainer_program)
                 .collect::<Vec<_>>();
             assert!(!programs.is_empty() && def.passive == PassiveEffect::None);
@@ -623,6 +817,335 @@ mod tests {
         board[0] = basic("Azurill");
         board[OPP_ACTIVE] = basic("Dhelmise");
         board
+    }
+
+    fn attack_board<'a>(
+        attacker: &str,
+        energy: &'a [(CardDefId, i32)],
+    ) -> [SettledBoardSlot<'a>; MAX_BOARD_SLOTS] {
+        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        board[0] = SettledBoardSlot {
+            attached_energy: energy,
+            ..basic(attacker)
+        };
+        board[OPP_ACTIVE] = basic("Mega Audino ex");
+        board
+    }
+
+    #[test]
+    fn mega_and_tera_printings_resolve_with_their_rule_boxes_and_evolution_species() {
+        use Element::{Darkness, Dragon, Grass};
+        let pool = compile_standard_card_pool().unwrap();
+        for (set, num, name, element, hp, retreat, weakness, base) in [
+            (
+                "MEG",
+                "86",
+                "Mega Absol ex",
+                Darkness,
+                280,
+                2,
+                Some(Grass),
+                None,
+            ),
+            (
+                "PBL",
+                "48",
+                "Mega Darkrai ex",
+                Darkness,
+                280,
+                2,
+                Some(Grass),
+                None,
+            ),
+            (
+                "ASC",
+                "152",
+                "Mega Dragonite ex",
+                Dragon,
+                370,
+                2,
+                None,
+                Some("Dragonair"),
+            ),
+            (
+                "SSP",
+                "119",
+                "Hydreigon ex",
+                Darkness,
+                330,
+                3,
+                Some(Grass),
+                Some("Zweilous"),
+            ),
+        ] {
+            let idx = resolve_printing(&PrintingId::new(set, num)).unwrap();
+            let def = &pool.card_defs[idx];
+            assert_eq!(def.id, id(name));
+            assert_eq!(
+                (def.element, def.hp, def.retreat_cost),
+                (element, hp, retreat)
+            );
+            assert_eq!((def.weakness, def.resistance), (weakness, None));
+            assert_eq!(
+                def.stage,
+                Some(if base.is_some() {
+                    Stage::Stage2
+                } else {
+                    Stage::Basic
+                })
+            );
+            assert_eq!(
+                def.evolves_from_species,
+                base.map(|name| pool.card_defs[id(name).0 as usize].species_id)
+            );
+            let tera = name == "Hydreigon ex";
+            assert!(def.has_rule_box);
+            assert_eq!(def.is_tera, tera);
+            assert_eq!(
+                (def.trait_mask, def.prize_value),
+                if tera {
+                    (TRAIT_TERA, 2)
+                } else {
+                    (TRAIT_MEGA, 3)
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn absol_requires_exactly_six_counters_for_an_effect_ko() {
+        let energy = [card("Darkness Energy"), card("Fire Energy")];
+        for damage in [50, 60, 70] {
+            let mut board = attack_board("Mega Absol ex", &energy);
+            board[OPP_ACTIVE].damage = damage;
+            board[OPP_ACTIVE + 1] = basic("Azurill");
+            let mut g = Game::new(&board, &[], &[]);
+            g.act(Action::Attack { attack_idx: 0 });
+            assert_eq!(
+                g.view().opp_discard.contains(&id("Mega Audino ex")),
+                damage == 60
+            );
+            assert!(!g.state.settled_main_history().ko_by_attack[1]);
+            if damage != 60 {
+                assert_eq!(g.view().board[OPP_ACTIVE].as_ref().unwrap().damage, damage);
+            }
+        }
+    }
+
+    #[test]
+    fn absol_hits_even_with_an_empty_hand_and_must_discard_one_from_a_revealed_hand() {
+        let energy = [card("Darkness Energy"); 3];
+        let board = attack_board("Mega Absol ex", &energy);
+        let hand = [card("Ultra Ball"), card("Fire Energy")];
+        for len in 0..=2 {
+            let mut g = Game::with_zones(&board, [&[], &[]], [&[], &hand[..len]]);
+            assert!(g.view().opp_revealed_hand.is_empty());
+            g.act(Action::Attack { attack_idx: 1 });
+            assert_eq!(g.view().board[OPP_ACTIVE].as_ref().unwrap().damage, 200);
+            if len != 0 {
+                let revealed = g.view().opp_revealed_hand;
+                assert_eq!(revealed.len(), len);
+                for &(def_id, _) in &hand[..len] {
+                    assert!(
+                        revealed.contains(&def_id) && g.legal(Action::ChooseCardDef { def_id })
+                    );
+                }
+                assert!(!g.legal(Action::Done));
+                g.act(Action::ChooseCardDef {
+                    def_id: hand[len - 1].0,
+                });
+                assert_eq!(g.view().opp_discard, [hand[len - 1].0]);
+            }
+            assert_eq!(g.state.phase(), Phase::Main);
+            assert_eq!(g.view().opp_hand_len as usize, len.saturating_sub(1) + 1);
+        }
+    }
+
+    #[test]
+    fn darkrai_counts_only_friendly_bench_damage_and_applies_the_bonus_once() {
+        let energy = [card("Darkness Energy"); 2];
+        for active_damage in [0, 10] {
+            for damaged_bench in 0..=2 {
+                let mut board = attack_board("Mega Darkrai ex", &energy);
+                board[0].damage = active_damage;
+                for slot in &mut board[1..1 + damaged_bench] {
+                    *slot = SettledBoardSlot {
+                        damage: 10,
+                        ..basic("Azurill")
+                    };
+                }
+                board[OPP_ACTIVE + 1] = SettledBoardSlot {
+                    damage: 10,
+                    ..basic("Azurill")
+                };
+                let mut g = Game::new(&board, &[], &[]);
+                g.act(Action::Attack { attack_idx: 0 });
+                let expected = if damaged_bench > 0 { 220 } else { 110 };
+                assert_eq!(
+                    g.view().board[OPP_ACTIVE].as_ref().unwrap().damage,
+                    expected
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn darkrai_checks_all_five_conditions_before_effect_ko() {
+        use prizeline_core::{
+            COND_ASLEEP, COND_BURNED, COND_CONFUSED, COND_PARALYZED, COND_POISONED,
+        };
+        let energy = [card("Darkness Energy"); 3];
+        for condition in [
+            0,
+            COND_ASLEEP,
+            COND_BURNED,
+            COND_CONFUSED,
+            COND_PARALYZED,
+            COND_POISONED,
+        ] {
+            let mut board = attack_board("Mega Darkrai ex", &energy);
+            board[OPP_ACTIVE].special_conditions = condition;
+            board[OPP_ACTIVE + 1] = basic("Azurill");
+            let mut g = Game::new(&board, &[], &[]);
+            g.act(Action::Attack { attack_idx: 1 });
+            assert_eq!(
+                g.view().opp_discard.contains(&id("Mega Audino ex")),
+                condition != 0
+            );
+            assert!(!g.state.settled_main_history().ko_by_attack[1]);
+        }
+    }
+
+    #[test]
+    fn dragonite_switches_once_per_copy_from_either_position() {
+        let chain = [card("Dragonair"), card("Dratini")];
+        let mut board = attack_board("Mega Dragonite ex", &[]);
+        board[0].under_evolutions = &chain;
+        let alone = Game::new(&board, &[], &[]);
+        assert!(!alone.legal(Action::UseAbility { slot: 0 }));
+        board[1] = board[0];
+        board[2] = basic("Azurill");
+        let mut g = Game::new(&board, &[], &[]);
+        g.act(Action::UseAbility { slot: 1 });
+        // The benched ability source may bring up a different creature.
+        g.act(Action::ChooseSlot { slot: 2 });
+        assert_eq!(
+            g.view().board[0].as_ref().unwrap().root_def,
+            Some(id("Azurill"))
+        );
+        assert!(!g.legal(Action::UseAbility { slot: 1 }));
+        g.act(Action::UseAbility { slot: 2 });
+        g.act(Action::ChooseSlot { slot: 2 });
+        assert!(!g.legal(Action::UseAbility { slot: 0 }));
+
+        let mut g = Game::new(&board, &[], &[]);
+        g.act(Action::UseAbility { slot: 0 });
+        g.act(Action::ChooseSlot { slot: 1 });
+        assert!(g.legal(Action::UseAbility { slot: 0 }));
+        assert!(!g.legal(Action::UseAbility { slot: 1 }));
+    }
+
+    #[test]
+    fn dragonite_discards_two_units_after_damage_including_a_single_double_energy() {
+        let chain = [card("Dragonair"), card("Dratini")];
+        let water = card("Water Energy");
+        let lightning = card("Lightning Energy");
+        let double = card("Neo Upper Energy");
+        for (energy, discard) in [
+            (
+                vec![water, lightning, lightning],
+                vec![lightning, lightning],
+            ),
+            (vec![water, double], vec![double]),
+        ] {
+            let mut board = attack_board("Mega Dragonite ex", &energy);
+            board[0].under_evolutions = &chain;
+            board[OPP_ACTIVE] = board[0];
+            let mut g = Game::new(&board, &[], &[]);
+            g.act(Action::Attack { attack_idx: 0 });
+            assert_eq!(g.view().board[OPP_ACTIVE].as_ref().unwrap().damage, 330);
+            for &(def_id, _) in &discard {
+                assert!(!g.legal(Action::Done));
+                g.act(Action::ChooseCardDef { def_id });
+            }
+            if discard.len() == 1 {
+                g.act(Action::Done);
+            }
+            assert_eq!(g.state.phase(), Phase::Main);
+            assert_eq!(
+                g.view().board[0].as_ref().unwrap().attached_energy,
+                [water.0]
+            );
+            assert_eq!(g.view().own_discard.len(), discard.len());
+        }
+    }
+
+    #[test]
+    fn hydreigon_mills_the_opponents_top_three_after_damage() {
+        let energy = [card("Darkness Energy"), card("Water Energy")];
+        let chain = [card("Zweilous"), card("Deino")];
+        let mut board = attack_board("Hydreigon ex", &energy);
+        board[0].under_evolutions = &chain;
+        let top = ["Ultra Ball", "Darkness Energy", "Azurill", "Fire Energy"].map(card);
+        let mut g = Game::with_zones(&board, [&[], &top], [&[], &[]]);
+        g.act(Action::Attack { attack_idx: 0 });
+        let v = g.view();
+        assert_eq!(v.board[OPP_ACTIVE].as_ref().unwrap().damage, 200);
+        assert_eq!(v.opp_discard.len(), 3);
+        for &(id, _) in &top[..3] {
+            assert!(v.opp_discard.contains(&id));
+        }
+        assert_eq!(g.state.player_view(&g.spec, Seat::P1).own_hand, [top[3].0]);
+    }
+
+    #[test]
+    fn hydreigon_requires_three_distinct_types_and_hits_distinct_bench_targets() {
+        let chain = [card("Zweilous"), card("Deino")];
+        let energy = [
+            "Psychic Energy",
+            "Darkness Energy",
+            "Metal Energy",
+            "Water Energy",
+        ]
+        .map(card);
+        for idx in 0..3 {
+            let mut wrong = energy;
+            wrong[idx] = card("Water Energy");
+            let mut board = attack_board("Hydreigon ex", &wrong);
+            board[0].under_evolutions = &chain;
+            assert!(!Game::new(&board, &[], &[]).legal(Action::Attack { attack_idx: 1 }));
+        }
+        for benches in 0..=3 {
+            let mut board = attack_board("Hydreigon ex", &energy);
+            board[0].under_evolutions = &chain;
+            for slot in &mut board[OPP_ACTIVE + 1..OPP_ACTIVE + 1 + benches] {
+                *slot = basic("Mega Audino ex");
+            }
+            if benches == 2 {
+                board[OPP_ACTIVE + 2] = board[0];
+            }
+            let mut g = Game::new(&board, &[], &[]);
+            g.act(Action::Attack { attack_idx: 1 });
+            for i in 1..=benches.min(2) {
+                assert!(!g.legal(Action::Done));
+                assert!(!g.legal(Action::ChooseSlot {
+                    slot: (OPP_ACTIVE + i - 1) as u8
+                }));
+                g.act(Action::ChooseSlot {
+                    slot: (OPP_ACTIVE + i) as u8,
+                });
+            }
+            let v = g.view();
+            assert_eq!(g.state.phase(), Phase::Main);
+            assert_eq!(v.board[OPP_ACTIVE].as_ref().unwrap().damage, 130);
+            for i in 1..=benches {
+                let protected_or_unchosen = (benches == 2 && i == 2) || i == 3;
+                assert_eq!(
+                    v.board[OPP_ACTIVE + i].as_ref().unwrap().damage,
+                    if protected_or_unchosen { 0 } else { 130 }
+                );
+            }
+        }
     }
 
     #[test]

@@ -1,31 +1,17 @@
-//! Independently verified Standard printings for the Wave 3h shard (Ethan / Cynthia Core).
-//!
-//! Blocked on `prizeline-core` primitives (not authored, no approximation):
-//! - Ethan's Quilava (DRI/33): its ability searches for one specific Supporter by card name.
-//!   That Supporter carries no trait bit, so no `CardFilter` selects it. Missing:
-//!   `CardFilter::HasSpecies(u16)` (zone-card name/species match).
-//! - Ethan's Typhlosion (DRI/34): its first attack scales by copies of that same Supporter in the
-//!   discard pile. Missing: the same `CardFilter::HasSpecies(u16)`, used through
-//!   `DamageScale::ZoneCount`. It also evolves from the blocked Quilava.
-//! - Victini (SSP/21): its passive boosts attacks by the owner's Evolution creatures of one element.
-//!   Missing: `PassiveEffect::DamageBoostForBoardFilter { filter, amount }`, or an element plus
-//!   Evolution variant of `DamageBoostForTrait`.
-//! - Cynthia's Gible (DRI/102): its attack applies Weakness but ignores Resistance. Missing: an
-//!   active-damage instruction that bypasses only Resistance. `DealRawActiveDamage` drops both.
-//!   Cynthia's Gabite (DRI/103) and Cynthia's Garchomp ex (DRI/104) sit on top of Gible, so their
-//!   evolution bases cannot resolve.
-//! - Cynthia's Spiritomb (DRI/129): its attack scales by the damage counters summed over the
-//!   owner's Benched creatures with a trait, and ignores only Weakness. Missing:
-//!   `DamageScale::BoardDamageCounters(RelSeat, BoardFilter)` and a Weakness-only bypass.
+//! Independently verified Standard printings for the Ethan / Cynthia shard.
 
 use crate::{
     CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry,
-    author::{CardDraft, attack, plain_attack},
+    author::{AbilityDraft, CardDraft, ability, attack, pick, plain_attack},
     traits::{TRAIT_CYNTHIA, TRAIT_ETHAN},
 };
-use prizeline_core::{CardFilter, EffectKind, Element, EnergyCost, PassiveEffect, RelSeat::Actor};
+use prizeline_core::{
+    BoardFilter, CardFilter, Condition, EffectKind, Element, EnergyCost, PassiveEffect, PickDest,
+    PickZone, RelSeat::Actor, bytecode::DamageScale,
+};
 use prizeline_dsl::{
     BuildError, CardSupertype, CreatureStage, EffectCategory as Effect, ElementType, RulingRef,
+    TrainerKind,
 };
 
 const fn verified(source: &'static str, note: &'static str) -> CardProvenance {
@@ -138,6 +124,133 @@ pub const ENTRIES: &[StandardCardEntry] = &[
             "Its attack hits for 20 and stops the opponent from playing Item cards from hand during their next turn. Printed Fighting resistance is -30. Equivalent printing: https://limitlesstcg.com/cards/WHT/126.",
         ),
     ),
+    creature(
+        "Ethan's Quilava",
+        "DRI",
+        "33",
+        CreatureStage::Stage1,
+        ElementType::Fire,
+        100,
+        TRAIT_ETHAN,
+        &[Effect::DeckSearchAndShuffle, Effect::ActiveAttackDamage],
+        verified(
+            "https://limitlesstcg.com/cards/DRI/33",
+            "Each copy can fetch one Ethan's Adventure per turn. Show the selected card, move it to hand, and shuffle. Its attack hits for 40.",
+        ),
+    ),
+    creature(
+        "Ethan's Typhlosion",
+        "DRI",
+        "34",
+        CreatureStage::Stage2,
+        ElementType::Fire,
+        170,
+        TRAIT_ETHAN,
+        &[Effect::ActiveAttackDamage],
+        verified(
+            "https://limitlesstcg.com/cards/DRI/34",
+            "The cheaper attack starts at 40 and adds 60 per discarded copy of Ethan's Adventure on the attacker's side. The other attack hits for 160.",
+        ),
+    ),
+    creature(
+        "Victini",
+        "SSP",
+        "21",
+        CreatureStage::Basic,
+        ElementType::Fire,
+        70,
+        0,
+        &[Effect::ContinuousStatModifier, Effect::ActiveAttackDamage],
+        verified(
+            "https://limitlesstcg.com/cards/SSP/21",
+            "Each copy adds 10 before type modifiers when a friendly Fire Evolution hits the defending Active. Its own attack hits for 30.",
+        ),
+    ),
+    creature(
+        "Cynthia's Gible",
+        "DRI",
+        "102",
+        CreatureStage::Basic,
+        ElementType::Fighting,
+        70,
+        TRAIT_CYNTHIA,
+        &[Effect::ActiveAttackDamage],
+        verified(
+            "https://limitlesstcg.com/cards/DRI/102",
+            "Its 20-damage attack keeps the Weakness multiplier and bypasses Resistance.",
+        ),
+    ),
+    creature(
+        "Cynthia's Gabite",
+        "DRI",
+        "103",
+        CreatureStage::Stage1,
+        ElementType::Fighting,
+        100,
+        TRAIT_CYNTHIA,
+        &[Effect::DeckSearchAndShuffle, Effect::ActiveAttackDamage],
+        verified(
+            "https://limitlesstcg.com/cards/DRI/103",
+            "Each copy can fetch one Cynthia-trait creature per turn. Show the selection, move it to hand, and shuffle. Its attack hits for 40.",
+        ),
+    ),
+    StandardCardEntry {
+        prize_value: 2,
+        has_rule_box: true,
+        ..creature(
+            "Cynthia's Garchomp ex",
+            "DRI",
+            "104",
+            CreatureStage::Stage2,
+            ElementType::Fighting,
+            330,
+            TRAIT_CYNTHIA,
+            &[
+                Effect::ActiveAttackDamage,
+                Effect::DrawCards,
+                Effect::EnergyRemoval,
+            ],
+            verified(
+                "https://limitlesstcg.com/cards/DRI/104",
+                "After the 100-damage hit, the attacker can refill its hand to six. The 260-damage hit sends every Energy on the attacker to discard.",
+            ),
+        )
+    },
+    creature(
+        "Cynthia's Spiritomb",
+        "DRI",
+        "129",
+        CreatureStage::Basic,
+        ElementType::Darkness,
+        70,
+        TRAIT_CYNTHIA,
+        &[Effect::ActiveAttackDamage],
+        verified(
+            "https://limitlesstcg.com/cards/DRI/129",
+            "Each counter on a friendly Benched Cynthia-trait creature contributes 10 damage. Skip Weakness and apply Resistance normally.",
+        ),
+    ),
+    StandardCardEntry {
+        canonical_name: "Cynthia's Power Weight",
+        canonical_set: "DRI",
+        canonical_number: "162",
+        supertype: CardSupertype::Trainer,
+        stage: None,
+        trainer_kind: Some(TrainerKind::Tool),
+        energy_kind: None,
+        element: None,
+        hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
+        has_rule_box: false,
+        is_ace_spec: false,
+        is_tera: false,
+        categories: &[Effect::ContinuousStatModifier],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/DRI/162",
+            "This Tool raises its holder's maximum HP by 70 while the holder has the Cynthia trait.",
+        ),
+    },
 ];
 
 const fn alias(
@@ -158,6 +271,21 @@ pub const PRINTING_ALIASES: &[PrintingAlias] = &[
     alias("DRI", "184", "DRI", "8"),
     alias("WHT", "126", "WHT", "44"),
 ];
+
+fn search_ability(filter: CardFilter) -> Result<AbilityDraft, BuildError> {
+    ability(None, false, |b| {
+        b.precondition(Condition::DeckNonEmpty(Actor));
+        pick(b, PickZone::Deck, filter, 0, 1, PickDest::ActorHand, true);
+        b.shuffle_deck(Actor);
+    })
+}
+
+fn adventure_filter() -> CardFilter {
+    // The pool assigns one species per name, using its first definition index plus one.
+    let adventure =
+        crate::worlds_2026::card_def_id("Ethan's Adventure").expect("registered Supporter");
+    CardFilter::HasSpecies(adventure.0 + 1)
+}
 
 pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildError>> {
     use Element::{Darkness, Fighting, Fire, Grass, Psychic, Water};
@@ -211,6 +339,118 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
                     b.deal_active_damage(20)
                         .add_seat_lock(EffectKind::ItemLock, 2);
                 })?],
+                ..CardDraft::default()
+            },
+            ("DRI", "33") => CardDraft {
+                weakness: Some(Water),
+                retreat: 1,
+                evolves_from: Some("Ethan's Cyndaquil"),
+                ability: Some(search_ability(adventure_filter())?),
+                attacks: vec![plain_attack(EnergyCost::single(Fire, 1, 0), 40)?],
+                ..CardDraft::default()
+            },
+            ("DRI", "34") => CardDraft {
+                weakness: Some(Water),
+                retreat: 2,
+                evolves_from: Some("Ethan's Quilava"),
+                attacks: vec![
+                    attack(EnergyCost::single(Fire, 1, 0), 40, |b| {
+                        b.deal_scaled_damage(
+                            40,
+                            60,
+                            DamageScale::ZoneCount(Actor, PickZone::Discard, adventure_filter()),
+                            false,
+                        );
+                    })?,
+                    plain_attack(EnergyCost::single(Fire, 2, 1), 160)?,
+                ],
+                ..CardDraft::default()
+            },
+            ("SSP", "21") => CardDraft {
+                weakness: Some(Water),
+                retreat: 1,
+                passive: PassiveEffect::DamageBoostForBoardFilter {
+                    filter: BoardFilter::EvolutionOfElement(Fire),
+                    amount: 10,
+                    non_stacking: false,
+                    both_players: false,
+                },
+                attacks: vec![plain_attack(EnergyCost::single(Fire, 1, 1), 30)?],
+                ..CardDraft::default()
+            },
+            ("DRI", "102") => CardDraft {
+                weakness: Some(Grass),
+                retreat: 1,
+                attacks: vec![attack(EnergyCost::single(Fighting, 1, 0), 20, |b| {
+                    b.deal_active_damage_opts(20, true, false, false);
+                })?],
+                ..CardDraft::default()
+            },
+            ("DRI", "103") => CardDraft {
+                weakness: Some(Grass),
+                retreat: 1,
+                evolves_from: Some("Cynthia's Gible"),
+                ability: Some(search_ability(CardFilter::CreatureWithTrait(
+                    TRAIT_CYNTHIA,
+                ))?),
+                attacks: vec![plain_attack(EnergyCost::single(Fighting, 1, 0), 40)?],
+                ..CardDraft::default()
+            },
+            ("DRI", "104") => CardDraft {
+                weakness: Some(Grass),
+                retreat: 0,
+                evolves_from: Some("Cynthia's Gabite"),
+                attacks: vec![
+                    attack(EnergyCost::single(Fighting, 1, 0), 100, |b| {
+                        b.deal_active_damage(100);
+                        b.unless(Condition::HandSizeBelow(6), |b| {
+                            b.halt();
+                        });
+                        b.unless(Condition::DeckNonEmpty(Actor), |b| {
+                            b.halt();
+                        });
+                        let draw = b.declare_label();
+                        let done = b.declare_label();
+                        b.choose_mode_to(&[done, draw])
+                            .bind_label(draw)
+                            .draw_until_hand_size(6)
+                            .bind_label(done);
+                    })?,
+                    attack(EnergyCost::single(Fighting, 2, 0), 260, |b| {
+                        b.deal_active_damage(260).move_host_energy(
+                            0,
+                            u8::MAX,
+                            CardFilter::AnyEnergy,
+                            false,
+                            false,
+                        );
+                    })?,
+                ],
+                ..CardDraft::default()
+            },
+            ("DRI", "129") => CardDraft {
+                weakness: Some(Grass),
+                retreat: 1,
+                attacks: vec![attack(EnergyCost::colorless(1), 0, |b| {
+                    b.deal_scaled_damage_opts(
+                        0,
+                        10,
+                        DamageScale::BoardDamageCounters(
+                            Actor,
+                            BoardFilter::BenchWithTrait(TRAIT_CYNTHIA),
+                        ),
+                        false,
+                        true,
+                        false,
+                    );
+                })?],
+                ..CardDraft::default()
+            },
+            ("DRI", "162") => CardDraft {
+                passive: PassiveEffect::MaxHpBonusIfTrait {
+                    trait_mask: TRAIT_CYNTHIA,
+                    amount: 70,
+                },
                 ..CardDraft::default()
             },
             _ => return Ok(None),
@@ -270,6 +510,16 @@ mod tests {
             hand: &[(CardDefId, i32)],
             opp_hand: &[(CardDefId, i32)],
         ) -> Self {
+            Self::with_discards(board, deck_top, hand, opp_hand, [&[], &[]])
+        }
+
+        fn with_discards(
+            board: &[SettledBoardSlot<'_>; MAX_BOARD_SLOTS],
+            deck_top: &[(CardDefId, i32)],
+            hand: &[(CardDefId, i32)],
+            opp_hand: &[(CardDefId, i32)],
+            discard: [&[(CardDefId, i32)]; 2],
+        ) -> Self {
             let filler = card("Psychic Energy");
             let prize_cards = [filler; 6];
             let hands = [hand, opp_hand];
@@ -289,12 +539,16 @@ mod tests {
                     .collect::<Vec<_>>();
                 let mut pile = top.to_vec();
                 pile.resize(
-                    60 - in_play.len() - prizes[seat].len() - hands[seat].len(),
+                    60 - in_play.len()
+                        - prizes[seat].len()
+                        - hands[seat].len()
+                        - discard[seat].len(),
                     filler,
                 );
                 let defs = in_play
                     .iter()
                     .chain(prizes[seat])
+                    .chain(discard[seat])
                     .chain(hands[seat])
                     .chain(&pile)
                     .map(|&(def, _)| def)
@@ -327,7 +581,7 @@ mod tests {
                 second_attack_only: false,
                 board_slots: board,
                 hand: hands,
-                discard: [&[]; 2],
+                discard,
                 lost: [&[]; 2],
                 deck: [&pile0, &pile1],
                 prizes,
@@ -411,7 +665,7 @@ mod tests {
     }
 
     #[test]
-    fn blocked_cards_are_not_registered_by_this_shard() {
+    fn newly_supported_printings_are_registered_once() {
         for (name, set, number) in [
             ("Ethan's Quilava", "DRI", "33"),
             ("Ethan's Typhlosion", "DRI", "34"),
@@ -420,12 +674,24 @@ mod tests {
             ("Cynthia's Gabite", "DRI", "103"),
             ("Cynthia's Garchomp ex", "DRI", "104"),
             ("Cynthia's Spiritomb", "DRI", "129"),
+            ("Cynthia's Power Weight", "DRI", "162"),
         ] {
-            assert!(ENTRIES.iter().all(|e| e.canonical_name != name));
-            assert!(
-                ENTRIES
-                    .iter()
-                    .all(|e| (e.canonical_set, e.canonical_number) != (set, number))
+            let matching: Vec<_> = all_standard_cards()
+                .iter()
+                .filter(|e| {
+                    e.canonical_name == name
+                        || (e.canonical_set, e.canonical_number) == (set, number)
+                })
+                .collect();
+            assert_eq!(matching.len(), 1, "{name}");
+            let entry = matching[0];
+            assert_eq!(
+                (
+                    entry.canonical_name,
+                    entry.canonical_set,
+                    entry.canonical_number
+                ),
+                (name, set, number)
             );
         }
     }
@@ -590,6 +856,311 @@ mod tests {
                 verify_program(program).unwrap();
                 assert!(!render_program_text(program).trim().is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn quilava_and_gabite_search_reveal_and_shuffle_once_per_copy() {
+        for (source, base, target, other) in [
+            (
+                "Ethan's Quilava",
+                "Ethan's Cyndaquil",
+                "Ethan's Adventure",
+                "Ethan's Typhlosion",
+            ),
+            (
+                "Cynthia's Gabite",
+                "Cynthia's Gible",
+                "Cynthia's Garchomp ex",
+                "Cynthia's Power Weight",
+            ),
+        ] {
+            let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+            let under = [card(base)];
+            board[0] = basic(base);
+            board[1] = SettledBoardSlot {
+                under_evolutions: &under,
+                ..basic(source)
+            };
+            board[OPP_ACTIVE] = basic("Frillish");
+            let top = [card(target), card(other), card("Lillie's Determination")];
+            let mut game = Game::with_zones(&board, &top, &[card(source)], &[]);
+            game.act(Action::Evolve {
+                def_id: id(source),
+                slot: 0,
+            });
+            game.act(Action::UseAbility { slot: 0 });
+            let choose = Action::ChooseCardDef { def_id: id(target) };
+            assert_eq!(
+                game.view().legal_actions,
+                [Action::Done, choose],
+                "{source}"
+            );
+            game.act(choose);
+            let opponent = game.state.player_view(&game.spec, Seat::P1);
+            assert!(
+                opponent
+                    .public_events
+                    .contains(&prizeline_core::PublicEvent::SearchReveal {
+                        seat: Seat::P0,
+                        def_id: id(target)
+                    })
+            );
+            assert_eq!(game.view().own_hand, [id(target)]);
+            assert_eq!(game.state.phase(), Phase::AwaitChance);
+            game.state.apply_chance(&game.spec, 0).unwrap();
+            assert!(
+                !game
+                    .view()
+                    .legal_actions
+                    .contains(&Action::UseAbility { slot: 0 })
+            );
+
+            // The other copy can still search and shuffle even with no matches left.
+            game.act(Action::UseAbility { slot: 1 });
+            assert_eq!(game.view().legal_actions, [Action::Done]);
+            game.act(Action::Done);
+            assert_eq!(game.state.phase(), Phase::AwaitChance);
+            game.state.apply_chance(&game.spec, 0).unwrap();
+            assert_eq!(game.view().own_hand, [id(target)]);
+            assert!(
+                !game
+                    .view()
+                    .legal_actions
+                    .contains(&Action::UseAbility { slot: 1 })
+            );
+        }
+    }
+
+    #[test]
+    fn typhlosion_counts_only_adventure_copies_in_its_owners_discard() {
+        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        let base = [card("Ethan's Cyndaquil")];
+        let fire = [card("Fire Energy")];
+        board[0] = SettledBoardSlot {
+            under_evolutions: &base,
+            attached_energy: &fire,
+            ..basic("Ethan's Quilava")
+        };
+        board[OPP_ACTIVE] = basic("Mega Kangaskhan ex");
+        let adventure = card("Ethan's Adventure");
+        let discard = [card("Lillie's Determination"), adventure, adventure];
+        for copies in 0..=2 {
+            let mut game = Game::with_discards(
+                &board,
+                &[adventure],
+                &[card("Ethan's Typhlosion"), adventure],
+                &[],
+                [&discard[..=copies], &[adventure]],
+            );
+            game.act(Action::Evolve {
+                def_id: id("Ethan's Typhlosion"),
+                slot: 0,
+            });
+            assert!(
+                !game
+                    .view()
+                    .legal_actions
+                    .contains(&Action::Attack { attack_idx: 1 })
+            );
+            game.act(Action::Attack { attack_idx: 0 });
+            assert_eq!(game.opp_active_damage(), 40 + 60 * copies as u16);
+        }
+        let energy = [
+            card("Fire Energy"),
+            card("Fire Energy"),
+            card("Psychic Energy"),
+        ];
+        board[0].attached_energy = &energy;
+        let mut game = Game::with_discards(
+            &board,
+            &[],
+            &[card("Ethan's Typhlosion")],
+            &[],
+            [&discard, &[]],
+        );
+        game.act(Action::Evolve {
+            def_id: id("Ethan's Typhlosion"),
+            slot: 0,
+        });
+        game.act(Action::Attack { attack_idx: 1 });
+        assert_eq!(game.opp_active_damage(), 160);
+    }
+
+    #[test]
+    fn victini_stacks_before_weakness_for_friendly_fire_evolutions() {
+        let fire = [card("Fire Energy"); 2];
+        let fighting = [card("Fighting Energy")];
+        let cyndaquil = [card("Ethan's Cyndaquil")];
+        let gible = [card("Cynthia's Gible")];
+        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        board[1] = basic("Victini");
+        board[2] = basic("Victini");
+        board[OPP_ACTIVE + 1] = basic("Victini");
+        for (source, under, energy, target, expected) in [
+            (
+                "Ethan's Quilava",
+                &cyndaquil[..],
+                &fire[..],
+                "Cynthia's Roserade",
+                120,
+            ),
+            ("Victini", &[][..], &fire[..], "Cynthia's Roserade", 60),
+            (
+                "Cynthia's Gabite",
+                &gible[..],
+                &fighting[..],
+                "Cynthia's Garchomp ex",
+                40,
+            ),
+        ] {
+            board[0] = SettledBoardSlot {
+                attached_energy: energy,
+                under_evolutions: under,
+                ..basic(source)
+            };
+            board[OPP_ACTIVE] = basic(target);
+            let mut game = Game::new(&board);
+            game.act(Action::Attack { attack_idx: 0 });
+            assert_eq!(game.opp_active_damage(), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn gible_bypasses_resistance_and_still_applies_weakness() {
+        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        let energy = [card("Fighting Energy")];
+        board[0] = SettledBoardSlot {
+            attached_energy: &energy,
+            ..basic("Cynthia's Gible")
+        };
+        for (target, expected) in [("Frillish", 20), ("Mega Kangaskhan ex", 40)] {
+            board[OPP_ACTIVE] = basic(target);
+            let mut game = Game::new(&board);
+            game.act(Action::Attack { attack_idx: 0 });
+            assert_eq!(game.opp_active_damage(), expected, "{target}");
+        }
+    }
+
+    #[test]
+    fn garchomp_can_decline_the_refill_and_only_discards_its_own_energy() {
+        let energy = [
+            card("Fighting Energy"),
+            card("Fighting Energy"),
+            card("Spiky Energy"),
+        ];
+        let under = [card("Cynthia's Gible")];
+        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        board[0] = SettledBoardSlot {
+            attached_energy: &energy,
+            under_evolutions: &under,
+            ..basic("Cynthia's Gabite")
+        };
+        board[1] = SettledBoardSlot {
+            attached_energy: &energy[..1],
+            ..basic("Cynthia's Gible")
+        };
+        let opponent_line = [card("Cynthia's Gabite"), card("Cynthia's Gible")];
+        board[OPP_ACTIVE] = SettledBoardSlot {
+            under_evolutions: &opponent_line,
+            ..basic("Cynthia's Garchomp ex")
+        };
+        let evolve = Action::Evolve {
+            def_id: id("Cynthia's Garchomp ex"),
+            slot: 0,
+        };
+        let hand = [card("Cynthia's Garchomp ex"), card("Cynthia's Gible")];
+        for (choice, expected_size) in [(0, 1), (1, 6)] {
+            let mut game = Game::with_zones(&board, &[], &hand, &[]);
+            game.act(evolve);
+            game.act(Action::Attack { attack_idx: 0 });
+            assert_eq!(game.opp_active_damage(), 100);
+            assert_eq!(
+                game.view().legal_actions,
+                [
+                    Action::ChooseCount { count: 0 },
+                    Action::ChooseCount { count: 1 }
+                ]
+            );
+            game.act(Action::ChooseCount { count: choice });
+            assert_eq!(game.view().own_hand.len(), expected_size);
+        }
+        let mut full_hand = vec![card("Fire Energy"); 6];
+        full_hand.push(hand[0]);
+        let mut game = Game::with_zones(&board, &[], &full_hand, &[]);
+        game.act(evolve);
+        game.act(Action::Attack { attack_idx: 0 });
+        assert_eq!(game.view().active_seat, Seat::P1);
+        assert_eq!(game.view().own_hand.len(), 6);
+
+        let mut game = Game::with_zones(&board, &[], &hand, &[]);
+        game.act(evolve);
+        game.act(Action::Attack { attack_idx: 1 });
+        let view = game.view();
+        assert_eq!(game.opp_active_damage(), 260);
+        assert!(view.board[0].as_ref().unwrap().attached_energy.is_empty());
+        assert_eq!(
+            view.board[1].as_ref().unwrap().attached_energy,
+            [id("Fighting Energy")]
+        );
+        assert_eq!(view.own_discard.len(), 3);
+        assert!(view.own_discard.contains(&id("Spiky Energy")));
+    }
+
+    #[test]
+    fn spiritomb_counts_only_damage_on_matching_friendly_bench_slots() {
+        let energy = [card("Psychic Energy")];
+        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        board[0] = SettledBoardSlot {
+            damage: 20,
+            attached_energy: &energy,
+            ..basic("Cynthia's Spiritomb")
+        };
+        board[1] = basic("Cynthia's Gible");
+        board[2] = basic("Cynthia's Roselia");
+        board[3] = SettledBoardSlot {
+            damage: 30,
+            ..basic("Ethan's Cyndaquil")
+        };
+        board[OPP_ACTIVE] = basic("Frillish"); // Weak to Darkness.
+        board[OPP_ACTIVE + 1] = SettledBoardSlot {
+            damage: 40,
+            ..basic("Cynthia's Gible")
+        };
+        for (first, second, expected) in [(0, 0, 0), (20, 30, 50)] {
+            board[1].damage = first;
+            board[2].damage = second;
+            let mut game = Game::new(&board);
+            game.act(Action::Attack { attack_idx: 0 });
+            assert_eq!(game.opp_active_damage(), expected);
+        }
+        // Synthetic defender isolates Resistance after the Weakness-only bypass.
+        let mut game = Game::new(&board);
+        game.spec.card_defs[id("Frillish").0 as usize].resistance = Some(Element::Darkness);
+        game.act(Action::Attack { attack_idx: 0 });
+        assert_eq!(game.opp_active_damage(), 20);
+    }
+
+    #[test]
+    fn power_weight_changes_only_a_cynthia_holders_maximum_hp() {
+        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        board[0] = SettledBoardSlot {
+            damage: 20,
+            ..basic("Cynthia's Gible")
+        };
+        board[1] = basic("Ethan's Cyndaquil");
+        board[OPP_ACTIVE] = basic("Cynthia's Gible");
+        for (slot, expected) in [(0, [140, 70]), (1, [70, 70])] {
+            let mut game = Game::with_zones(&board, &[], &[card("Cynthia's Power Weight")], &[]);
+            game.act(Action::AttachTool {
+                def_id: id("Cynthia's Power Weight"),
+                slot,
+            });
+            for (slot, hp) in expected.into_iter().enumerate() {
+                assert_eq!(game.state.effective_hp(&game.spec, slot), hp);
+            }
+            assert_eq!(game.view().board[0].as_ref().unwrap().damage, 20);
+            assert_eq!(game.state.effective_hp(&game.spec, OPP_ACTIVE), 70);
         }
     }
 

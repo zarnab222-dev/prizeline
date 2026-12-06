@@ -3,9 +3,11 @@
 use crate::author::{CardDraft, ability, attack, cost_c, pick, plain_attack};
 use crate::traits::{TRAIT_FESTIVAL, TRAIT_MEGA, TRAIT_TERA};
 use crate::{CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry};
-use prizeline_core::bytecode::DamageScale;
+use prizeline_core::bytecode::{DamageScale, TopDeckRest};
 use prizeline_core::{
-    CardFilter, Condition, Element, EnergyCost, PassiveEffect, PickDest, PickZone, RelSeat::Actor,
+    BoardFilter, COND_ASLEEP, CardFilter, Condition, Element, EnergyCost, PassiveEffect, PickDest,
+    PickZone,
+    RelSeat::{Actor, Opponent},
 };
 use prizeline_dsl::{
     BuildError, CardSupertype, CreatureStage, EffectCategory, ElementType, RulingRef, TrainerKind,
@@ -220,6 +222,123 @@ pub const ENTRIES: &[StandardCardEntry] = &[
         ),
         ..BASE
     },
+    StandardCardEntry {
+        canonical_name: "Mega Froslass ex",
+        canonical_set: "ASC",
+        canonical_number: "47",
+        stage: Some(CreatureStage::Stage1),
+        element: Some(ElementType::Water),
+        hp: 310,
+        prize_value: 3,
+        has_rule_box: true,
+        trait_mask: TRAIT_MEGA,
+        categories: &[
+            EffectCategory::ActiveAttackDamage,
+            EffectCategory::ApplySpecialCondition,
+        ],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/ASC/47",
+            "Scales by 50 per opposing hand card. Its other attack deals 150 and inflicts Sleep.",
+        ),
+        ..BASE
+    },
+    StandardCardEntry {
+        canonical_name: "Mega Starmie ex",
+        canonical_set: "POR",
+        canonical_number: "21",
+        stage: Some(CreatureStage::Stage1),
+        element: Some(ElementType::Water),
+        hp: 330,
+        prize_value: 3,
+        has_rule_box: true,
+        trait_mask: TRAIT_MEGA,
+        categories: &[
+            EffectCategory::ActiveAttackDamage,
+            EffectCategory::BenchSnipeDamage,
+        ],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/POR/21",
+            "Hits the Active for 120 and a single opposing Bench target for 50. Its 210 damage bypasses defensive effects, weakness and resistance.",
+        ),
+        ..BASE
+    },
+    StandardCardEntry {
+        canonical_name: "Greninja ex",
+        canonical_set: "TWM",
+        canonical_number: "106",
+        stage: Some(CreatureStage::Stage2),
+        element: Some(ElementType::Fighting),
+        hp: 310,
+        prize_value: 2,
+        has_rule_box: true,
+        is_tera: true,
+        trait_mask: TRAIT_TERA,
+        categories: &[
+            EffectCategory::ActiveAttackDamage,
+            EffectCategory::DeckSearchAndShuffle,
+            EffectCategory::EnergyRemoval,
+            EffectCategory::BenchSnipeDamage,
+            EffectCategory::PreventBenchAttackDamage,
+        ],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/TWM/106",
+            "After 170 damage, the attacker may privately fetch one card and shuffle. The other attack hits two distinct opposing targets for 120 apiece (one if alone) before discarding two attached Energy units.",
+        ),
+        ..BASE
+    },
+    StandardCardEntry {
+        canonical_name: "Surfing Beach",
+        canonical_set: "MEG",
+        canonical_number: "129",
+        supertype: CardSupertype::Trainer,
+        trainer_kind: Some(TrainerKind::Stadium),
+        categories: &[EffectCategory::SwitchActive],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/MEG/129",
+            "On their own turn, either player can use the Stadium once to exchange a Water Active with a Water reserve.",
+        ),
+        ..BASE
+    },
+    StandardCardEntry {
+        canonical_name: "Kyogre",
+        canonical_set: "MEG",
+        canonical_number: "34",
+        stage: Some(CreatureStage::Basic),
+        element: Some(ElementType::Water),
+        hp: 150,
+        categories: &[
+            EffectCategory::ActiveAttackDamage,
+            EffectCategory::DiscardRecovery,
+            EffectCategory::EnergyRemoval,
+        ],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/MEG/34",
+            "Counts discarded Basic Water cards for 20 damage each and recycles every counted card into the deck. Its 130-damage attack sheds two attached Energy units.",
+        ),
+        ..BASE
+    },
+    StandardCardEntry {
+        canonical_name: "Lapras ex",
+        canonical_set: "SCR",
+        canonical_number: "32",
+        stage: Some(CreatureStage::Basic),
+        element: Some(ElementType::Water),
+        hp: 220,
+        prize_value: 2,
+        has_rule_box: true,
+        is_tera: true,
+        trait_mask: TRAIT_TERA,
+        categories: &[
+            EffectCategory::ActiveAttackDamage,
+            EffectCategory::TopDeckSplit,
+            EffectCategory::PreventBenchAttackDamage,
+        ],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/SCR/32",
+            "Each Energy unit on the attacker contributes 40 damage. Its other attack inspects up to twenty cards, distributes chosen Energy among friendly creatures and shuffles the remainder back.",
+        ),
+        ..BASE
+    },
 ];
 
 pub const PRINTING_ALIASES: &[PrintingAlias] = &[
@@ -242,7 +361,7 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 }
 
 fn build(entry: &StandardCardEntry) -> Result<Option<CardDraft>, BuildError> {
-    use Element::{Fighting, Fire, Grass, Lightning, Metal, Water};
+    use Element::{Fighting, Fire, Grass, Lightning, Metal, Psychic, Water};
     let water = EnergyCost::single(Water, 1, 0);
     let two_water = EnergyCost::single(Water, 2, 0);
     let draft = match (entry.canonical_set, entry.canonical_number) {
@@ -374,6 +493,143 @@ fn build(entry: &StandardCardEntry) -> Result<Option<CardDraft>, BuildError> {
             })?],
             ..CardDraft::default()
         },
+        ("ASC", "47") => CardDraft {
+            evolves_from: Some("Snorunt"),
+            weakness: Some(Metal),
+            retreat: 1,
+            attacks: vec![
+                attack(water, 0, |b| {
+                    b.deal_scaled_damage(0, 50, DamageScale::HandSize(Opponent), false);
+                })?,
+                attack(EnergyCost::single(Water, 1, 2), 150, |b| {
+                    b.deal_active_damage(150)
+                        .apply_condition(Opponent, COND_ASLEEP);
+                })?,
+            ],
+            ..CardDraft::default()
+        },
+        ("POR", "21") => CardDraft {
+            evolves_from: Some("Staryu"),
+            weakness: Some(Lightning),
+            retreat: 2,
+            attacks: vec![
+                attack(water, 120, |b| {
+                    b.deal_active_damage(120).bench_snipe_filtered(
+                        50,
+                        BoardFilter::BenchOnly,
+                        false,
+                        1,
+                    );
+                })?,
+                attack(cost_c(3), 210, |b| {
+                    b.deal_raw_active_damage(210, true);
+                })?,
+            ],
+            ..CardDraft::default()
+        },
+        ("TWM", "106") => CardDraft {
+            evolves_from: Some("Frogadier"),
+            weakness: Some(Psychic),
+            retreat: 1,
+            attacks: vec![
+                attack(water, 170, |b| {
+                    b.deal_active_damage(170);
+                    b.when(Condition::DeckNonEmpty(Actor), |b| {
+                        let skip = b.declare_label();
+                        let search = b.declare_label();
+                        b.choose_mode_to(&[skip, search]).bind_label(search);
+                        pick(
+                            b,
+                            PickZone::Deck,
+                            CardFilter::Any,
+                            1,
+                            1,
+                            PickDest::ActorHand,
+                            false,
+                        );
+                        b.shuffle_deck(Actor).bind_label(skip);
+                    });
+                })?,
+                attack(EnergyCost::single(Water, 1, 2), 0, |b| {
+                    // Attached Energy modifiers still apply during damage calculation.
+                    // https://www.pokemon-card.com/rules/faq/search.php?freeword=ぶんしんれんだ&regulation_faq_main_item1=all
+                    b.bench_snipe_filtered(120, BoardFilter::Any, false, 2)
+                        .discard_host_energy_by_units(2);
+                })?,
+            ],
+            ..CardDraft::default()
+        },
+        ("MEG", "129") => CardDraft {
+            stadium_ability: Some(ability(None, false, |b| {
+                let reserve = BoardFilter::BenchOfElement(Water);
+                b.preconditions([
+                    Condition::OwnActiveMatches(BoardFilter::HasElement(Water)),
+                    Condition::HasBoardMatching {
+                        seat: Actor,
+                        filter: reserve,
+                    },
+                ])
+                .switch_active_filtered(Actor, Actor, reserve);
+            })?),
+            ..CardDraft::default()
+        },
+        ("MEG", "34") => CardDraft {
+            weakness: Some(Lightning),
+            retreat: 3,
+            attacks: vec![
+                attack(water, 0, |b| {
+                    let basic_water = CardFilter::BasicEnergyOfElement(Water);
+                    b.deal_scaled_damage(
+                        0,
+                        20,
+                        DamageScale::ZoneCount(Actor, PickZone::Discard, basic_water),
+                        false,
+                    );
+                    // The public discard pick clamps its mandatory quota to all available matches.
+                    pick(
+                        b,
+                        PickZone::Discard,
+                        basic_water,
+                        u8::MAX,
+                        u8::MAX,
+                        PickDest::ActorDeck,
+                        true,
+                    );
+                    b.when(Condition::LastCountPositive, |b| {
+                        b.shuffle_deck(Actor);
+                    });
+                })?,
+                attack(EnergyCost::single(Water, 2, 1), 130, |b| {
+                    b.deal_active_damage(130).discard_host_energy_by_units(2);
+                })?,
+            ],
+            ..CardDraft::default()
+        },
+        ("SCR", "32") => CardDraft {
+            weakness: Some(Metal),
+            retreat: 2,
+            attacks: vec![
+                attack(water, 0, |b| {
+                    b.deal_scaled_damage(0, 40, DamageScale::HostEnergyOfElement(None), false);
+                })?,
+                attack(
+                    EnergyCost::triple(Water, 1, Psychic, 1, Metal, 1, 0),
+                    0,
+                    |b| {
+                        b.top_deck_pick_to(
+                            20,
+                            0,
+                            20,
+                            CardFilter::AnyEnergy,
+                            TopDeckRest::ShuffleIntoDeck,
+                            true,
+                            PickDest::AttachToChosenActorSlots,
+                        );
+                    },
+                )?,
+            ],
+            ..CardDraft::default()
+        },
         _ => return Ok(None),
     };
     Ok(Some(draft))
@@ -432,24 +688,35 @@ mod tests {
 
     impl Game {
         fn new(board: &Board<'_>, hand: &[Card], top: &[Card]) -> Self {
+            Self::with_piles(board, [hand, &[]], &[], top)
+        }
+
+        fn with_piles(
+            board: &Board<'_>,
+            hands: [&[Card]; 2],
+            discard: &[Card],
+            top: &[Card],
+        ) -> Self {
             let filler = named("Psychic Energy");
             let mut prizes = [filler; 6];
             prizes[0] = named("Snorunt");
-            let piles = |slots: &[SettledBoardSlot<'_>], hand: &[Card], top: &[Card]| {
-                let mut cards: Vec<_> = slots
-                    .iter()
-                    .flat_map(|s| s.root.iter().chain(s.attached_energy))
-                    .chain(hand)
-                    .chain(&prizes)
-                    .map(|c| c.0)
-                    .collect();
-                let mut draw = top.to_vec();
-                draw.resize(60 - cards.len(), filler);
-                cards.extend(draw.iter().map(|c| c.0));
-                (cards, draw)
-            };
-            let (ours, draw) = piles(&board[..OPP], hand, top);
-            let (theirs, opp_draw) = piles(&board[OPP..], &[], &[]);
+            let piles =
+                |slots: &[SettledBoardSlot<'_>], hand: &[Card], discard: &[Card], top: &[Card]| {
+                    let mut cards: Vec<_> = slots
+                        .iter()
+                        .flat_map(|s| s.root.iter().chain(s.attached_energy))
+                        .chain(hand)
+                        .chain(discard)
+                        .chain(&prizes)
+                        .map(|c| c.0)
+                        .collect();
+                    let mut draw = top.to_vec();
+                    draw.resize(60 - cards.len(), filler);
+                    cards.extend(draw.iter().map(|c| c.0));
+                    (cards, draw)
+                };
+            let (ours, draw) = piles(&board[..OPP], hands[0], discard, top);
+            let (theirs, opp_draw) = piles(&board[OPP..], hands[1], &[], &[]);
             let pool = compile_standard_card_pool().unwrap();
             let spec = MatchSpec::with_programs(
                 FormatConfig::STANDARD_2026_02,
@@ -473,8 +740,8 @@ mod tests {
                 stadium_partner: None,
                 second_attack_only: false,
                 board_slots: board,
-                hand: [hand, &[]],
-                discard: [&[]; 2],
+                hand: hands,
+                discard: [discard, &[]],
                 lost: [&[]; 2],
                 deck: [&draw, &opp_draw],
                 prizes: [&prizes; 2],
@@ -498,6 +765,10 @@ mod tests {
 
         fn choose(&mut self, card: Card) {
             self.act(Action::ChooseCardDef { def_id: card.0 });
+        }
+
+        fn target(&mut self, slot: usize) {
+            self.act(Action::ChooseSlot { slot: slot as u8 });
         }
 
         fn shuffle(&mut self) {
@@ -533,7 +804,12 @@ mod tests {
                 .iter()
                 .flatten()
                 .map(|attack| attack.program)
-                .chain(def.ability.iter().map(|ability| ability.program));
+                .chain(
+                    def.ability
+                        .iter()
+                        .chain(&def.stadium_ability)
+                        .map(|ability| ability.program),
+                );
             assert!(
                 programs.all(|pid| verify_program(&pool.programs[pid.unwrap().0 as usize]).is_ok())
             );
@@ -555,6 +831,9 @@ mod tests {
         let def = |set, number| &pool.card_defs[printing(set, number).0.0 as usize];
         assert_ne!(printing("TWM", "56"), printing("CRI", "20"));
         for (evo, base) in [
+            (("ASC", "47"), ("ASC", "46")),
+            (("POR", "21"), ("POR", "20")),
+            (("TWM", "106"), ("CRI", "21")),
             (("CRI", "21"), ("TWM", "56")),
             (("CRI", "21"), ("CRI", "20")),
             (("CRI", "22"), ("CRI", "21")),
@@ -824,6 +1103,274 @@ mod tests {
         game.choose(water);
         game.act(Action::ChooseSlot { slot: OPP as u8 });
         assert_eq!(game.damage(OPP), 60);
+    }
+
+    #[test]
+    fn froslass_counts_only_the_opposing_hand_and_sleep_reaches_checkup() {
+        let water = named("Water Energy");
+        let energy = [water; 3];
+        let slots = board(printing("ASC", "47"), &energy, named("Mega Greninja ex"));
+        for n in [0, 3] {
+            let mut game = Game::with_piles(&slots, [&energy[..1], &energy[..n]], &[], &[]);
+            game.attack(0);
+            assert_eq!(game.damage(OPP), n as u16 * 50);
+        }
+        for flip in [0, 1] {
+            let mut game = Game::new(&slots, &[], &[]);
+            game.attack(1);
+            assert_eq!(game.damage(OPP), 150);
+            assert_eq!(
+                game.view().board[OPP].as_ref().unwrap().special_conditions,
+                COND_ASLEEP
+            );
+            game.state.apply_chance(&game.spec, flip).unwrap();
+            assert_eq!(
+                game.view().board[OPP].as_ref().unwrap().special_conditions,
+                if flip == 0 { COND_ASLEEP } else { 0 }
+            );
+        }
+    }
+
+    #[test]
+    fn starmie_targets_only_the_bench_and_its_beam_bypasses_weakness_and_reduction() {
+        let starmie = printing("POR", "21");
+        let energy = [named("Water Energy"); 3];
+        let mut slots = board(starmie, &energy, starmie);
+        let mut alone = Game::new(&slots, &[], &[]);
+        alone.attack(0);
+        assert_eq!(alone.damage(OPP), 120);
+        assert_eq!(alone.view().active_seat, Seat::P1);
+
+        slots[OPP + 1] = slot(named("Volcanion ex"), &[]);
+        slots[OPP + 2] = slot(printing("SCR", "32"), &[]);
+        for (target, expected) in [(OPP + 1, 50), (OPP + 2, 0)] {
+            let mut game = Game::new(&slots, &[], &[]);
+            game.attack(0);
+            assert_eq!(game.view().legal_actions.len(), 2);
+            assert!(
+                !game
+                    .view()
+                    .legal_actions
+                    .contains(&Action::ChooseSlot { slot: OPP as u8 })
+            );
+            game.target(target);
+            assert_eq!(game.damage(OPP), 120);
+            assert_eq!(game.damage(target), expected);
+        }
+        let lab = printing("TEF", "148");
+        for target in [named("Volcanion ex"), named("Genesect ex")] {
+            let mut game = Game::new(&board(starmie, &energy, target), &[lab], &[]);
+            game.act(Action::PlayTrainer { def_id: lab.0 });
+            game.attack(1);
+            assert_eq!(game.damage(OPP), 210);
+        }
+    }
+
+    #[test]
+    fn greninja_commits_to_a_private_search_before_seeing_the_deck() {
+        let water = [named("Water Energy")];
+        let slots = board(printing("TWM", "106"), &water, named("Mega Greninja ex"));
+        let fetch = named("Surfing Beach");
+        for search in [false, true] {
+            let mut game = Game::new(&slots, &[], &[fetch]);
+            game.attack(0);
+            assert_eq!(game.damage(OPP), 170);
+            assert!(game.view().own_deck_known_multiset.is_empty());
+            game.act(Action::ChooseCount {
+                count: u8::from(search),
+            });
+            if search {
+                assert!(!game.view().legal_actions.contains(&Action::Done));
+                game.choose(fetch);
+                game.shuffle();
+                assert_eq!(game.view().own_hand, [fetch.0]);
+                assert!(
+                    game.state
+                        .player_view(&game.spec, Seat::P1)
+                        .opp_revealed_hand
+                        .is_empty()
+                );
+            } else {
+                assert!(game.view().own_hand.is_empty());
+                assert!(game.view().own_deck_known_multiset.is_empty());
+            }
+            assert_eq!(game.view().active_seat, Seat::P1);
+        }
+    }
+
+    #[test]
+    fn barrage_pays_two_units_and_hits_distinct_available_targets() {
+        let greninja = printing("TWM", "106");
+        let double = named("Neo Upper Energy");
+        let energy = [named("Water Energy"), double];
+        for bench in [None, Some(named("Mega Kangaskhan ex")), Some(greninja)] {
+            let mut slots = board(greninja, &energy, named("Mega Kangaskhan ex"));
+            if let Some(card) = bench {
+                slots[OPP + 1] = slot(card, &[]);
+            }
+            let mut game = Game::new(&slots, &[], &[]);
+            game.attack(1);
+            game.target(OPP);
+            if let Some(card) = bench {
+                assert_eq!(
+                    game.view().legal_actions,
+                    [Action::ChooseSlot {
+                        slot: (OPP + 1) as u8
+                    }]
+                );
+                game.target(OPP + 1);
+                assert_eq!(game.damage(OPP + 1), if card == greninja { 0 } else { 120 });
+            }
+            assert_eq!(game.damage(OPP), 240);
+            assert!(game.view().own_discard.is_empty());
+            game.choose(double);
+            game.act(Action::Done);
+            assert_eq!(game.view().own_discard, [double.0]);
+            assert_eq!(game.view().active_seat, Seat::P1);
+        }
+    }
+
+    #[test]
+    fn surfing_beach_requires_two_water_creatures_and_allows_each_player_one_switch() {
+        let beach = printing("MEG", "129");
+        let water = named("Staryu");
+        let other = named("Grookey");
+        let activate = Action::USE_STADIUM_ABILITY;
+        for (active, reserve) in [(other, water), (water, other), (water, water)] {
+            let mut slots = board(active, &[], named("Snorunt"));
+            slots[1] = slot(reserve, &[]);
+            slots[2] = slot(other, &[]);
+            slots[OPP + 1] = slot(water, &[]);
+            let mut game = Game::new(&slots, &[beach], &[]);
+            game.act(Action::PlayTrainer { def_id: beach.0 });
+            let usable = active == water && reserve == water;
+            assert_eq!(game.view().legal_actions.contains(&activate), usable);
+            if usable {
+                game.act(activate);
+                assert_eq!(game.view().legal_actions, [Action::ChooseSlot { slot: 1 }]);
+                game.target(1);
+                assert!(!game.view().legal_actions.contains(&activate));
+                game.act(Action::EndTurn);
+                game.act(activate);
+                game.target(OPP + 1);
+                assert_eq!(
+                    game.view().board[OPP].as_ref().unwrap().root_def,
+                    Some(water.0)
+                );
+                assert!(
+                    !game
+                        .state
+                        .legal_actions(&game.spec)
+                        .as_slice()
+                        .contains(&activate)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn kyogre_recovers_every_basic_water_and_discards_two_host_energy() {
+        let water = named("Water Energy");
+        let special = named("Neo Upper Energy");
+        let psychic = named("Psychic Energy");
+        let energy = [water, water, psychic];
+        let slots = board(printing("MEG", "34"), &energy, named("Mega Greninja ex"));
+        for n in [0, 3] {
+            let mut discard = vec![special, psychic];
+            discard.extend(vec![water; n]);
+            let mut game = Game::with_piles(&slots, [&[]; 2], &discard, &[]);
+            let deck_len = game.view().own_deck_len;
+            game.attack(0);
+            assert_eq!(game.damage(OPP), n as u16 * 20);
+            for _ in 0..n {
+                assert_eq!(
+                    game.view().legal_actions,
+                    [Action::ChooseCardDef { def_id: water.0 }]
+                );
+                game.choose(water);
+            }
+            if n > 0 {
+                game.shuffle();
+            }
+            assert_eq!(game.view().active_seat, Seat::P1);
+            assert_eq!(game.view().own_deck_len, deck_len + n as u8);
+            let mut remaining = [special.0, psychic.0];
+            remaining.sort();
+            assert_eq!(game.view().own_discard, remaining);
+        }
+        let mut game = Game::new(&slots, &[], &[]);
+        game.attack(1);
+        game.choose(psychic);
+        assert!(!game.view().legal_actions.contains(&Action::Done));
+        game.choose(water);
+        assert_eq!(game.damage(OPP), 130);
+        assert_eq!(
+            game.view().board[0].as_ref().unwrap().attached_energy,
+            [water.0]
+        );
+    }
+
+    #[test]
+    fn lapras_counts_units_and_distributes_any_energy_from_only_the_first_twenty() {
+        let lapras = printing("SCR", "32");
+        let water = named("Water Energy");
+        let metal = named("Metal Energy");
+        let psychic = named("Psychic Energy");
+        let special = named("Mist Energy");
+        let grass = named("Grass Energy");
+        let energy = [water, psychic, metal];
+        let mut slots = board(lapras, &energy, named("Mega Greninja ex"));
+        slots[1] = slot(named("Meganium"), &[]);
+        let doubled = [water, grass];
+        slots[0].attached_energy = &doubled;
+        let mut game = Game::new(&slots, &[], &[]);
+        assert!(
+            !game
+                .view()
+                .legal_actions
+                .contains(&Action::Attack { attack_idx: 1 })
+        );
+        game.attack(0);
+        assert_eq!(game.damage(OPP), 120);
+
+        slots[0].attached_energy = &energy;
+        let mon = named("Snorunt");
+        let mut top = [mon; 21];
+        top[0] = special;
+        top[19] = metal;
+        top[20] = grass;
+        for distribute in [false, true] {
+            let mut game = Game::new(&slots, &[], &top);
+            let len = game.view().own_deck_len;
+            game.attack(1);
+            assert_eq!(game.view().own_revealed.len(), 20);
+            for ineligible in [mon, grass] {
+                assert!(!game.view().legal_actions.contains(&Action::ChooseCardDef {
+                    def_id: ineligible.0
+                }));
+            }
+            if distribute {
+                game.choose(special);
+                game.target(1);
+                game.choose(metal);
+                game.target(0);
+                assert_eq!(
+                    game.view().board[1].as_ref().unwrap().attached_energy,
+                    [special.0]
+                );
+                assert_eq!(
+                    game.view().board[0].as_ref().unwrap().attached_energy.len(),
+                    4
+                );
+            }
+            game.act(Action::Done);
+            game.shuffle();
+            assert_eq!(
+                game.view().own_deck_len,
+                len - if distribute { 2 } else { 0 }
+            );
+            assert!(game.view().own_discard.is_empty());
+        }
     }
 
     #[test]

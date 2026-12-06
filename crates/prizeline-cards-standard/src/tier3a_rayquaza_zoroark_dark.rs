@@ -2,14 +2,15 @@
 
 use crate::{
     CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry,
-    author::{CardDraft, ability, attack, pick, prog, trigger},
-    traits::{TRAIT_MEGA, TRAIT_N},
+    author::{CardDraft, ability, attack, pick, plain_attack, prog, trigger},
+    traits::{TRAIT_ANCIENT, TRAIT_HIDE_N_SNEAK, TRAIT_MEGA, TRAIT_N},
 };
 use prizeline_core::{
-    BoardFilter, CardFilter, Condition, Element, EnergyCost, PassiveEffect, PickDest, PickZone,
+    BoardFilter, COND_POISONED, CardFilter, Condition, Element, EnergyCost, PassiveEffect,
+    PickDest, PickZone,
     RelSeat::{Actor, Opponent},
     TriggerKind,
-    bytecode::{DamageScale, TopDeckRest},
+    bytecode::{DamageScale, HostLockKind, TopDeckRest},
 };
 use prizeline_dsl::{
     BuildError, CardSupertype, CreatureStage, EffectCategory as Effect, ElementType, RulingRef,
@@ -71,6 +72,33 @@ const LEFT: StandardCardEntry = StandardCardEntry {
     ),
 };
 
+const PECHARUNT: StandardCardEntry = StandardCardEntry {
+    canonical_name: "Pecharunt",
+    canonical_set: "SVP",
+    canonical_number: "149",
+    supertype: CardSupertype::Creature,
+    stage: Some(CreatureStage::Basic),
+    trainer_kind: None,
+    energy_kind: None,
+    element: Some(ElementType::Darkness),
+    hp: 80,
+    prize_value: 1,
+    trait_mask: 0,
+    has_rule_box: false,
+    is_tera: false,
+    is_ace_spec: false,
+    categories: &[
+        Effect::ActiveAttackDamage,
+        Effect::ApplySpecialCondition,
+        Effect::PlaceDamageCounters,
+        Effect::PlayRestrictionLock,
+    ],
+    provenance: verified(
+        "https://limitlesstcg.com/cards/SVP/149",
+        "While Active, increases the opposing Poison checkup by five counters. Its attack hits for 10, inflicts Poison and bars the defender from retreating on the following turn.",
+    ),
+};
+
 pub const ENTRIES: &[StandardCardEntry] = &[
     RAYQUAZA,
     LEFT,
@@ -125,6 +153,78 @@ pub const ENTRIES: &[StandardCardEntry] = &[
             "Subtract 60 after type adjustments when an opposing Mega hits a non-Mega wearer. Same mechanics: https://limitlesstcg.com/cards/DLR/127.",
         ),
         ..LEFT
+    },
+    PECHARUNT,
+    StandardCardEntry {
+        canonical_name: "Toxtricity",
+        canonical_set: "PFL",
+        canonical_number: "68",
+        stage: Some(CreatureStage::Stage1),
+        hp: 140,
+        categories: &[
+            Effect::DeckSearchAndShuffle,
+            Effect::PlaceDamageCounters,
+            Effect::ActiveAttackDamage,
+        ],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/PFL/68",
+            "Once per turn per copy, search for a Basic Darkness Energy for a friendly Darkness bench occupant. Shuffle, then give the recipient two counters if an attachment succeeded. Its attack hits for 100.",
+        ),
+        ..PECHARUNT
+    },
+    StandardCardEntry {
+        canonical_name: "N's Purrloin",
+        canonical_set: "JTG",
+        canonical_number: "96",
+        hp: 70,
+        trait_mask: TRAIT_N,
+        categories: &[
+            Effect::ActiveAttackDamage,
+            Effect::OpponentHandRevealDiscard,
+        ],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/JTG/96",
+            "After dealing 30, reveal the opposing hand. The attacking player selects one card to place beneath the opponent's deck.",
+        ),
+        ..PECHARUNT
+    },
+    StandardCardEntry {
+        canonical_name: "Brute Bonnet",
+        canonical_set: "TWM",
+        canonical_number: "118",
+        hp: 120,
+        trait_mask: TRAIT_ANCIENT,
+        categories: &[Effect::ApplySpecialCondition, Effect::ActiveAttackDamage],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/TWM/118",
+            "The first attack inflicts Poison. The second starts at 50 and gains another 50 per existing counter on the defender.",
+        ),
+        ..PECHARUNT
+    },
+    StandardCardEntry {
+        canonical_name: "Chi-Yu",
+        canonical_set: "PBL",
+        canonical_number: "59",
+        hp: 90,
+        categories: &[Effect::ActiveAttackDamage],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/PBL/59",
+            "Deal 20 below two counters on the attacker and 110 from two counters onward. Omit the Weakness adjustment and retain Resistance.",
+        ),
+        ..PECHARUNT
+    },
+    StandardCardEntry {
+        canonical_name: "Spiritomb",
+        canonical_set: "PBL",
+        canonical_number: "35",
+        element: Some(ElementType::Psychic),
+        hp: 60,
+        categories: &[Effect::PlaceDamageCounters],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/PBL/35",
+            "With at least thirteen Hide 'n' Sneak creatures in its owner's discard, select two distinct opposing creatures, or the sole target available. Bring each target's counter total to four times its previous value.",
+        ),
+        ..PECHARUNT
     },
 ];
 
@@ -268,6 +368,115 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
                 },
                 ..CardDraft::default()
             },
+            ("PFL", "68") => CardDraft {
+                evolves_from: Some("Toxel"),
+                weakness: Some(Fighting),
+                retreat: 2,
+                ability: Some(ability(None, false, |b| {
+                    let bench = BoardFilter::BenchOfElement(Darkness);
+                    b.preconditions([
+                        Condition::DeckNonEmpty(Actor),
+                        Condition::HasBoardMatching {
+                            seat: Actor,
+                            filter: bench,
+                        },
+                    ]);
+                    pick(
+                        b,
+                        PickZone::Deck,
+                        CardFilter::BasicEnergyOfElement(Darkness),
+                        0,
+                        1,
+                        PickDest::AttachToMatchingActorSlots(bench),
+                        true,
+                    );
+                    b.shuffle_deck(Actor).place_counters_on_selected_slot(2);
+                })?),
+                attacks: vec![plain_attack(EnergyCost::single(Darkness, 2, 1), 100)?],
+                ..CardDraft::default()
+            },
+            ("JTG", "96") => CardDraft {
+                weakness: Some(Grass),
+                retreat: 1,
+                attacks: vec![attack(EnergyCost::single(Darkness, 1, 1), 30, |b| {
+                    b.deal_active_damage(30).with_revealed_opp_hand(|b| {
+                        b.pick_from_zone(
+                            Opponent,
+                            PickZone::Hand,
+                            CardFilter::Any,
+                            1,
+                            1,
+                            false,
+                            PickDest::ZoneOwnerDeckBottom,
+                            false,
+                        );
+                    });
+                })?],
+                ..CardDraft::default()
+            },
+            ("TWM", "118") => CardDraft {
+                weakness: Some(Grass),
+                retreat: 3,
+                attacks: vec![
+                    attack(EnergyCost::single(Darkness, 1, 0), 0, |b| {
+                        b.apply_condition(Opponent, COND_POISONED);
+                    })?,
+                    attack(EnergyCost::single(Darkness, 3, 0), 50, |b| {
+                        b.deal_scaled_damage(50, 50, DamageScale::OppActiveDamageCounters, false);
+                    })?,
+                ],
+                ..CardDraft::default()
+            },
+            ("SVP", "149") => CardDraft {
+                weakness: Some(Fighting),
+                retreat: 1,
+                passive: PassiveEffect::ExtraPoisonCheckupWhileActive { counters: 5 },
+                attacks: vec![attack(EnergyCost::single(Darkness, 1, 1), 10, |b| {
+                    b.deal_active_damage(10)
+                        .apply_condition(Opponent, COND_POISONED)
+                        .apply_host_lock(HostLockKind::CantRetreatOppActive, 2);
+                })?],
+                ..CardDraft::default()
+            },
+            ("PBL", "59") => CardDraft {
+                weakness: Some(Grass),
+                retreat: 1,
+                attacks: vec![attack(EnergyCost::single(Darkness, 1, 0), 20, |b| {
+                    b.if_else(
+                        Condition::HostDamageCountersAtLeast(2),
+                        |b| {
+                            b.deal_active_damage_opts(110, false, true, false);
+                        },
+                        |b| {
+                            b.deal_active_damage_opts(20, false, true, false);
+                        },
+                    );
+                })?],
+                ..CardDraft::default()
+            },
+            ("PBL", "35") => CardDraft {
+                weakness: Some(Darkness),
+                resistance: Some(Fighting),
+                retreat: 1,
+                attacks: vec![attack(
+                    EnergyCost::single(Element::Psychic, 1, 0),
+                    0,
+                    |b| {
+                        b.when(
+                            Condition::HasZoneMatching {
+                                seat: Actor,
+                                zone: PickZone::Discard,
+                                filter: CardFilter::CreatureWithTrait(TRAIT_HIDE_N_SNEAK),
+                                min: 13,
+                            },
+                            |b| {
+                                b.multiply_opp_counters_with_min(2, 2, 4);
+                            },
+                        );
+                    },
+                )?],
+                ..CardDraft::default()
+            },
             _ => return Ok(None),
         };
         Ok(Some(draft))
@@ -325,13 +534,20 @@ mod tests {
             hand: &[Card],
             deck: &[Card],
         ) -> Self {
+            Self::with_zones(board, [hand, &[]], deck, &[])
+        }
+        fn with_zones(
+            board: &[SettledBoardSlot<'_>; MAX_BOARD_SLOTS],
+            hands: [&[Card]; 2],
+            deck: &[Card],
+            own_discard: &[Card],
+        ) -> Self {
             let filler = card("Psychic Energy");
             let prizes = [filler; 6];
             let opposing_deck = [filler; 6];
             let decks = [deck, &opposing_deck[..]];
-            let hands = [hand, &[]];
             let mut lists = [Vec::new(), Vec::new()];
-            let mut discards = [Vec::new(), Vec::new()];
+            let mut discards = [own_discard.to_vec(), Vec::new()];
             for (seat, slots) in [&board[..THEM], &board[THEM..]].into_iter().enumerate() {
                 let list = &mut lists[seat];
                 for slot in slots {
@@ -352,7 +568,7 @@ mod tests {
                         .map(|card| card.0),
                 );
                 discards[seat].resize(60 - list.len(), filler);
-                list.resize(60, filler.0);
+                list.extend(discards[seat].iter().map(|card| card.0));
             }
             let pool = compile_standard_card_pool().unwrap();
             let spec = MatchSpec::with_programs(
@@ -489,6 +705,217 @@ mod tests {
                 count: 5
             })
         );
+    }
+
+    #[test]
+    fn sinister_surge_selects_energy_before_host_and_counts_only_successful_attachments() {
+        let mut b = board("Toxtricity", "Mega Rayquaza ex");
+        let toxin_base = [card("Toxel")];
+        b[0].under_evolutions = &toxin_base;
+        b[1] = slot("N's Reshiram");
+        let deck = ["Darkness Energy", "Fire Energy", "Ignition Energy"].map(card);
+        let surge = Action::UseAbility { slot: 0 };
+        assert!(!Game::new(&b, &[], &deck).legal(surge));
+        b[2] = slot("Toxel");
+        b[3] = slot("Toxtricity");
+        b[3].under_evolutions = &toxin_base;
+        assert!(!Game::new(&b, &[], &[]).legal(surge));
+        let mut g = Game::new(&b, &[], &deck);
+        assert_eq!(
+            g.spec.def(id("Toxtricity")).evolves_from_species,
+            Some(g.spec.def(id("Toxel")).species_id)
+        );
+        g.act(surge);
+        let pick_dark = Action::ChooseCardDef { def_id: deck[0].0 };
+        assert!(g.legal(pick_dark) && g.legal(Action::Done));
+        for other in &deck[1..] {
+            assert!(!g.legal(Action::ChooseCardDef { def_id: other.0 }));
+        }
+        g.act(pick_dark);
+        assert_eq!(
+            g.view().legal_actions,
+            [
+                Action::ChooseSlot { slot: 2 },
+                Action::ChooseSlot { slot: 3 }
+            ]
+        );
+        g.act(Action::ChooseSlot { slot: 2 });
+        assert_eq!(g.view().board[2].as_ref().unwrap().damage, 0);
+        g.chance();
+        let view = g.view();
+        let recipient = view.board[2].as_ref().unwrap();
+        assert_eq!(recipient.attached_energy, [deck[0].0]);
+        assert_eq!(recipient.damage, 20);
+        assert!(!g.legal(surge));
+        g.act(Action::UseAbility { slot: 3 });
+        assert_eq!(g.view().legal_actions, [Action::Done]);
+        g.act(Action::Done);
+        g.chance();
+        assert_eq!(g.view().own_deck_len, 2);
+        assert_eq!(g.view().board[2].as_ref().unwrap().damage, 20);
+        assert_eq!(g.view().board[3].as_ref().unwrap().damage, 0);
+        let energy = [
+            card("Darkness Energy"),
+            card("Darkness Energy"),
+            card("Fire Energy"),
+        ];
+        b[0].attached_energy = &energy;
+        let mut g = Game::new(&b, &[], &[]);
+        g.act(Action::Attack { attack_idx: 0 });
+        assert_eq!(g.view().board[THEM].as_ref().unwrap().damage, 100);
+    }
+
+    #[test]
+    fn thieving_swipe_requires_one_revealed_card_and_preserves_its_known_bottom_position() {
+        let mut b = board("N's Purrloin", "Mega Rayquaza ex");
+        let energy = ["Darkness Energy", "Fire Energy"].map(card);
+        b[0].attached_energy = &energy;
+        let opp_hand = ["Blowtorch", "Custom Vest"].map(card);
+        let mut g = Game::with_zones(&b, [&[], &opp_hand], &[], &[]);
+        g.act(Action::Attack { attack_idx: 0 });
+        let mut revealed = opp_hand.map(|c| c.0);
+        revealed.sort();
+        assert_eq!(g.view().opp_revealed_hand, revealed);
+        assert!(!g.legal(Action::Done));
+        g.act(Action::ChooseCardDef {
+            def_id: opp_hand[0].0,
+        });
+        let v = g.view();
+        assert_eq!(v.board[THEM].as_ref().unwrap().damage, 30);
+        // The defender has since drawn one card to begin their turn.
+        assert_eq!(v.opp_hand_len, 2);
+        assert_eq!(
+            v.opp_deck_known_bottom_groups,
+            [(5, 1, vec![opp_hand[0].0])]
+        );
+        assert!(!v.opp_discard.contains(&opp_hand[0].0));
+        let mut g = Game::new(&b, &[], &[]);
+        g.act(Action::Attack { attack_idx: 0 });
+        assert_eq!(g.view().opp_deck_len, 5);
+        assert_eq!(g.view().board[THEM].as_ref().unwrap().damage, 30);
+    }
+
+    #[test]
+    fn brute_bonnet_poisons_or_scales_from_the_defenders_existing_counters() {
+        let mut b = board("Brute Bonnet", "Mega Rayquaza ex");
+        let energy = [card("Darkness Energy"); 3];
+        b[0].attached_energy = &energy[..1];
+        b[0].damage = 30;
+        let mut g = Game::new(&b, &[], &[]);
+        assert!(!g.legal(Action::Attack { attack_idx: 1 }));
+        g.act(Action::Attack { attack_idx: 0 });
+        let v = g.view();
+        let defender = v.board[THEM].as_ref().unwrap();
+        assert_eq!(
+            (defender.damage, defender.special_conditions),
+            (10, COND_POISONED)
+        );
+        b[0].attached_energy = &energy;
+        for (prior, total) in [(0, 50), (20, 170)] {
+            b[THEM].damage = prior;
+            let mut g = Game::new(&b, &[], &[]);
+            g.act(Action::Attack { attack_idx: 1 });
+            assert_eq!(g.view().board[THEM].as_ref().unwrap().damage, total);
+        }
+    }
+
+    #[test]
+    fn pecharunt_increases_only_opposing_poison_while_active_and_locks_one_turn_of_retreat() {
+        let mut b = board("Pecharunt", "Mega Rayquaza ex");
+        let energy = ["Darkness Energy", "Psychic Energy"].map(card);
+        b[0].attached_energy = &energy;
+        b[0].special_conditions = COND_POISONED;
+        b[THEM].attached_energy = &energy;
+        b[THEM + 1] = slot("Toxel");
+        let retreat = Action::Retreat {
+            bench_slot: (THEM + 1) as u8,
+        };
+        let mut g = Game::new(&b, &[], &energy);
+        g.act(Action::Attack { attack_idx: 0 });
+        let v = g.view();
+        assert_eq!(v.board[0].as_ref().unwrap().damage, 10);
+        let defender = v.board[THEM].as_ref().unwrap();
+        assert_eq!(
+            (defender.damage, defender.special_conditions),
+            (70, COND_POISONED)
+        );
+        assert!(!g.legal(retreat));
+        g.act(Action::EndTurn);
+        g.act(Action::EndTurn);
+        assert!(g.legal(retreat));
+        b[1] = slot("Pecharunt");
+        b[0] = slot("Brute Bonnet");
+        b[THEM].special_conditions = COND_POISONED;
+        let mut g = Game::new(&b, &[], &energy);
+        g.act(Action::EndTurn);
+        assert_eq!(g.view().board[THEM].as_ref().unwrap().damage, 10);
+        assert!(g.legal(retreat));
+    }
+
+    #[test]
+    fn chi_yu_shares_species_and_ignores_weakness_on_both_sides_of_its_threshold() {
+        let mut b = board("Chi-Yu", "Dhelmise");
+        let chi_yu = printing("PBL", "59");
+        b[0].root = Some((chi_yu, 0));
+        let energy = [card("Darkness Energy")];
+        b[0].attached_energy = &energy;
+        for (prior, expected) in [(0, 20), (10, 20), (20, 110), (30, 110)] {
+            b[0].damage = prior;
+            let mut g = Game::new(&b, &[], &[]);
+            assert_eq!(
+                g.spec.def(chi_yu).species_id,
+                g.spec.def(printing("TWM", "39")).species_id
+            );
+            assert_eq!(g.spec.def(id("Dhelmise")).weakness, Some(Element::Darkness));
+            g.act(Action::Attack { attack_idx: 0 });
+            assert_eq!(g.view().board[THEM].as_ref().unwrap().damage, expected);
+        }
+        let mut g = Game::new(&b, &[], &[]);
+        // Synthetic defender isolates Resistance, which the printed attack retains.
+        g.spec.card_defs[id("Dhelmise").0 as usize].resistance = Some(Element::Darkness);
+        g.act(Action::Attack { attack_idx: 0 });
+        assert_eq!(g.view().board[THEM].as_ref().unwrap().damage, 80);
+    }
+
+    #[test]
+    fn spiritomb_checks_the_discard_threshold_and_requires_distinct_targets() {
+        let mut b = board("Spiritomb", "Mega Rayquaza ex");
+        let energy = [card("Psychic Energy")];
+        b[0].attached_energy = &energy;
+        b[THEM].damage = 30;
+        b[THEM + 1] = slot("Brute Bonnet");
+        b[THEM + 1].damage = 20;
+        b[THEM + 2] = slot("Toxel");
+        let discard: Vec<_> = ["Shuppet", "Poltchageist", "Banette", "Sinistcha"]
+            .into_iter()
+            .cycle()
+            .take(13)
+            .map(card)
+            .collect();
+        let mut g = Game::with_zones(&b, [&[], &[]], &[], &discard[..12]);
+        g.act(Action::Attack { attack_idx: 0 });
+        assert_eq!(g.view().board[THEM].as_ref().unwrap().damage, 30);
+        assert_eq!(g.view().opp_deck_len, 5);
+        let mut g = Game::with_zones(&b, [&[], &[]], &[], &discard);
+        g.act(Action::Attack { attack_idx: 0 });
+        let active = Action::ChooseSlot { slot: THEM as u8 };
+        assert!(!g.legal(Action::Done));
+        g.act(active);
+        assert!(!g.legal(active) && !g.legal(Action::Done));
+        g.act(Action::ChooseSlot {
+            slot: (THEM + 1) as u8,
+        });
+        let v = g.view();
+        assert_eq!(v.board[THEM].as_ref().unwrap().damage, 120);
+        assert_eq!(v.board[THEM + 1].as_ref().unwrap().damage, 80);
+        assert_eq!(v.board[THEM + 2].as_ref().unwrap().damage, 0);
+        b[THEM + 1] = SettledBoardSlot::default();
+        b[THEM + 2] = SettledBoardSlot::default();
+        let mut g = Game::with_zones(&b, [&[], &[]], &[], &discard);
+        g.act(Action::Attack { attack_idx: 0 });
+        g.act(active);
+        assert_eq!(g.view().board[THEM].as_ref().unwrap().damage, 120);
+        assert_eq!(g.view().opp_deck_len, 5);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! Limitless pages and the February 2026 official rules.
 
 use crate::author::{CardDraft, ability, attack, cost_c, pick, plain_attack, prog};
-use crate::traits::TRAIT_FESTIVAL;
+use crate::traits::{TRAIT_FESTIVAL, TRAIT_MEGA};
 use crate::{CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry};
 use prizeline_core::bytecode::{DamageScale, TopDeckRest};
 use prizeline_core::{
@@ -171,6 +171,68 @@ pub const ENTRIES: &[StandardCardEntry] = &[
         ),
         ..GRASS
     },
+    StandardCardEntry {
+        canonical_name: "Mega Meganium ex",
+        canonical_set: "ASC",
+        canonical_number: "10",
+        stage: Some(CreatureStage::Stage2),
+        hp: 360,
+        has_rule_box: true,
+        prize_value: 3,
+        trait_mask: TRAIT_MEGA,
+        provenance: verified(
+            "https://limitlesstcg.com/cards/ASC/10",
+            "Three Colorless pay for 70 damage plus 50 per Grass unit on the attacker.",
+        ),
+        ..GRASS
+    },
+    StandardCardEntry {
+        canonical_name: "Kakuna",
+        canonical_set: "CRI",
+        canonical_number: "2",
+        stage: Some(CreatureStage::Stage1),
+        hp: 80,
+        categories: &[
+            EffectCategory::ActiveAttackDamage,
+            EffectCategory::ContinuousStatModifier,
+        ],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/CRI/2",
+            "Reduce incoming attack damage by 20 after type modifiers. A single Grass pays for 20 damage.",
+        ),
+        ..GRASS
+    },
+    StandardCardEntry {
+        canonical_name: "Beedrill ex",
+        canonical_set: "CRI",
+        canonical_number: "3",
+        stage: Some(CreatureStage::Stage2),
+        hp: 310,
+        has_rule_box: true,
+        prize_value: 2,
+        provenance: verified(
+            "https://limitlesstcg.com/cards/CRI/3",
+            "One Grass pays for 110 damage per friendly Beedrill or Beedrill ex in play, including the attacker.",
+        ),
+        ..GRASS
+    },
+    StandardCardEntry {
+        canonical_name: "Rabsca",
+        canonical_set: "TEF",
+        canonical_number: "24",
+        stage: Some(CreatureStage::Stage1),
+        hp: 70,
+        categories: &[
+            EffectCategory::ActiveAttackDamage,
+            EffectCategory::PreventBenchAttackDamage,
+            EffectCategory::PreventBenchCounters,
+        ],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/TEF/24",
+            "Opposing attacks cannot damage or apply effects to the friendly Bench. For one Grass, deal 10 plus 30 per Energy unit on the defender.",
+        ),
+        ..GRASS
+    },
 ];
 
 const fn alias(
@@ -201,6 +263,13 @@ pub const PRINTING_ALIASES: &[PrintingAlias] = &[
     alias("SCR", "171", "SCR", "132"),
     alias("SFA", "65", "SFA", "6"),
 ];
+
+// The compiler assigns species IDs from each name's first printing. An absent
+// species resolves to zero, which belongs to no creature in the Standard pool.
+fn beedrill_filter(lookup: impl Fn(&str) -> Option<prizeline_core::CardDefId>) -> BoardFilter {
+    let species = |name| lookup(name).map_or(0, |id| id.0 + 1);
+    BoardFilter::TwoSpecies(species("Beedrill"), species("Beedrill ex"))
+}
 
 pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildError>> {
     use Element::Grass;
@@ -315,6 +384,36 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
                     b.deal_active_damage(220).self_attack_damage(30);
                 })?],
                 ..creature(3, None)
+            },
+            ("ASC", "10") => CardDraft {
+                attacks: vec![attack(cost_c(3), 70, |b| {
+                    b.deal_scaled_damage(
+                        70,
+                        50,
+                        DamageScale::HostEnergyOfElement(Some(Grass)),
+                        false,
+                    );
+                })?],
+                ..creature(2, Some("Bayleef"))
+            },
+            ("CRI", "2") => CardDraft {
+                passive: PassiveEffect::DamageReductionFromAttacks { amount: 20 },
+                attacks: vec![plain_attack(leaf, 20)?],
+                ..creature(3, Some("Weedle"))
+            },
+            ("CRI", "3") => CardDraft {
+                attacks: vec![attack(leaf, 0, |b| {
+                    let bees = beedrill_filter(crate::worlds_2026::card_def_id);
+                    b.deal_scaled_damage(0, 110, DamageScale::BoardCount(Actor, bees), false);
+                })?],
+                ..creature(1, Some("Kakuna"))
+            },
+            ("TEF", "24") => CardDraft {
+                passive: PassiveEffect::PreventBenchDamageAndEffectsAll,
+                attacks: vec![attack(leaf, 10, |b| {
+                    b.deal_scaled_damage(10, 30, DamageScale::OppActiveAttachedEnergy, false);
+                })?],
+                ..creature(1, Some("Rellor"))
             },
             _ => return Ok(None),
         }))
@@ -541,6 +640,197 @@ mod tests {
         assert_eq!(def("TWM", "18").trait_mask, TRAIT_FESTIVAL);
         assert_eq!(def("SCR", "14").prize_value, 2);
         assert!(def("SCR", "14").has_rule_box && !def("SCR", "14").is_tera);
+    }
+
+    #[test]
+    fn wave_five_evolutions_match_printed_stats_costs_and_rule_boxes() {
+        let pool = compile_standard_card_pool().unwrap();
+        let grass = EnergyCost::single(Element::Grass, 1, 0);
+        for (set, number, base, stage, hp, retreat, prizes, traits, cost) in [
+            (
+                "ASC",
+                "10",
+                "Bayleef",
+                prizeline_core::Stage::Stage2,
+                360,
+                2,
+                3,
+                TRAIT_MEGA,
+                cost_c(3),
+            ),
+            (
+                "CRI",
+                "2",
+                "Weedle",
+                prizeline_core::Stage::Stage1,
+                80,
+                3,
+                1,
+                0,
+                grass,
+            ),
+            (
+                "CRI",
+                "3",
+                "Kakuna",
+                prizeline_core::Stage::Stage2,
+                310,
+                1,
+                2,
+                0,
+                grass,
+            ),
+            (
+                "TEF",
+                "24",
+                "Rellor",
+                prizeline_core::Stage::Stage1,
+                70,
+                1,
+                1,
+                0,
+                grass,
+            ),
+        ] {
+            let def = &pool.card_defs[printing(set, number).0 as usize];
+            let parent = &pool.card_defs[card(base).0.0 as usize];
+            assert_eq!(
+                (def.evolves_from_species, def.stage),
+                (Some(parent.species_id), Some(stage))
+            );
+            assert_eq!(
+                (def.hp, def.retreat_cost, def.prize_value),
+                (hp, retreat, prizes)
+            );
+            assert_eq!((def.has_rule_box, def.trait_mask), (prizes > 1, traits));
+            assert_eq!(
+                (def.element, def.weakness, def.resistance),
+                (Element::Grass, Some(Element::Fire), None)
+            );
+            assert_eq!(def.attacks[0].unwrap().cost, cost);
+            assert!(def.attacks[1].is_none());
+        }
+    }
+
+    #[test]
+    fn giant_bouquet_counts_only_grass_units_on_the_attacker() {
+        let grass = card("Grass Energy");
+        let water = card("Water Energy");
+        let off_type = [water; 3];
+        let mixed = [grass, water];
+        let wildcard = [(printing("TWM", "167"), 0), water, water];
+        let bench = [grass; 2];
+        let mut pos = Position::new(card("Mega Meganium ex"), &off_type);
+        pos.board[1] = slot(card("Meganium"), &bench);
+        pos.board[OPP].attached_energy = &bench;
+        for (attached, expected) in [(&off_type[..], 70), (&mixed[..], 170), (&wildcard[..], 120)] {
+            pos.board[0].attached_energy = attached;
+            let mut game = pos.game();
+            game.act(ATTACK);
+            assert_eq!(game.damage(OPP), expected);
+        }
+        pos.board[1] = slot(card("Tapu Bulu"), &bench);
+        pos.board[0].attached_energy = &mixed;
+        assert!(!pos.game().view().legal_actions.contains(&ATTACK));
+    }
+
+    #[test]
+    fn exoskeleton_reduces_damage_after_weakness_and_floors_at_zero() {
+        let fire = [card("Fire Energy")];
+        let mut pos = Position::new((printing("MEP", "38"), 0), &fire);
+        pos.board[OPP] = slot(card("Kakuna"), &[]);
+        let mut game = pos.game();
+        game.act(ATTACK);
+        assert_eq!(game.damage(OPP), 40); // 30 doubled for Fire weakness, then reduced by 20.
+
+        let grass = [card("Grass Energy")];
+        pos.board[0] = slot(card("Kakuna"), &grass);
+        let mut game = pos.game();
+        game.act(ATTACK);
+        assert_eq!(game.damage(OPP), 0);
+        pos.board[OPP] = slot(card("Hydrapple ex"), &[]);
+        pos.board[OPP + 1] = slot(card("Kakuna"), &[]);
+        let mut game = pos.game();
+        game.act(ATTACK);
+        assert_eq!(game.damage(OPP), 20);
+    }
+
+    #[test]
+    fn rumbling_bees_counts_friendly_matching_roots_including_the_attacker() {
+        let bee = card("Beedrill ex");
+        let grass = [card("Grass Energy")];
+        let mut pos = Position::new(bee, &grass);
+        pos.board[OPP + 1] = slot(bee, &[]);
+        pos.board[1] = slot(card("Kakuna"), &[]);
+        let mut game = pos.game();
+        game.act(ATTACK);
+        assert_eq!(game.damage(OPP), 110);
+
+        pos.board[2] = slot(bee, &[]);
+        let mut game = pos.game();
+        game.act(ATTACK);
+        assert_eq!(game.damage(OPP), 220);
+        assert!(game.spec.card_defs.iter().all(|def| def.species_id != 0));
+
+        // Synthetic catalog with an ordinary printing as well as the ex.
+        let names = ["Weedle", "Beedrill ex", "Kakuna", "Beedrill", "Beedrill ex"];
+        let both = beedrill_filter(|name| {
+            names
+                .iter()
+                .position(|&n| n == name)
+                .map(|i| CardDefId(i as u16))
+        });
+        assert_eq!(both, BoardFilter::TwoSpecies(4, 2));
+    }
+
+    #[test]
+    fn psychic_counts_units_on_the_defending_active_only() {
+        let grass = [card("Grass Energy")];
+        let mixed = [grass[0], card("Psychic Energy")];
+        let mut pos = Position::new(card("Rabsca"), &grass);
+        pos.board[OPP + 1] = slot(card("Meganium"), &grass);
+        for (attached, expected) in [(&[][..], 10), (&mixed[..], 100)] {
+            pos.board[OPP].attached_energy = attached;
+            let mut game = pos.game();
+            game.act(ATTACK);
+            assert_eq!(game.damage(OPP), expected);
+        }
+    }
+
+    #[test]
+    fn spherical_shield_covers_bench_attack_damage_and_effects_including_rule_boxes() {
+        let energy = [
+            card("Fire Energy"),
+            card("Psychic Energy"),
+            card("Grass Energy"),
+        ];
+        let mut pos = Position::new(card("Dartrix"), &energy);
+        let target = Action::ChooseSlot {
+            slot: (OPP + 1) as u8,
+        };
+        pos.board[OPP + 1] = slot(card("Beedrill ex"), &[]);
+        for (provider, snipe, counters) in [("Kakuna", 90, 60), ("Rabsca", 0, 0)] {
+            pos.board[OPP + 2] = slot(card(provider), &[]);
+            pos.board[0] = slot(card("Dartrix"), &energy);
+            let mut game = pos.game();
+            game.act(Action::Attack { attack_idx: 1 });
+            game.act(target);
+            assert_eq!(game.damage(OPP + 1), snipe);
+
+            pos.board[0] = slot(card("Dragapult ex"), &energy);
+            let mut game = pos.game();
+            game.act(Action::Attack { attack_idx: 1 });
+            for _ in 0..6 {
+                game.act(target);
+            }
+            assert_eq!((game.damage(OPP), game.damage(OPP + 1)), (200, counters));
+        }
+        // Ability effects still reach the Bench.
+        pos.board[1] = slot(card("Dusclops"), &[]);
+        let mut game = pos.game();
+        game.act(Action::UseAbility { slot: 1 });
+        game.act(target);
+        assert_eq!(game.damage(OPP + 1), 50);
     }
 
     #[test]
