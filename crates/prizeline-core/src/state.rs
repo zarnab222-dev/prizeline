@@ -897,13 +897,14 @@ impl MatchState {
 
     /// Consume one matching `BOTTOM_GROUP_MEMBER_PUBLIC` mark when a non-marked duplicate
     /// from the same partial bottom group is publicly discarded from deck, so physical copy
-    /// order never leaks into `opp_deck_known_bottom_groups`.
+    /// order never leaks into `opp_deck_known_bottom_groups` or prize-exclusion support.
     pub(crate) fn on_public_deck_pop(&mut self, spec: &MatchSpec, seat: Seat, cid: CardId) {
         let flags = self.cards[cid.0 as usize].flags;
         let gid = flags & BOTTOM_GROUP_ID_MASK;
         if gid == 0 || (flags & (BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC)) != 0 {
             return;
         }
+        let popped_np = self.cards[cid.0 as usize].reveal_mask & REVEAL_KNOWN_NOT_PRIZE;
         let target_def = spec.def_id_of(cid);
         let mut cur = self.piles[deck_pile(seat)].head;
         while cur != NONE_U8 {
@@ -913,13 +914,56 @@ impl MatchState {
                 && spec.def_id_of(CardId(cur)) == target_def
             {
                 row.flags &= !BOTTOM_GROUP_MEMBER_PUBLIC;
-                if self.header.turn > 0 {
-                    row.reveal_mask |= REVEAL_KNOWN_NOT_PRIZE;
-                }
+                row.reveal_mask = (row.reveal_mask & !REVEAL_KNOWN_NOT_PRIZE) | popped_np;
                 break;
             }
             cur = row.next;
         }
+    }
+
+    /// Consume one matching `REVEAL_PUBLIC` mark from another copy of the same `def_id`
+    /// in `hand_pile(seat)` when an unrevealed duplicate leaves hand into a public zone,
+    /// so physical hand order never leaks into `opp_revealed_hand` or prize support.
+    pub(crate) fn on_public_hand_pop(&mut self, spec: &MatchSpec, seat: Seat, cid: CardId) {
+        let popped_mask = self.cards[cid.0 as usize].reveal_mask;
+        if (popped_mask & REVEAL_PUBLIC) != 0 {
+            return;
+        }
+        let popped_np = popped_mask & REVEAL_KNOWN_NOT_PRIZE;
+        let target_def = spec.def_id_of(cid);
+        let mut cur = self.piles[hand_pile(seat)].head;
+        while cur != NONE_U8 {
+            let row = &mut self.cards[cur as usize];
+            if (row.reveal_mask & REVEAL_PUBLIC) != 0
+                && spec.def_id_of(CardId(cur)) == target_def
+            {
+                row.reveal_mask &= !REVEAL_PUBLIC;
+                row.reveal_mask = (row.reveal_mask & !REVEAL_KNOWN_NOT_PRIZE) | popped_np;
+                break;
+            }
+            cur = row.next;
+        }
+    }
+
+    /// Return `REVEAL_PUBLIC` iff `cid` (just popped from `deck_pile(seat)`) was
+    /// deterministically known to the opponent at its exact deck position.
+    pub(crate) fn deterministic_deck_pop_public(&self, seat: Seat, cid: CardId) -> u8 {
+        let row = self.cards[cid.0 as usize];
+        let gid = row.flags & BOTTOM_GROUP_ID_MASK;
+        if gid == 0 {
+            return row.reveal_mask & REVEAL_PUBLIC;
+        }
+        if (row.flags & BOTTOM_GROUP_PUBLIC) != 0 {
+            let mut cur = self.piles[deck_pile(seat)].head;
+            while cur != NONE_U8 {
+                if (self.cards[cur as usize].flags & BOTTOM_GROUP_ID_MASK) == gid {
+                    return 0;
+                }
+                cur = self.cards[cur as usize].next;
+            }
+            return REVEAL_PUBLIC;
+        }
+        0
     }
 
     /// Strip opponent-visible bottom-group tags for any group touched by a private deck pop,
@@ -2383,6 +2427,8 @@ impl MatchState {
         let mut bottom_tags = [0u8; MAX_CARDS];
         let mut bottom_pos = [0usize; MAX_CARDS];
         let mut n_bottom = 0usize;
+        let mut split_hidden = [CardId(0); MAX_CARDS];
+        let mut n_split = 0usize;
         let mut positions = [(CardId(0), 0u8, 0u8); MAX_CARDS];
         let mut ends = [0; MAX_PILES];
         let mut n = 0;
@@ -2398,11 +2444,18 @@ impl MatchState {
                         && (btag & BOTTOM_GROUP_ID_MASK) != 0
                         && (self.cards[card.0 as usize].owner == viewer as u8
                             || (btag & BOTTOM_GROUP_PUBLIC) != 0);
+                    let is_public_split = matches!(zone, Zone::Hand | Zone::TempReveal)
+                        && self.cards[card.0 as usize].owner != viewer as u8
+                        && (btag & BOTTOM_GROUP_ID_MASK) != 0
+                        && (btag & BOTTOM_GROUP_PUBLIC) != 0;
                     if is_known_bottom {
                         bottom_hidden[n_bottom] = card;
                         bottom_tags[n_bottom] = btag & BOTTOM_GROUP_ID_MASK;
                         bottom_pos[n_bottom] = n - 1;
                         n_bottom += 1;
+                    } else if is_public_split {
+                        split_hidden[n_split] = card;
+                        n_split += 1;
                     } else if zone == Zone::Deck
                         && self.cards[card.0 as usize].owner != viewer as u8
                         && (btag & BOTTOM_GROUP_ID_MASK) != 0
@@ -2418,6 +2471,16 @@ impl MatchState {
                 }
             }
             ends[i] = n;
+        }
+        if n_split > 1 {
+            split_hidden[..n_split].sort_unstable_by_key(|&c| (spec.def_id_of(c), c.0));
+            deterministic_shuffle(
+                &mut split_hidden[..n_split],
+                perm_seed.wrapping_add(11),
+                0xDEAD_BEEF,
+                RngDomain::DeckShuffle,
+                ctr,
+            );
         }
         // Shuffle each physically contiguous bottom-group run strictly within its own boundaries.
         let mut run_start = 0usize;
@@ -2672,6 +2735,7 @@ impl MatchState {
         }
         let mut replacements = hidden[..n_hidden].iter();
         let mut bottom_replacements = bottom_hidden[..n_bottom].iter();
+        let mut split_replacements = split_hidden[..n_split].iter();
         let mut start = 0;
         for (i, &(pile, zone)) in piles.iter().enumerate() {
             let mut idx = start;
@@ -2743,10 +2807,21 @@ impl MatchState {
                         && gid != 0
                         && (self.cards[original.0 as usize].owner == viewer as u8
                             || (bgroup & BOTTOM_GROUP_PUBLIC) != 0);
+                    let is_public_split = matches!(zone, Zone::Hand | Zone::TempReveal)
+                        && self.cards[original.0 as usize].owner != viewer as u8
+                        && gid != 0
+                        && (bgroup & BOTTOM_GROUP_PUBLIC) != 0;
                     if is_known_bottom {
                         let c = *bottom_replacements
                             .next()
                             .expect("one replacement per known-bottom position");
+                        let c_mask = self.cards[c.0 as usize].reveal_mask;
+                        let c_flags = self.cards[c.0 as usize].flags;
+                        (c, c_mask, c_flags)
+                    } else if is_public_split {
+                        let c = *split_replacements
+                            .next()
+                            .expect("one replacement per public-split position");
                         let c_mask = self.cards[c.0 as usize].reveal_mask;
                         let c_flags = self.cards[c.0 as usize].flags;
                         (c, c_mask, c_flags)
@@ -2757,13 +2832,23 @@ impl MatchState {
                         let strip_bits = REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_KNOWN_NOT_PRIZE;
                         let keep_not_prize = self.cards[c.0 as usize].reveal_mask
                             & (REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_KNOWN_NOT_PRIZE);
-                        (c, (mask & !strip_bits) | keep_not_prize, 0)
+                        let c_flags = if matches!(zone, Zone::Hand | Zone::TempReveal) {
+                            self.cards[c.0 as usize].flags
+                        } else {
+                            0
+                        };
+                        (c, (mask & !strip_bits) | keep_not_prize, c_flags)
                     }
                 } else {
                     (original, mask, bgroup)
                 };
-                self.cards[card.0 as usize].flags = if zone == Zone::Deck { out_group } else { 0 };
                 self.push_pile_back(pile, card, zone, out_mask);
+                self.cards[card.0 as usize].flags =
+                    if zone == Zone::Deck || matches!(zone, Zone::Hand | Zone::TempReveal) {
+                        out_group
+                    } else {
+                        0
+                    };
                 idx += 1;
             }
             start = end;

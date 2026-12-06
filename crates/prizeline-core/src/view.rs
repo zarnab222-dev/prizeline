@@ -546,7 +546,13 @@ impl MatchState {
             },
             own_pending_top: self.pending_top(spec, viewer).map(|c| spec.def_id_of(c)).collect(),
             own_deck_known_bottom_groups: self.known_deck_bottom_groups(spec, viewer, viewer),
-            own_pending_bottom: self.pile_defs_sorted(spec, crate::state::shuffle_buf_pile(viewer)),
+            own_pending_bottom: if self.phase() == Phase::AwaitChance
+                && self.header.chance_kind == crate::state::ChanceKind::ShuffleHandToBottom as u8
+            {
+                self.pile_defs_sorted(spec, crate::state::shuffle_buf_pile(viewer))
+            } else {
+                Vec::new()
+            },
             own_prizes_len: self.piles[prize_pile(viewer)].len,
             own_discard,
             own_lost,
@@ -556,7 +562,9 @@ impl MatchState {
             opp_deck_len: self.piles[deck_pile(opp)].len,
             opp_deck_known_top: self.known_deck_top(spec, opp, viewer).map(|c| spec.def_id_of(c)).collect(),
             opp_deck_known_bottom_groups: self.known_deck_bottom_groups(spec, opp, viewer),
-            opp_pending_bottom_revealed: {
+            opp_pending_bottom_revealed: if self.phase() == Phase::AwaitChance
+                && self.header.chance_kind == crate::state::ChanceKind::ShuffleHandToBottom as u8
+            {
                 let mut v = Vec::new();
                 let mut cur = self.piles[crate::state::shuffle_buf_pile(opp)].head;
                 while cur != NONE_U8 {
@@ -568,6 +576,8 @@ impl MatchState {
                 }
                 v.sort_unstable();
                 v
+            } else {
+                Vec::new()
             },
             opp_prizes_len: self.piles[prize_pile(opp)].len,
             opp_discard,

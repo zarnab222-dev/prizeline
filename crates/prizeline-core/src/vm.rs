@@ -1115,12 +1115,13 @@ impl MatchState {
                     let mut moved = 0u8;
                     for _ in 0..look {
                         if let Some(cid) = self.pop_pile_front(deck_pile(actor)) {
+                            let keep_pub = self.deterministic_deck_pop_public(actor, cid);
                             self.on_private_deck_pop(actor, cid);
                             self.push_pile_back(
                                 reveal_pile(actor),
                                 cid,
                                 Zone::TempReveal,
-                                reveal_bit_for(actor),
+                                reveal_bit_for(actor) | keep_pub,
                             );
                             moved = moved.saturating_add(1);
                         }
@@ -1129,15 +1130,17 @@ impl MatchState {
                         self.advance_vm_pc();
                     } else if moved == 1 {
                         if let Some(cid) = self.pop_pile_front(reveal_pile(actor)) {
+                            let keep_pub = self.cards[cid.0 as usize].reveal_mask & REVEAL_PUBLIC;
                             self.push_pile_back(
                                 hand_pile(actor),
                                 cid,
                                 Zone::Hand,
-                                reveal_bit_for(actor),
+                                reveal_bit_for(actor) | keep_pub,
                             );
                         }
                         self.advance_vm_pc();
                     } else {
+                        self.conceal_public_in_pile(reveal_pile(actor));
                         let top = self.top_frame_mut().expect("vm frame");
                         top.stage = 1;
                         self.header.chooser = actor as u8;
@@ -1498,19 +1501,27 @@ impl MatchState {
                 }
                 Instr::TopDeckPick {
                     look,
-                    min,
-                    filter,
+                    reveal_public,
                     ..
                 }
                 | Instr::BottomDeckPick {
                     look,
-                    min,
-                    filter,
+                    reveal_public,
                     ..
                 } => {
-                    self.top_frame_mut().expect("vm frame").flags[4] = 0;
                     let from_bottom = matches!(ins, Instr::BottomDeckPick { .. });
-                    let mut all_match = true;
+                    let is_private_hand_pick = !reveal_public
+                        && (from_bottom
+                            || matches!(
+                                ins,
+                                Instr::TopDeckPick {
+                                    dest: PickDest::ActorHand,
+                                    ..
+                                }
+                            ));
+                    self.top_frame_mut().expect("vm frame").flags[4] = 0;
+                    let mut popped_buf = [(CardId(0), 0u8, 0u8); MAX_CARDS];
+                    let mut n_popped = 0usize;
                     for _ in 0..look {
                         let popped = if from_bottom {
                             self.pop_pile_back(deck_pile(actor))
@@ -1520,37 +1531,94 @@ impl MatchState {
                         let Some(card) = popped else {
                             break;
                         };
-                        if !spec
-                            .def_of(card)
-                            .matches_filter_from(filter, self.vm_source_species(spec))
-                        {
-                            all_match = false;
+                        let r = self.cards[card.0 as usize];
+                        popped_buf[n_popped] = (card, r.reveal_mask, r.flags);
+                        n_popped += 1;
+                    }
+                    let mut was_pub = [false; MAX_CARDS];
+                    let mut n_pub = 0usize;
+                    for (i, &(_card, old_mask, old_flags)) in
+                        popped_buf[..n_popped].iter().enumerate()
+                    {
+                        let gid = old_flags & crate::state::BOTTOM_GROUP_ID_MASK;
+                        let pub_in_set = if gid == 0 {
+                            (old_mask & REVEAL_PUBLIC) != 0
+                        } else if (old_flags & crate::state::BOTTOM_GROUP_PUBLIC) != 0 {
+                            // Publicly known in the looked set iff the entire bottom group
+                            // was popped together (no remaining member left in deck).
+                            let mut cur = self.piles[deck_pile(actor)].head;
+                            let mut any_left = false;
+                            while cur != NONE_U8 {
+                                if (self.cards[cur as usize].flags
+                                    & crate::state::BOTTOM_GROUP_ID_MASK)
+                                    == gid
+                                {
+                                    any_left = true;
+                                    break;
+                                }
+                                cur = self.cards[cur as usize].next;
+                            }
+                            !any_left
+                        } else {
+                            false
+                        };
+                        was_pub[i] = pub_in_set;
+                        if pub_in_set {
+                            n_pub += 1;
                         }
+                    }
+                    let all_looked_public = n_popped > 0 && n_pub == n_popped;
+                    let split_mode = if is_private_hand_pick && n_popped > 1 {
+                        if all_looked_public {
+                            1u8
+                        } else if n_pub > 0 {
+                            2u8
+                        } else {
+                            0u8
+                        }
+                    } else {
+                        0u8
+                    };
+                    for (i, &(card, _, _)) in popped_buf[..n_popped].iter().enumerate() {
                         self.on_private_deck_pop(actor, card);
-                        // Keep the held cards in their original deck order so the
-                        // unpicked rest returns to the bottom unchanged. Preserve public
-                        // visibility on cards that were already publicly known on deck.
-                        let cur_pub = self.cards[card.0 as usize].reveal_mask & REVEAL_PUBLIC;
+                        let (mask, cflags) = if split_mode == 1 {
+                            (
+                                reveal_bit_for(actor) | crate::state::REVEAL_KNOWN_NOT_PRIZE,
+                                1u8 | crate::state::BOTTOM_GROUP_PUBLIC,
+                            )
+                        } else if split_mode == 2 {
+                            if was_pub[i] {
+                                (
+                                    reveal_bit_for(actor) | crate::state::REVEAL_KNOWN_NOT_PRIZE,
+                                    2u8,
+                                )
+                            } else {
+                                (reveal_bit_for(actor), 0u8)
+                            }
+                        } else {
+                            let cur_pub = if was_pub[i] { REVEAL_PUBLIC } else { 0 };
+                            (reveal_bit_for(actor) | cur_pub, 0u8)
+                        };
                         if from_bottom {
                             self.push_pile_front(
                                 reveal_pile(actor),
                                 card,
                                 Zone::TempReveal,
-                                reveal_bit_for(actor) | cur_pub,
+                                mask,
                             );
                         } else {
                             self.push_pile_back(
                                 reveal_pile(actor),
                                 card,
                                 Zone::TempReveal,
-                                reveal_bit_for(actor) | cur_pub,
+                                mask,
                             );
                         }
+                        self.cards[card.0 as usize].flags = cflags;
                     }
                     let looked = self.piles[reveal_pile(actor)].len;
                     if looked > 0 {
-                        self.top_frame_mut().expect("vm frame").flags[5] =
-                            u8::from(all_match && min >= looked);
+                        self.top_frame_mut().expect("vm frame").flags[5] = split_mode;
                         self.prompt_vm(actor, PromptKind::VmChooseCardDef, 1);
                         return;
                     }
@@ -2908,22 +2976,23 @@ impl MatchState {
                     }
                     match dest {
                         PickDest::ActorHand => {
-                            let must_take_all = frame_copy.flags[5] != 0;
+                            let old_flags = self.cards[card.0 as usize].flags;
+                            let old_mask = self.cards[card.0 as usize].reveal_mask;
                             let sole_card =
                                 picked == 0 && self.piles[reveal_pile(actor)].len == 0;
-                            let keep_pub = if reveal_public {
-                                REVEAL_PUBLIC
-                            } else if must_take_all || sole_card {
-                                self.cards[card.0 as usize].reveal_mask & REVEAL_PUBLIC
+                            let (mask, keep_flags) = if reveal_public {
+                                (reveal_bit_for(actor) | REVEAL_PUBLIC, 0u8)
+                            } else if sole_card {
+                                (reveal_bit_for(actor) | (old_mask & REVEAL_PUBLIC), 0u8)
                             } else {
-                                // Private split across hand and remaining looked-at cards:
-                                // strip REVEAL_PUBLIC immediately on remaining looked-at cards
-                                // so mid-prompt opponent resampling never pins the unpicked card.
-                                self.conceal_public_in_pile(reveal_pile(actor));
-                                0
+                                (
+                                    reveal_bit_for(actor)
+                                        | (old_mask & crate::state::REVEAL_KNOWN_NOT_PRIZE),
+                                    old_flags,
+                                )
                             };
-                            let mask = reveal_bit_for(actor) | keep_pub;
                             self.push_pile_back(hand_pile(actor), card, Zone::Hand, mask);
+                            self.cards[card.0 as usize].flags = keep_flags;
                         }
                         PickDest::AttachToHost => {
                             if let Some(host) = self.resolve_host_slot(&frame_copy) {
@@ -3005,18 +3074,22 @@ impl MatchState {
                     if reveal_public {
                         self.record_public_event(PUB_EVENT_SEARCH_REVEAL, actor, def_id);
                     }
-                    let must_take_all = frame_copy.flags[5] != 0;
+                    let old_flags = self.cards[card.0 as usize].flags;
+                    let old_mask = self.cards[card.0 as usize].reveal_mask;
                     let sole_card = picked == 0 && self.piles[reveal_pile(actor)].len == 0;
-                    let keep_pub = if reveal_public {
-                        REVEAL_PUBLIC
-                    } else if must_take_all || sole_card {
-                        self.cards[card.0 as usize].reveal_mask & REVEAL_PUBLIC
+                    let (mask, keep_flags) = if reveal_public {
+                        (reveal_bit_for(actor) | REVEAL_PUBLIC, 0u8)
+                    } else if sole_card {
+                        (reveal_bit_for(actor) | (old_mask & REVEAL_PUBLIC), 0u8)
                     } else {
-                        self.conceal_public_in_pile(reveal_pile(actor));
-                        0
+                        (
+                            reveal_bit_for(actor)
+                                | (old_mask & crate::state::REVEAL_KNOWN_NOT_PRIZE),
+                            old_flags,
+                        )
                     };
-                    let mask = reveal_bit_for(actor) | keep_pub;
                     self.push_pile_back(hand_pile(actor), card, Zone::Hand, mask);
+                    self.cards[card.0 as usize].flags = keep_flags;
                     picked += 1;
                     self.top_frame_mut().expect("vm frame").flags[4] = picked;
                     if picked < max && self.piles[reveal_pile(actor)].len > 0 {
@@ -3714,6 +3787,7 @@ impl MatchState {
                 if cur != NONE_U8 {
                     let cid = CardId(cur);
                     self.remove_from_pile(pile, cid);
+                    self.on_public_hand_pop(spec, target, cid);
                     self.push_pile_back(
                         discard_pile(target),
                         cid,
@@ -3765,10 +3839,35 @@ impl MatchState {
         rest_dest: TopDeckRest,
         reveal_public: bool,
     ) {
+        let split_mode = self.top_frame().expect("vm frame").flags[5];
         self.top_frame_mut().expect("vm frame").flags[2] = picked;
-        let conceal_rest = !reveal_public && picked > 0 && self.piles[reveal_pile(actor)].len > 0;
+        let remaining = self.piles[reveal_pile(actor)].len;
+        let promote_pub = (split_mode == 1
+            && (remaining == 0 || rest_dest == TopDeckRest::Discard))
+            || (split_mode == 2 && remaining == 0);
+        if split_mode != 0 {
+            let mut cur = self.piles[hand_pile(actor)].head;
+            while cur != NONE_U8 {
+                let row = &mut self.cards[cur as usize];
+                if row.flags != 0 {
+                    row.flags = 0;
+                    if promote_pub {
+                        row.reveal_mask |= REVEAL_PUBLIC;
+                    } else if self.header.turn > 0 {
+                        row.reveal_mask |= crate::state::REVEAL_KNOWN_NOT_PRIZE;
+                    }
+                }
+                cur = row.next;
+            }
+        }
+        let conceal_rest = !reveal_public && picked > 0 && remaining > 0;
         let mut moved_to_buf = 0u8;
         while let Some(card) = self.pop_pile_front(reveal_pile(actor)) {
+            let old_flags = self.cards[card.0 as usize].flags;
+            let old_mask = self.cards[card.0 as usize].reveal_mask;
+            self.cards[card.0 as usize].flags = 0;
+            let was_pub_rest = (old_mask & REVEAL_PUBLIC) != 0
+                || old_flags == (1u8 | crate::state::BOTTOM_GROUP_PUBLIC);
             match rest_dest {
                 TopDeckRest::Discard => {
                     self.push_pile_back(
@@ -3779,10 +3878,10 @@ impl MatchState {
                     );
                 }
                 TopDeckRest::ShuffleToBottom => {
-                    let cur_pub = if conceal_rest {
-                        0
+                    let cur_pub = if !conceal_rest && was_pub_rest {
+                        REVEAL_PUBLIC
                     } else {
-                        self.cards[card.0 as usize].reveal_mask & REVEAL_PUBLIC
+                        0
                     };
                     self.push_pile_back(
                         shuffle_buf_pile(actor),
@@ -3793,10 +3892,10 @@ impl MatchState {
                     moved_to_buf = moved_to_buf.saturating_add(1);
                 }
                 TopDeckRest::Bottom | TopDeckRest::ShuffleIntoDeck => {
-                    let cur_pub = if conceal_rest {
-                        0
+                    let cur_pub = if !conceal_rest && was_pub_rest {
+                        REVEAL_PUBLIC
                     } else {
-                        self.cards[card.0 as usize].reveal_mask & REVEAL_PUBLIC
+                        0
                     };
                     self.push_pile_back(
                         deck_pile(actor),
@@ -4104,9 +4203,31 @@ impl MatchState {
                     self.complete_pick(spec, actor, src, dest, picked);
                     return;
                 };
+                let cid_was_pub = (self.cards[cid.0 as usize].reveal_mask & REVEAL_PUBLIC) != 0;
                 self.remove_from_pile(src_pile, cid);
                 if src == PickZone::Deck && !reveal_public {
                     self.conceal_opp_deck_positions_preserving_non_prize(src_seat);
+                }
+                let mut preserve_sole_pub = false;
+                if src == PickZone::Hand {
+                    let public_dest = reveal_public
+                        || matches!(
+                            dest,
+                            PickDest::ActorBench
+                                | PickDest::ActorDiscard
+                                | PickDest::ZoneOwnerDiscard
+                                | PickDest::AttachToHost
+                                | PickDest::AttachToSelectedSlot
+                                | PickDest::AttachToChosenActorSlots
+                                | PickDest::AttachToMatchingActorSlots(_)
+                        );
+                    if public_dest {
+                        self.on_public_hand_pop(spec, src_seat, cid);
+                    } else if picked == 0 && self.piles[src_pile].len == 0 {
+                        preserve_sole_pub = cid_was_pub;
+                    } else {
+                        self.conceal_public_in_pile(src_pile);
+                    }
                 }
                 if reveal_public {
                     self.record_public_event(PUB_EVENT_SEARCH_REVEAL, actor, def_id);
@@ -4117,7 +4238,12 @@ impl MatchState {
                     top.regs[0] |= elem_bit;
                 }
 
-                let visible = reveal_bit_for(actor) | if reveal_public { REVEAL_PUBLIC } else { 0 };
+                let pub_bit = if reveal_public || preserve_sole_pub {
+                    REVEAL_PUBLIC
+                } else {
+                    0
+                };
+                let visible = reveal_bit_for(actor) | pub_bit;
                 match dest {
                     PickDest::ActorHand => {
                         self.push_pile_back(hand_pile(actor), cid, Zone::Hand, visible);
@@ -4134,7 +4260,7 @@ impl MatchState {
                             deck_pile(actor),
                             cid,
                             Zone::Deck,
-                            if reveal_public { REVEAL_PUBLIC } else { 0 },
+                            pub_bit,
                         );
                     }
                     PickDest::ActorTopDeckOrdered => {
@@ -10890,5 +11016,311 @@ mod tests {
         }
         assert_eq!(st_locked.active_seat(), Seat::P1, "ability lock suppresses 2nd attack");
         st_locked.verify_invariants().unwrap();
+    }
+
+    #[test]
+    fn v9_closes_all_v8_and_private_hand_top_deck_probes() {
+        let pick_ins = |bottom: bool, min: u8, filter: CardFilter| {
+            if bottom {
+                Instr::BottomDeckPick {
+                    look: 2,
+                    min,
+                    max: 2,
+                    filter,
+                    rest_dest: TopDeckRest::Discard,
+                    reveal_public: false,
+                }
+            } else {
+                Instr::TopDeckPick {
+                    look: 2,
+                    min,
+                    max: 2,
+                    filter,
+                    rest_dest: TopDeckRest::Discard,
+                    reveal_public: false,
+                    dest: PickDest::ActorHand,
+                }
+            }
+        };
+        let prep = |spec: &MatchSpec, bottom: bool, a: (u16, bool), b: (u16, bool)| {
+            let mut st = ready_main_state(spec, 23);
+            for (id, public) in [b, a] {
+                let c = take_from_deck(&mut st, spec, Seat::P0, id);
+                let mask = if public {
+                    REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1
+                } else {
+                    0
+                };
+                if bottom {
+                    st.push_pile_back(deck_pile(Seat::P0), c, Zone::Deck, mask);
+                } else {
+                    st.push_pile_front(deck_pile(Seat::P0), c, Zone::Deck, mask);
+                }
+            }
+            st
+        };
+        let eq_view = |a: &MatchState, b: &MatchState, spec: &MatchSpec, v: Seat| {
+            let av = a.player_view(spec, v);
+            let bv = b.player_view(spec, v);
+            assert_eq!(av.infoset_hash(), bv.infoset_hash());
+            assert_eq!(av, bv);
+        };
+
+        // 1. P1-1: forced private pick order never leaks mid-prompt, then settles both public.
+        for bottom in [false, true] {
+            let spec = expansion_spec(vec![pick_ins(bottom, 2, CardFilter::Any)]);
+            let mut a = prep(&spec, bottom, (5, true), (6, true));
+            run_main_program(&mut a, &spec);
+            let mut b = a.snapshot();
+            a.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(5) })
+                .unwrap();
+            b.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(6) })
+                .unwrap();
+            eq_view(&a, &b, &spec, Seat::P1);
+            assert!(a.player_view(&spec, Seat::P1).opp_revealed_hand.is_empty());
+            for seed in 0..16 {
+                let ca = a.clone_with_permuted_hidden(&spec, Seat::P1, seed);
+                let cb = b.clone_with_permuted_hidden(&spec, Seat::P1, seed);
+                eq_view(&ca, &cb, &spec, Seat::P1);
+                eq_view(&ca, &cb, &spec, Seat::P0);
+            }
+            a.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(6) })
+                .unwrap();
+            b.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(5) })
+                .unwrap();
+            eq_view(&a, &b, &spec, Seat::P1);
+            assert_eq!(
+                a.player_view(&spec, Seat::P1).opp_revealed_hand,
+                vec![CardDefId(5), CardDefId(6)]
+            );
+        }
+
+        // 2. P1-2: hidden card eligibility never leaks mid-prompt.
+        for bottom in [false, true] {
+            let spec = expansion_spec(vec![pick_ins(bottom, 2, CardFilter::AnyCreature)]);
+            let mut a = prep(&spec, bottom, (6, true), (0, false));
+            let mut b = prep(&spec, bottom, (6, true), (5, false));
+            run_main_program(&mut a, &spec);
+            run_main_program(&mut b, &spec);
+            a.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(6) })
+                .unwrap();
+            b.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(6) })
+                .unwrap();
+            eq_view(&a, &b, &spec, Seat::P1);
+            assert!(a.player_view(&spec, Seat::P1).opp_revealed_hand.is_empty());
+        }
+
+        // 3. P1-3: public discard of duplicate in partial bottom group preserves prize support.
+        {
+            let spec_shuf = expansion_spec(vec![Instr::ShuffleHandToBottomDeck {
+                seat: RelSeat::Actor,
+            }]);
+            let mut a = ready_main_state(&spec_shuf, 23);
+            for pub_flag in [true, false] {
+                let c = take_from_deck(&mut a, &spec_shuf, Seat::P0, 2);
+                a.push_pile_back(
+                    hand_pile(Seat::P0),
+                    c,
+                    Zone::Hand,
+                    REVEAL_P0 | if pub_flag { REVEAL_PUBLIC } else { 0 },
+                );
+            }
+            run_main_program(&mut a, &spec_shuf);
+            a.apply_chance(&spec_shuf, 0).unwrap();
+            let spec_disc = expansion_spec(vec![Instr::DiscardTopDeck {
+                seat: RelSeat::Actor,
+                count: 1,
+            }]);
+            let d = deck_pile(Seat::P0);
+            a.draw_cards(Seat::P0, usize::from(a.piles[d].len) - 2);
+            let mut b = a.snapshot();
+            let c = b.pop_pile_front(d).unwrap();
+            let m = b.cards[c.0 as usize].reveal_mask;
+            let f = b.cards[c.0 as usize].flags;
+            b.push_pile_back(d, c, Zone::Deck, m);
+            b.cards[c.0 as usize].flags = f;
+            eq_view(&a, &b, &spec_disc, Seat::P1);
+            run_main_program(&mut a, &spec_disc);
+            run_main_program(&mut b, &spec_disc);
+            eq_view(&a, &b, &spec_disc, Seat::P1);
+            for seed in 0..64 {
+                let x = a.clone_with_permuted_hidden(&spec_disc, Seat::P1, seed);
+                let y = b.clone_with_permuted_hidden(&spec_disc, Seat::P1, seed);
+                let px = x
+                    .find_first_in_pile_by_def(&spec_disc, prize_pile(Seat::P0), CardDefId(2))
+                    .is_some();
+                let py = y
+                    .find_first_in_pile_by_def(&spec_disc, prize_pile(Seat::P0), CardDefId(2))
+                    .is_some();
+                assert_eq!(px, py, "seed {seed}");
+            }
+        }
+
+        // 4. P1-4: random hand discard of duplicate never leaks physical hand order.
+        {
+            let spec = expansion_spec(vec![Instr::DiscardRandomHand {
+                seat: RelSeat::Actor,
+                count: 1,
+            }]);
+            let mut a = ready_main_state(&spec, 23);
+            for pubbit in [REVEAL_PUBLIC, 0] {
+                let c = take_from_deck(&mut a, &spec, Seat::P0, 2);
+                a.push_pile_back(hand_pile(Seat::P0), c, Zone::Hand, REVEAL_P0 | pubbit);
+            }
+            run_main_program(&mut a, &spec);
+            let mut b = a.snapshot();
+            let h = hand_pile(Seat::P0);
+            let c = b.pop_pile_front(h).unwrap();
+            let m = b.cards[c.0 as usize].reveal_mask;
+            b.push_pile_back(h, c, Zone::Hand, m);
+            eq_view(&a, &b, &spec, Seat::P1);
+            a.apply_chance(&spec, 0).unwrap();
+            b.apply_chance(&spec, 0).unwrap();
+            eq_view(&a, &b, &spec, Seat::P1);
+            assert!(a.player_view(&spec, Seat::P1).opp_revealed_hand.is_empty());
+        }
+
+        // 5. P2-1 & P2-2: optional private pick over public pair never discards outside {5,6}
+        // and deduces the surviving hand card once the other is discarded.
+        for bottom in [false, true] {
+            let spec = expansion_spec(vec![pick_ins(bottom, 1, CardFilter::Any)]);
+            let mut a = prep(&spec, bottom, (5, true), (6, true));
+            run_main_program(&mut a, &spec);
+            let mut b = a.snapshot();
+            a.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(5) })
+                .unwrap();
+            b.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(6) })
+                .unwrap();
+            eq_view(&a, &b, &spec, Seat::P1);
+            for seed in 0..32 {
+                let mut x = a.clone_with_permuted_hidden(&spec, Seat::P1, seed);
+                let mut y = b.clone_with_permuted_hidden(&spec, Seat::P1, seed);
+                eq_view(&x, &y, &spec, Seat::P0);
+                eq_view(&x, &y, &spec, Seat::P1);
+                x.apply_action(&spec, Action::Done).unwrap();
+                y.apply_action(&spec, Action::Done).unwrap();
+                eq_view(&x, &y, &spec, Seat::P1);
+                let disc = x.player_view(&spec, Seat::P1).opp_discard[0];
+                assert!(
+                    disc == CardDefId(5) || disc == CardDefId(6),
+                    "impossible discard {disc:?}"
+                );
+            }
+            a.apply_action(&spec, Action::Done).unwrap();
+            let av = a.player_view(&spec, Seat::P1);
+            assert_eq!(av.opp_discard, vec![CardDefId(6)]);
+            assert_eq!(av.opp_revealed_hand, vec![CardDefId(5)]);
+        }
+
+        // 6. P2-2: deterministic draws & full public bottom group keep REVEAL_PUBLIC in hand.
+        for ins in [Instr::Draw { seat: RelSeat::Actor, count: 1 }, Instr::TopDeckSplit { look: 1 }] {
+            let spec = expansion_spec(vec![ins]);
+            let mut st = prep(&spec, false, (5, true), (6, false));
+            run_main_program(&mut st, &spec);
+            assert_eq!(
+                st.player_view(&spec, Seat::P1).opp_revealed_hand,
+                vec![CardDefId(5)]
+            );
+        }
+        {
+            let spec = expansion_spec(vec![Instr::Draw {
+                seat: RelSeat::Actor,
+                count: 1,
+            }]);
+            let mut draw = prep(&spec, false, (5, true), (6, false));
+            draw.header.phase = Phase::TurnStartDraw as u8;
+            draw.advance(&spec);
+            assert_eq!(
+                draw.player_view(&spec, Seat::P1).opp_revealed_hand,
+                vec![CardDefId(5)]
+            );
+        }
+        {
+            let spec_shuf = expansion_spec(vec![Instr::ShuffleHandToBottomDeck {
+                seat: RelSeat::Actor,
+            }]);
+            let mut grp = ready_main_state(&spec_shuf, 23);
+            for def in [5, 6] {
+                let c = take_from_deck(&mut grp, &spec_shuf, Seat::P0, def);
+                grp.push_pile_back(hand_pile(Seat::P0), c, Zone::Hand, REVEAL_P0 | REVEAL_PUBLIC);
+            }
+            run_main_program(&mut grp, &spec_shuf);
+            grp.apply_chance(&spec_shuf, 0).unwrap();
+            let spec = expansion_spec(vec![pick_ins(true, 2, CardFilter::Any)]);
+            run_main_program(&mut grp, &spec);
+            grp.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(5) })
+                .unwrap();
+            grp.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(6) })
+                .unwrap();
+            assert_eq!(
+                grp.player_view(&spec, Seat::P1).opp_revealed_hand,
+                vec![CardDefId(5), CardDefId(6)]
+            );
+        }
+
+        // 7. P2-3: own_pending_bottom stays empty during AttachToChosenActorSlots.
+        {
+            let spec = expansion_spec(vec![Instr::TopDeckPick {
+                look: 1,
+                min: 1,
+                max: 1,
+                filter: CardFilter::BasicEnergy,
+                rest_dest: TopDeckRest::Bottom,
+                reveal_public: false,
+                dest: PickDest::AttachToChosenActorSlots,
+            }]);
+            let mut st = prep(&spec, false, (2, false), (5, false));
+            run_main_program(&mut st, &spec);
+            st.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(2) })
+                .unwrap();
+            assert!(st.player_view(&spec, Seat::P0).own_pending_bottom.is_empty());
+        }
+
+        // 8. Audit-Wave4h Academy at Night P1 & P2: private hand-to-top-deck never leaks
+        // which card moved (len>1) and preserves opp_deck_known_top when forced (len==1).
+        {
+            let spec = expansion_spec(vec![Instr::PickFromZone {
+                zone_owner: RelSeat::Actor,
+                src: PickZone::Hand,
+                filter: CardFilter::Any,
+                min: 1,
+                max: 1,
+                dest: PickDest::ActorTopDeckOrdered,
+                reveal_public: false,
+                distinct_elements: false,
+            }]);
+            // P1: 2-card hand [5 (public), 2 (hidden)]
+            let mut a = ready_main_state(&spec, 23);
+            let c5 = take_from_deck(&mut a, &spec, Seat::P0, 5);
+            let c2 = take_from_deck(&mut a, &spec, Seat::P0, 2);
+            a.push_pile_back(hand_pile(Seat::P0), c5, Zone::Hand, REVEAL_P0 | REVEAL_PUBLIC);
+            a.push_pile_back(hand_pile(Seat::P0), c2, Zone::Hand, REVEAL_P0);
+            run_main_program(&mut a, &spec);
+            let mut b = a.snapshot();
+            a.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(5) })
+                .unwrap();
+            b.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(2) })
+                .unwrap();
+            eq_view(&a, &b, &spec, Seat::P1);
+            assert!(a.player_view(&spec, Seat::P1).opp_revealed_hand.is_empty());
+            assert!(a.player_view(&spec, Seat::P1).opp_deck_known_top.is_empty());
+
+            // P2: 1-card hand [5 (public)] -> forced onto known top of deck
+            let mut sole = ready_main_state(&spec, 23);
+            let c5s = take_from_deck(&mut sole, &spec, Seat::P0, 5);
+            sole.push_pile_back(
+                hand_pile(Seat::P0),
+                c5s,
+                Zone::Hand,
+                REVEAL_P0 | REVEAL_PUBLIC,
+            );
+            run_main_program(&mut sole, &spec);
+            sole.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(5) })
+                .unwrap();
+            assert_eq!(
+                sole.player_view(&spec, Seat::P1).opp_deck_known_top,
+                vec![CardDefId(5)]
+            );
+        }
     }
 }

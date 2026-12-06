@@ -1054,8 +1054,14 @@ impl MatchState {
         }
 
         if let Some(cid) = self.pop_pile_front(deck_pile(seat)) {
+            let keep_pub = self.deterministic_deck_pop_public(seat, cid);
             self.on_private_deck_pop(seat, cid);
-            self.push_pile_back(hand_pile(seat), cid, Zone::Hand, reveal_bit_for(seat));
+            self.push_pile_back(
+                hand_pile(seat),
+                cid,
+                Zone::Hand,
+                reveal_bit_for(seat) | keep_pub,
+            );
             self.header.phase = Phase::Main as u8;
             self.header.chooser = seat as u8;
             self.header.prompt_kind = PromptKind::MainAction as u8;
@@ -1068,8 +1074,14 @@ impl MatchState {
         let mut drawn = 0usize;
         for _ in 0..count {
             if let Some(cid) = self.pop_pile_front(deck_pile(seat)) {
+                let keep_pub = self.deterministic_deck_pop_public(seat, cid);
                 self.on_private_deck_pop(seat, cid);
-                self.push_pile_back(hand_pile(seat), cid, Zone::Hand, reveal_bit_for(seat));
+                self.push_pile_back(
+                    hand_pile(seat),
+                    cid,
+                    Zone::Hand,
+                    reveal_bit_for(seat) | keep_pub,
+                );
                 drawn += 1;
             } else {
                 break;
@@ -1086,6 +1098,7 @@ impl MatchState {
                     .expect("legal basic");
                 let slot = self.first_empty_bench_slot(seat).expect("open bench");
                 self.remove_from_pile(hand_pile(seat), cid);
+                self.on_public_hand_pop(spec, seat, cid);
                 self.bench_from_zone(spec, slot, cid, PickZone::Hand);
                 if self.deferred_trigger_len() > 0 {
                     self.finish_vm_or_triggers(spec, VmContext::Main);
@@ -1096,6 +1109,7 @@ impl MatchState {
                     .find_first_in_pile_by_def(spec, hand_pile(seat), def_id)
                     .expect("legal evo");
                 self.remove_from_pile(hand_pile(seat), cid);
+                self.on_public_hand_pop(spec, seat, cid);
                 self.evolve_slot(slot as usize, cid);
                 self.queue_hand_trigger(spec, slot as usize, cid, TriggerKind::OnEvolveFromHand);
                 // Run any OnEvolveFromHand trigger followed by Main-phase KO checkpoint.
@@ -1106,6 +1120,7 @@ impl MatchState {
                     .find_first_in_pile_by_def(spec, hand_pile(seat), def_id)
                     .expect("legal energy");
                 self.remove_from_pile(hand_pile(seat), cid);
+                self.on_public_hand_pop(spec, seat, cid);
                 self.attach_energy_from_zone(spec, slot as usize, cid, PickZone::Hand);
                 self.header.flags[seat as usize] |= SEAT_FLAG_ENERGY_ATTACHED;
                 if self.deferred_trigger_len() > 0 {
@@ -1117,6 +1132,7 @@ impl MatchState {
                     .find_first_in_pile_by_def(spec, hand_pile(seat), def_id)
                     .expect("legal tool");
                 self.remove_from_pile(hand_pile(seat), cid);
+                self.on_public_hand_pop(spec, seat, cid);
                 self.attach_card_to_slot(slot as usize, cid, Zone::AttachedTool);
             }
             Action::PlayTrainer { def_id } => {
@@ -1125,6 +1141,7 @@ impl MatchState {
                     .expect("legal trainer");
                 let def = *spec.def_of(cid);
                 self.remove_from_pile(hand_pile(seat), cid);
+                self.on_public_hand_pop(spec, seat, cid);
                 match def.trainer_kind {
                     Some(TrainerKind::Stadium) => {
                         self.header.flags[seat as usize] |= SEAT_FLAG_STADIUM_PLAYED;
@@ -1133,6 +1150,7 @@ impl MatchState {
                                 .find_combined_stadium_partner(spec, seat, &def)
                                 .expect("combined stadium partner in hand");
                             self.remove_from_pile(hand_pile(seat), partner);
+                            self.on_public_hand_pop(spec, seat, partner);
                             self.play_combined_stadium(spec, seat, cid, partner);
                         } else {
                             self.play_stadium(spec, seat, cid);
