@@ -44,6 +44,12 @@ pub enum PickDest {
     AttachToChosenActorSlots = 7,
     /// Per-card attachment choice restricted to matching friendly hosts.
     AttachToMatchingActorSlots(BoardFilter) = 8,
+    /// Hold picked cards aside, then place them on top of the actor's deck with the
+    /// first-picked card on top (the chooser fixes the order by picking order). For
+    /// `src == Deck` the deck is shuffled (explicit `ChanceKind::ShuffleDeck`) *before*
+    /// the held cards are placed, so authors must not emit a separate `ShuffleDeck`.
+    /// Requires `zone_owner == Actor`.
+    ActorTopDeckOrdered = 9,
 }
 
 /// Predicate over in-play board slots.
@@ -64,6 +70,12 @@ pub enum BoardFilter {
     Tera,
     HasElement(Element),
     HasAttachedEnergy { special_only: bool },
+    /// Stage 1 or Stage 2 creature.
+    Evolution,
+    /// Rule-box creature whose `trait_mask` shares no bit with the mask.
+    RuleBoxWithoutTrait(u32),
+    /// Creature whose `trait_mask` intersects the mask and whose element matches.
+    HasTraitAndElement(u32, Element),
 }
 
 /// Pure boolean predicate checked both at legality time (`preconditions`) and runtime (`JumpIf`).
@@ -105,6 +117,10 @@ pub enum Condition {
         filter: BoardFilter,
         min: u8,
     },
+    /// The effect host occupies its owner's Active slot.
+    HostIsActive,
+    /// The effect host has at least one Special Condition bit in the mask (e.g. `COND_POISONED`).
+    HostHasCondition(u8),
 }
 
 /// Reactive trigger timing windows (pinned to Standard2026_02 deferral semantics).
@@ -138,6 +154,17 @@ pub enum DamageScale {
     BoardCount(RelSeat, BoardFilter),
     ZoneCount(RelSeat, PickZone, CardFilter),
     LastCount,
+    /// Benched creatures across both players.
+    BothBenchCount,
+    /// Attached Energy units across both Active slots.
+    BothActivesAttachedEnergy,
+    /// Damage counters (`damage / 10`) on the effect host.
+    HostDamageCounters,
+    /// Prize cards the opponent has already taken (`prizes_per_seat - remaining`).
+    OppPrizesTaken,
+    /// Attached Energy units across the actor's board: units providing the element
+    /// (plus any-type units), or all units for `None` / `Some(Colorless)`.
+    OwnBoardEnergyOfElement(Option<Element>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -315,10 +342,50 @@ pub enum Instr {
     HealActive {
         amount: u16,
     },
+    /// Like `TopDeckPick`, but looks at the bottom `look` cards of the actor's deck.
+    BottomDeckPick {
+        look: u8,
+        min: u8,
+        max: u8,
+        filter: CardFilter,
+        rest_dest: TopDeckRest,
+    },
+    /// Discard up to `max` attached Tools, one chosen board slot at a time (`Done` stops early),
+    /// from `seat`'s board or from both boards; writes the discarded count to `last_count`.
+    DiscardTools {
+        seat: RelSeat,
+        both_players: bool,
+        max: u8,
+    },
+    /// Discard up to `max` Energy cards attached anywhere on the actor's board (`Done` stops
+    /// early); writes the discarded card count to `last_count`.
+    DiscardOwnBoardEnergy {
+        max: u8,
+        basic_only: bool,
+    },
+    /// Switch a matching actor Benched creature into the Active slot, optionally Poisoning it.
+    SwitchOwnMatchingBenchToActive {
+        filter: BoardFilter,
+        poison_new_active: bool,
+    },
+    /// Move up to `max_counters` damage counters one at a time between the opponent's
+    /// creatures (source then distinct destination per counter; `Done` stops early).
+    MoveOppDamageCounters {
+        max_counters: u8,
+    },
+    /// Choose 1 of `seat`'s creatures matching `filter`, heal all its damage, then discard
+    /// all Energy attached to it; writes the discarded count to `last_count`.
+    HealSlotAndDiscardAttachedEnergy {
+        seat: RelSeat,
+        filter: BoardFilter,
+    },
 }
 
 impl Instr {
-    /// Dense opcode index (`0..41`) for op-saturation tracking.
+    /// Number of distinct opcodes; every `opcode_id()` is `< OPCODE_COUNT`.
+    pub const OPCODE_COUNT: u8 = 47;
+
+    /// Dense opcode index (`0..OPCODE_COUNT`) for op-saturation tracking.
     pub const fn opcode_id(&self) -> u8 {
         match self {
             Self::DealScaledDamage { .. } => 26,
@@ -362,13 +429,19 @@ impl Instr {
             Self::ApplyCondition { .. } => 23,
             Self::AddSeatLock { .. } => 24,
             Self::HealActive { .. } => 25,
+            Self::BottomDeckPick { .. } => 41,
+            Self::DiscardTools { .. } => 42,
+            Self::DiscardOwnBoardEnergy { .. } => 43,
+            Self::SwitchOwnMatchingBenchToActive { .. } => 44,
+            Self::MoveOppDamageCounters { .. } => 45,
+            Self::HealSlotAndDiscardAttachedEnergy { .. } => 46,
         }
     }
 
     /// Statically declared visibility class of this operation.
     pub const fn visibility(&self) -> Visibility {
         match self {
-            Self::TopDeckPick { .. } | Self::DrawPerLastCount { .. } | Self::Draw { .. } | Self::TopDeckSplit { .. } => Visibility::Hidden,
+            Self::TopDeckPick { .. } | Self::BottomDeckPick { .. } | Self::DrawPerLastCount { .. } | Self::Draw { .. } | Self::TopDeckSplit { .. } => Visibility::Hidden,
             Self::DealScaledDamage { scale: DamageScale::ZoneCount(_, PickZone::Deck | PickZone::Hand, _), .. } => Visibility::Hidden,
             Self::PickFromZone {
                 src: PickZone::Deck,
@@ -379,6 +452,9 @@ impl Instr {
         }
     }
 }
+
+// `CompiledProgram::op_mask` is a `u64`; keep headroom below 56 distinct opcodes.
+const _: () = assert!(Instr::OPCODE_COUNT <= 56);
 
 /// Verified, flat compiled bytecode program stored in `MatchSpec::programs`.
 #[derive(Debug, Clone, PartialEq, Eq)]

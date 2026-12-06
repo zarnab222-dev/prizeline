@@ -300,6 +300,11 @@ impl MatchState {
             BoardFilter::HasAttachedEnergy { special_only } => {
                 self.slot_has_attached_energy(spec, slot, special_only)
             }
+            BoardFilter::Evolution => matches!(def.stage, Some(Stage::Stage1 | Stage::Stage2)),
+            BoardFilter::RuleBoxWithoutTrait(mask) => def.has_rule_box && def.trait_mask & mask == 0,
+            BoardFilter::HasTraitAndElement(mask, elem) => {
+                def.trait_mask & mask != 0 && def.element == elem
+            }
         }
     }
 
@@ -350,7 +355,7 @@ impl MatchState {
             && (prog.any_preconditions.is_empty() || prog.any_preconditions.iter().any(matches))
     }
 
-    fn eval_condition_excluding(
+    pub(crate) fn eval_condition_excluding(
         &self,
         spec: &MatchSpec,
         seat: Seat,
@@ -465,6 +470,12 @@ impl MatchState {
             Condition::CanEvolutionSkip => self.has_any_evolution_skip(spec, seat),
             Condition::DeckNonEmpty(rel) => self.piles[deck_pile(resolve_seat(seat, rel))].len > 0,
             Condition::LastCountPositive => last_count > 0,
+            Condition::HostIsActive => {
+                host_slot.is_some_and(|s| self.board[s].is_occupied() && is_active_slot(s))
+            }
+            Condition::HostHasCondition(mask) => host_slot.is_some_and(|s| {
+                self.board[s].is_occupied() && self.board[s].special_conditions & mask != 0
+            }),
         }
     }
 
@@ -634,6 +645,15 @@ impl MatchState {
                     NONE_U8
                 },
             ]),
+            Instr::DiscardOwnBoardEnergy { .. } | Instr::MoveOppDamageCounters { .. } => Some([
+                frame.stage,
+                if frame.stage >= 2 {
+                    frame.flags[5]
+                } else {
+                    NONE_U8
+                },
+                NONE_U8,
+            ]),
             Instr::MoveAttachedEnergy { .. }
             | Instr::MoveOppActiveEnergyToBench
             | Instr::DiscardOppEnergy { .. } => Some([
@@ -658,11 +678,15 @@ impl MatchState {
         let frame = self.top_frame()?;
         match (PromptKind::from_u8(self.header.prompt_kind), ResumeTag::from_u8(frame.resume_tag)) {
             (PromptKind::ChooseBenchCounterTarget, _) => Some(frame.flags[0]),
-            (PromptKind::VmChooseSlot, ResumeTag::VmExec) => matches!(
-                spec.program(ProgramId(frame.program_id)).instrs.get(frame.pc as usize),
-                Some(Instr::DistributeBenchCounters { .. })
-            )
-            .then_some(frame.flags[4]),
+            (PromptKind::VmChooseSlot, ResumeTag::VmExec) => {
+                match spec.program(ProgramId(frame.program_id)).instrs.get(frame.pc as usize) {
+                    Some(Instr::DistributeBenchCounters { .. }) => Some(frame.flags[4]),
+                    Some(Instr::MoveOppDamageCounters { max_counters }) => {
+                        Some(max_counters.saturating_sub(frame.flags[4]))
+                    }
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }
@@ -1013,6 +1037,7 @@ impl MatchState {
                         self.advance_vm_pc();
                         continue;
                     }
+                    let shuffles_after = dest == PickDest::ActorTopDeckOrdered && src == PickZone::Deck;
                     let (eff_min, eff_max) = if src == PickZone::Deck && min == 0 {
                         // Preserve opponent noninterference on optional hidden-deck search:
                         // always enter prompt while deck is non-empty and dest has capacity.
@@ -1027,6 +1052,11 @@ impl MatchState {
                     if eff_max == 0 && !observing_hand {
                         let top = self.top_frame_mut().expect("vm frame");
                         top.flags[2] = 0;
+                        if shuffles_after {
+                            // The deck was searched: it is still shuffled before placement.
+                            self.queue_vm_deck_shuffle(actor);
+                            return;
+                        }
                         self.advance_vm_pc();
                         continue;
                     }
@@ -1067,6 +1097,28 @@ impl MatchState {
                                 0,
                             )
                         }
+                        DamageScale::BothBenchCount => {
+                            (self.bench_count(Seat::P0) + self.bench_count(Seat::P1)) as u8
+                        }
+                        DamageScale::BothActivesAttachedEnergy => self
+                            .attached_energy_units(spec, active_slot(Seat::P0))
+                            .saturating_add(self.attached_energy_units(spec, active_slot(Seat::P1))),
+                        DamageScale::HostDamageCounters => host_slot
+                            .filter(|&s| self.board[s].is_occupied())
+                            .map_or(0, |s| (self.board[s].damage / 10).min(255) as u8),
+                        DamageScale::OppPrizesTaken => self.opp_prizes_taken(actor),
+                        DamageScale::OwnBoardEnergyOfElement(elem) => seat_slot_range(actor)
+                            .filter(|&s| self.board[s].is_occupied())
+                            .map(|s| {
+                                let pool = self.attached_energy_pool(spec, s);
+                                match elem {
+                                    None | Some(Element::Colorless) => {
+                                        pool.iter().copied().fold(0u8, u8::saturating_add)
+                                    }
+                                    Some(e) => pool[e as usize].saturating_add(pool[Element::COUNT]),
+                                }
+                            })
+                            .fold(0u8, u8::saturating_add),
                     };
                     self.deal_attack_damage(
                         spec,
@@ -1179,9 +1231,15 @@ impl MatchState {
                     }
                     self.advance_vm_pc();
                 }
-                Instr::TopDeckPick { look, .. } => {
+                Instr::TopDeckPick { look, .. } | Instr::BottomDeckPick { look, .. } => {
+                    let from_bottom = matches!(ins, Instr::BottomDeckPick { .. });
                     for _ in 0..look {
-                        let Some(card) = self.pop_pile_front(deck_pile(actor)) else {
+                        let popped = if from_bottom {
+                            self.pop_pile_back(deck_pile(actor))
+                        } else {
+                            self.pop_pile_front(deck_pile(actor))
+                        };
+                        let Some(card) = popped else {
                             break;
                         };
                         self.push_pile_back(
@@ -1384,8 +1442,168 @@ impl MatchState {
                     }
                     self.advance_vm_pc();
                 }
+                Instr::DiscardTools { .. }
+                | Instr::DiscardOwnBoardEnergy { .. }
+                | Instr::MoveOppDamageCounters { .. } => {
+                    if (0..self.board.len()).any(|s| self.vm_loop_slot_eligible(spec, ins, actor, s)) {
+                        self.prompt_vm(actor, PromptKind::VmChooseSlot, 1);
+                        return;
+                    }
+                    self.top_frame_mut().expect("vm frame").flags[2] = 0;
+                    self.advance_vm_pc();
+                }
+                Instr::SwitchOwnMatchingBenchToActive { filter, .. } => {
+                    if self.own_matching_bench(spec, actor, filter).next().is_some() {
+                        self.prompt_vm(actor, PromptKind::VmChooseSlot, 1);
+                        return;
+                    }
+                    self.advance_vm_pc();
+                }
+                Instr::HealSlotAndDiscardAttachedEnergy { seat, filter } => {
+                    let target = resolve_seat(actor, seat);
+                    if seat_slot_range(target).any(|s| {
+                        self.slot_matches_board_filter(spec, s, filter)
+                            && !self.vm_effect_blocked(spec, s)
+                    }) {
+                        self.prompt_vm(actor, PromptKind::VmChooseSlot, 1);
+                        return;
+                    }
+                    self.top_frame_mut().expect("vm frame").flags[2] = 0;
+                    self.advance_vm_pc();
+                }
             }
         }
+    }
+
+    /// Suspend on the explicit `ChanceKind::ShuffleDeck` node for the actor's deck.
+    fn queue_vm_deck_shuffle(&mut self, actor: Seat) {
+        let top = self.top_frame_mut().expect("vm frame");
+        top.flags[4] = actor as u8;
+        top.stage = 1;
+        self.header.phase = Phase::AwaitChance as u8;
+        self.header.prompt_kind = PromptKind::None as u8;
+        self.header.chance_kind = ChanceKind::ShuffleDeck as u8;
+        self.header.chance_outcomes = 1;
+    }
+
+    /// Move cards held in the actor's reveal pile onto the top of the actor's deck,
+    /// first-held card on top, keeping each card's knowledge mask.
+    fn place_held_on_top_of_deck(&mut self, actor: Seat) {
+        while let Some(card) = self.pop_pile_back(reveal_pile(actor)) {
+            let mask = self.cards[card.0 as usize].reveal_mask;
+            self.push_pile_front(deck_pile(actor), card, Zone::Deck, mask);
+        }
+    }
+
+    fn own_matching_bench<'a>(
+        &'a self,
+        spec: &'a MatchSpec,
+        actor: Seat,
+        filter: BoardFilter,
+    ) -> impl Iterator<Item = usize> + 'a {
+        let limit = self.header.bench_limit[actor as usize] as usize;
+        (0..limit)
+            .map(move |b| bench_slot(actor, b))
+            .filter(move |&s| self.slot_matches_board_filter(spec, s, filter))
+    }
+
+    fn eligible_own_energy(&self, spec: &MatchSpec, basic_only: bool, card: CardId) -> bool {
+        self.cards[card.0 as usize].zone == Zone::AttachedEnergy as u8
+            && (!basic_only || spec.def_of(card).energy_kind == Some(crate::EnergyKind::Basic))
+    }
+
+    /// Distinct eligible attached Energy defs on `slot`, sorted.
+    fn eligible_energy_defs(
+        &self,
+        spec: &MatchSpec,
+        slot: usize,
+        basic_only: bool,
+        out: &mut [CardDefId; MAX_CARDS],
+    ) -> usize {
+        let mut n = 0usize;
+        for card in self.attachments(slot) {
+            let def_id = spec.def_id_of(card);
+            if self.eligible_own_energy(spec, basic_only, card) && !out[..n].contains(&def_id) {
+                out[n] = def_id;
+                n += 1;
+            }
+        }
+        out[..n].sort_unstable();
+        n
+    }
+
+    fn opp_counter_dst_ok(&self, spec: &MatchSpec, actor: Seat, src: usize, dst: usize) -> bool {
+        dst != src
+            && slot_owner(dst) == actor.opponent()
+            && self.board[dst].is_occupied()
+            && !self.vm_effect_blocked(spec, dst)
+            && (is_active_slot(dst) || !self.stadium_blocks_bench_counters(spec))
+    }
+
+    fn counter_movement_blocked(&self, spec: &MatchSpec) -> bool {
+        (0..self.board.len())
+            .any(|s| self.root_passive(spec, s) == crate::PassiveEffect::BlockDamageCounterMovement)
+    }
+
+    /// Stage-1 slot choice eligibility for the repeated discard / counter-move loops.
+    fn vm_loop_slot_eligible(&self, spec: &MatchSpec, ins: Instr, actor: Seat, slot: usize) -> bool {
+        if !self.board[slot].is_occupied() || self.vm_effect_blocked(spec, slot) {
+            return false;
+        }
+        match ins {
+            Instr::DiscardTools {
+                seat, both_players, ..
+            } => (both_players || slot_owner(slot) == resolve_seat(actor, seat)) && self.slot_has_tool(slot),
+            Instr::DiscardOwnBoardEnergy { basic_only, .. } => {
+                slot_owner(slot) == actor
+                    && self
+                        .attachments(slot)
+                        .any(|c| self.eligible_own_energy(spec, basic_only, c))
+            }
+            Instr::MoveOppDamageCounters { .. } => {
+                slot_owner(slot) == actor.opponent()
+                    && self.board[slot].damage >= 10
+                    && !self.counter_movement_blocked(spec)
+                    && seat_slot_range(actor.opponent())
+                        .any(|d| self.opp_counter_dst_ok(spec, actor, slot, d))
+            }
+            _ => false,
+        }
+    }
+
+    /// One iteration of a repeated loop finished: continue at stage 1 or complete the op.
+    fn continue_vm_loop(&mut self, spec: &MatchSpec, ins: Instr, actor: Seat, max: u8) {
+        let done = {
+            let top = self.top_frame_mut().expect("vm frame");
+            top.flags[4] = top.flags[4].saturating_add(1);
+            top.flags[4]
+        };
+        if done < max && (0..self.board.len()).any(|s| self.vm_loop_slot_eligible(spec, ins, actor, s)) {
+            self.prompt_vm(actor, PromptKind::VmChooseSlot, 1);
+        } else {
+            self.top_frame_mut().expect("vm frame").flags[2] = done;
+            self.advance_vm_pc();
+            self.run_vm_loop(spec);
+        }
+    }
+
+    /// `Done` ends a repeated loop early, recording the completed iterations.
+    fn continue_vm_loop_done(&mut self, spec: &MatchSpec) {
+        let top = self.top_frame_mut().expect("vm frame");
+        top.flags[2] = top.flags[4];
+        self.advance_vm_pc();
+        self.run_vm_loop(spec);
+    }
+
+    fn discard_attached(&mut self, slot: usize, card: CardId) {
+        self.detach_card_from_slot(slot, card);
+        let owner = Seat::from_u8(self.cards[card.0 as usize].owner);
+        self.push_pile_back(
+            discard_pile(owner),
+            card,
+            Zone::Discard,
+            REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
+        );
     }
 
     fn prompt_vm(&mut self, actor: Seat, prompt: PromptKind, stage: u8) {
@@ -1505,7 +1723,10 @@ impl MatchState {
                     }
                 }
             }
-            (PromptKind::VmChooseCardDef, Instr::TopDeckPick { filter, min, .. }) => {
+            (
+                PromptKind::VmChooseCardDef,
+                Instr::TopDeckPick { filter, min, .. } | Instr::BottomDeckPick { filter, min, .. },
+            ) => {
                 let mut defs = [CardDefId(0); MAX_CARDS];
                 let n = self.collect_distinct_pile_defs(spec, reveal_pile(actor), &mut defs);
                 for &def_id in &defs[..n] {
@@ -1518,6 +1739,47 @@ impl MatchState {
                 }
                 if frame.flags[4] >= min || list.is_empty() {
                     list.push(Action::Done);
+                }
+            }
+            (
+                PromptKind::VmChooseSlot,
+                Instr::DiscardTools { .. }
+                | Instr::DiscardOwnBoardEnergy { .. }
+                | Instr::MoveOppDamageCounters { .. },
+            ) => {
+                if frame.stage == 1 {
+                    for s in 0..self.board.len() {
+                        if self.vm_loop_slot_eligible(spec, ins, actor, s) {
+                            list.push(Action::ChooseSlot { slot: s as u8 });
+                        }
+                    }
+                    list.push(Action::Done);
+                } else {
+                    let src = frame.flags[5] as usize;
+                    for d in seat_slot_range(actor.opponent()) {
+                        if self.opp_counter_dst_ok(spec, actor, src, d) {
+                            list.push(Action::ChooseSlot { slot: d as u8 });
+                        }
+                    }
+                }
+            }
+            (PromptKind::VmChooseCardDef, Instr::DiscardOwnBoardEnergy { basic_only, .. }) => {
+                let mut defs = [CardDefId(0); MAX_CARDS];
+                let n = self.eligible_energy_defs(spec, frame.flags[5] as usize, basic_only, &mut defs);
+                for &def_id in &defs[..n] {
+                    list.push(Action::ChooseCardDef { def_id });
+                }
+            }
+            (PromptKind::VmChooseSlot, Instr::SwitchOwnMatchingBenchToActive { filter, .. }) => {
+                for s in self.own_matching_bench(spec, actor, filter) {
+                    list.push(Action::ChooseSlot { slot: s as u8 });
+                }
+            }
+            (PromptKind::VmChooseSlot, Instr::HealSlotAndDiscardAttachedEnergy { seat, filter }) => {
+                for s in seat_slot_range(resolve_seat(actor, seat)) {
+                    if self.slot_matches_board_filter(spec, s, filter) && !self.vm_effect_blocked(spec, s) {
+                        list.push(Action::ChooseSlot { slot: s as u8 });
+                    }
                 }
             }
             (PromptKind::VmChooseSlot, Instr::ChooseBoardSlot { seat, filter }) => {
@@ -1782,7 +2044,10 @@ impl MatchState {
                 self.top_frame_mut().expect("vm frame").regs[0] = def_id.0;
                 self.prompt_vm(actor, PromptKind::VmChooseSlot, 3);
             }
-            (PromptKind::VmChooseCardDef, Instr::TopDeckPick { max, rest_dest, .. }) => {
+            (
+                PromptKind::VmChooseCardDef,
+                Instr::TopDeckPick { max, rest_dest, .. } | Instr::BottomDeckPick { max, rest_dest, .. },
+            ) => {
                 let mut picked = frame_copy.flags[4];
                 if let Action::ChooseCardDef { def_id } = action {
                     let card = self
@@ -1825,6 +2090,95 @@ impl MatchState {
                     self.advance_vm_pc();
                     self.run_vm_loop(spec);
                 }
+            }
+            (PromptKind::VmChooseSlot, Instr::DiscardTools { max, .. }) => {
+                let Action::ChooseSlot { slot } = action else {
+                    self.continue_vm_loop_done(spec);
+                    return;
+                };
+                let tool = self
+                    .attachments(slot as usize)
+                    .find(|c| self.cards[c.0 as usize].zone == Zone::AttachedTool as u8)
+                    .expect("chosen slot has a Tool");
+                self.discard_attached(slot as usize, tool);
+                self.continue_vm_loop(spec, ins, actor, max);
+            }
+            (PromptKind::VmChooseSlot, Instr::DiscardOwnBoardEnergy { max, basic_only }) => {
+                let Action::ChooseSlot { slot } = action else {
+                    self.continue_vm_loop_done(spec);
+                    return;
+                };
+                let mut defs = [CardDefId(0); MAX_CARDS];
+                let n = self.eligible_energy_defs(spec, slot as usize, basic_only, &mut defs);
+                if n > 1 {
+                    self.top_frame_mut().expect("vm frame").flags[5] = slot;
+                    self.prompt_vm(actor, PromptKind::VmChooseCardDef, 2);
+                    return;
+                }
+                let card = self
+                    .find_attached_energy_by_def(spec, slot as usize, defs[0])
+                    .expect("eligible energy");
+                self.discard_attached(slot as usize, card);
+                self.continue_vm_loop(spec, ins, actor, max);
+            }
+            (PromptKind::VmChooseCardDef, Instr::DiscardOwnBoardEnergy { max, .. }) => {
+                let Action::ChooseCardDef { def_id } = action else {
+                    unreachable!()
+                };
+                let slot = frame_copy.flags[5] as usize;
+                let card = self
+                    .find_attached_energy_by_def(spec, slot, def_id)
+                    .expect("chosen energy");
+                self.discard_attached(slot, card);
+                self.continue_vm_loop(spec, ins, actor, max);
+            }
+            (PromptKind::VmChooseSlot, Instr::MoveOppDamageCounters { max_counters }) => {
+                let Action::ChooseSlot { slot } = action else {
+                    self.continue_vm_loop_done(spec);
+                    return;
+                };
+                if frame_copy.stage == 1 {
+                    self.top_frame_mut().expect("vm frame").flags[5] = slot;
+                    self.prompt_vm(actor, PromptKind::VmChooseSlot, 2);
+                    return;
+                }
+                let src = frame_copy.flags[5] as usize;
+                self.board[src].damage = self.board[src].damage.saturating_sub(10);
+                self.board[slot as usize].damage = self.board[slot as usize].damage.saturating_add(10);
+                self.continue_vm_loop(spec, ins, actor, max_counters);
+            }
+            (
+                PromptKind::VmChooseSlot,
+                Instr::SwitchOwnMatchingBenchToActive {
+                    poison_new_active, ..
+                },
+            ) => {
+                if let Action::ChooseSlot { slot } = action {
+                    self.swap_active_with_bench(actor, slot as usize);
+                    if poison_new_active {
+                        self.apply_special_condition(spec, active_slot(actor), crate::state::COND_POISONED);
+                    }
+                }
+                self.advance_vm_pc();
+                self.run_vm_loop(spec);
+            }
+            (PromptKind::VmChooseSlot, Instr::HealSlotAndDiscardAttachedEnergy { .. }) => {
+                let mut discarded = 0u8;
+                if let Action::ChooseSlot { slot } = action {
+                    let slot = slot as usize;
+                    self.board[slot].damage = 0;
+                    loop {
+                        let next = self
+                            .attachments(slot)
+                            .find(|c| self.cards[c.0 as usize].zone == Zone::AttachedEnergy as u8);
+                        let Some(card) = next else { break };
+                        self.discard_attached(slot, card);
+                        discarded = discarded.saturating_add(1);
+                    }
+                }
+                self.top_frame_mut().expect("vm frame").flags[2] = discarded;
+                self.advance_vm_pc();
+                self.run_vm_loop(spec);
             }
             (PromptKind::VmChooseSlot, Instr::ChooseBoardSlot { .. }) => {
                 if let Action::ChooseSlot { slot } = action {
@@ -2078,6 +2432,13 @@ impl MatchState {
             ChanceKind::ShuffleDeck => {
                 let target = Seat::from_u8(frame_copy.flags[4]);
                 self.shuffle_pile(deck_pile(target), Zone::Deck, RngDomain::DeckShuffle);
+                if let Instr::PickFromZone {
+                    dest: PickDest::ActorTopDeckOrdered,
+                    ..
+                } = ins
+                {
+                    self.place_held_on_top_of_deck(Seat::from_u8(frame_copy.actor_seat));
+                }
                 self.advance_vm_pc();
                 self.run_vm_loop(spec);
             }
@@ -2117,18 +2478,10 @@ impl MatchState {
         let src_pile = pick_zone_pile(src_seat, src);
 
         match action {
-            Action::Done => {
-                let top = self.top_frame_mut().expect("vm frame");
-                top.flags[2] = picked;
-                self.advance_vm_pc();
-                self.run_vm_loop(spec);
-            }
+            Action::Done => self.complete_pick(spec, actor, src, dest, picked),
             Action::ChooseCardDef { def_id } => {
                 let Some(cid) = self.find_first_in_pile_by_def(spec, src_pile, def_id) else {
-                    let top = self.top_frame_mut().expect("vm frame");
-                    top.flags[2] = picked;
-                    self.advance_vm_pc();
-                    self.run_vm_loop(spec);
+                    self.complete_pick(spec, actor, src, dest, picked);
                     return;
                 };
                 self.remove_from_pile(src_pile, cid);
@@ -2160,6 +2513,9 @@ impl MatchState {
                             Zone::Deck,
                             if reveal_public { REVEAL_PUBLIC } else { 0 },
                         );
+                    }
+                    PickDest::ActorTopDeckOrdered => {
+                        self.push_pile_back(reveal_pile(actor), cid, Zone::TempReveal, visible);
                     }
                     PickDest::ActorDiscard => {
                         self.push_pile_back(
@@ -2254,11 +2610,23 @@ impl MatchState {
             self.header.prompt_kind = PromptKind::VmChooseCardDef as u8;
             self.header.phase = Phase::AwaitPrompt as u8;
         } else {
-            let top = self.top_frame_mut().expect("vm frame");
-            top.flags[2] = picked;
-            self.advance_vm_pc();
-            self.run_vm_loop(spec);
+            self.complete_pick(spec, actor, src, dest, picked);
         }
+    }
+
+    /// Finish a `PickFromZone`: record `last_count`, then for `ActorTopDeckOrdered` shuffle a
+    /// searched deck before placing the held cards on top (placement happens on resume).
+    fn complete_pick(&mut self, spec: &MatchSpec, actor: Seat, src: PickZone, dest: PickDest, picked: u8) {
+        self.top_frame_mut().expect("vm frame").flags[2] = picked;
+        if dest == PickDest::ActorTopDeckOrdered {
+            if src == PickZone::Deck {
+                self.queue_vm_deck_shuffle(actor);
+                return;
+            }
+            self.place_held_on_top_of_deck(actor);
+        }
+        self.advance_vm_pc();
+        self.run_vm_loop(spec);
     }
 
     fn pick_dest_capacity(
@@ -2272,7 +2640,8 @@ impl MatchState {
             PickDest::ActorHand
             | PickDest::ActorDeck
             | PickDest::ActorDiscard
-            | PickDest::ZoneOwnerDiscard => u8::MAX,
+            | PickDest::ZoneOwnerDiscard
+            | PickDest::ActorTopDeckOrdered => u8::MAX,
             PickDest::ActorBench => {
                 let limit = self.current_bench_limit(spec, actor) as usize;
                 let occupied = self.bench_count(actor);
@@ -2569,6 +2938,7 @@ mod tests {
 
     fn base_creature(id: u16, species: u16, stage: Stage, elem: Element, hp: u16) -> CardDef {
         CardDef {
+            hand_bench_condition: None,
             stage: Some(stage),
             retreat_cost: 1,
             attacks: [
@@ -2586,6 +2956,7 @@ mod tests {
 
     fn trainer_card(id: u16, species: u16, kind: TrainerKind, prog: Option<ProgramId>) -> CardDef {
         CardDef {
+            hand_bench_condition: None,
             id: CardDefId(id),
             species_id: species,
             supertype: Supertype::Trainer,
@@ -2618,6 +2989,7 @@ mod tests {
 
     fn special_energy(id: u16, species: u16, elem: Element) -> CardDef {
         CardDef {
+            hand_bench_condition: None,
             id: CardDefId(id),
             species_id: species,
             supertype: Supertype::Energy,
@@ -2725,7 +3097,11 @@ mod tests {
         slot
     }
 
-    fn expansion_spec(mut instrs: Vec<Instr>) -> MatchSpec {
+    fn expansion_spec(instrs: Vec<Instr>) -> MatchSpec {
+        try_expansion_spec(instrs).unwrap()
+    }
+
+    fn try_expansion_spec(mut instrs: Vec<Instr>) -> Result<MatchSpec, &'static str> {
         instrs.push(Instr::Halt);
         let mut body = base_creature(0, 11, Stage::Basic, Element::Fire, 200);
         body.trait_mask = 1 << 27;
@@ -2748,7 +3124,6 @@ mod tests {
             &deck,
             &deck,
         )
-        .unwrap()
     }
 
     fn take_from_deck(st: &mut MatchState, spec: &MatchSpec, seat: Seat, id: u16) -> CardId {
@@ -5407,5 +5782,692 @@ mod tests {
                 .unwrap_err(),
             "jump must be strictly forward and in bounds"
         );
+    }
+
+    // --- M6a generic primitives ---------------------------------------------------------
+
+    fn attach_from_deck(st: &mut MatchState, spec: &MatchSpec, seat: Seat, id: u16, slot: usize) {
+        let card = take_from_deck(st, spec, seat, id);
+        let zone = if spec.def_of(card).supertype == Supertype::Energy {
+            Zone::AttachedEnergy
+        } else {
+            Zone::AttachedTool
+        };
+        st.attach_card_to_slot(slot, card, zone);
+    }
+
+    fn assert_opp_noninterference(st: &MatchState, spec: &MatchSpec, viewer: Seat) {
+        for seed in [3, 41, 977] {
+            let copy = st.clone_with_permuted_hidden(spec, viewer, seed);
+            copy.verify_invariants().unwrap();
+            assert_eq!(st.player_view(spec, viewer), copy.player_view(spec, viewer));
+        }
+    }
+
+    fn total_damage(st: &MatchState, seat: Seat) -> u16 {
+        seat_slot_range(seat).map(|s| st.board[s].damage).sum()
+    }
+
+    #[test]
+    fn m6a_conditions_and_board_filters() {
+        let mut spec = expansion_spec(vec![]);
+        spec.card_defs[0].has_rule_box = true;
+        spec.card_defs[1].has_rule_box = true;
+        spec.card_defs[1].trait_mask = 1 << 3;
+        let seat = Seat::P0;
+        let act = active_slot(seat);
+        let mut st = ready_main_state(&spec, 3);
+        let bench = move_def_deck_to_bench(&mut st, &spec, seat, CardDefId(1));
+        assert!(st.eval_condition(&spec, seat, Some(act), 0, Condition::HostIsActive));
+        assert!(!st.eval_condition(&spec, seat, Some(bench), 0, Condition::HostIsActive));
+        assert!(!st.eval_condition(&spec, seat, None, 0, Condition::HostIsActive));
+        let poisoned = Condition::HostHasCondition(COND_POISONED);
+        assert!(!st.eval_condition(&spec, seat, Some(act), 0, poisoned));
+        st.board[act].special_conditions = COND_POISONED;
+        assert!(st.eval_condition(&spec, seat, Some(act), 0, poisoned));
+        assert!(!st.eval_condition(&spec, seat, Some(act), 0, Condition::HostHasCondition(COND_CONFUSED)));
+        assert!(!st.eval_condition(&spec, seat, Some(bench), 0, poisoned));
+
+        let no_trait = BoardFilter::RuleBoxWithoutTrait(1 << 3);
+        assert!(st.slot_matches_board_filter(&spec, act, no_trait));
+        assert!(!st.slot_matches_board_filter(&spec, bench, no_trait));
+        let fire_trait = BoardFilter::HasTraitAndElement(1 << 27, Element::Fire);
+        assert!(st.slot_matches_board_filter(&spec, act, fire_trait));
+        assert!(!st.slot_matches_board_filter(&spec, act, BoardFilter::HasTraitAndElement(1 << 27, Element::Water)));
+        assert!(!st.slot_matches_board_filter(&spec, bench, fire_trait));
+        assert!(!st.slot_matches_board_filter(&spec, act, BoardFilter::Evolution));
+        let evo = take_from_deck(&mut st, &spec, seat, 6);
+        st.evolve_slot(act, evo);
+        assert!(st.slot_matches_board_filter(&spec, act, BoardFilter::Evolution));
+        assert!(!st.slot_matches_board_filter(&spec, bench, BoardFilter::Evolution));
+        st.verify_invariants().unwrap();
+    }
+
+    #[test]
+    fn m6a_damage_scales_count_public_board_state() {
+        type Setup = fn(&mut MatchState, &MatchSpec);
+        let cases: [(DamageScale, Setup, u16); 8] = [
+            (DamageScale::BothBenchCount, |st, spec| {
+                move_def_deck_to_bench(st, spec, Seat::P0, CardDefId(1));
+                move_def_deck_to_bench(st, spec, Seat::P1, CardDefId(1));
+                move_def_deck_to_bench(st, spec, Seat::P1, CardDefId(1));
+            }, 30),
+            (DamageScale::BothActivesAttachedEnergy, |st, spec| {
+                attach_from_deck(st, spec, Seat::P0, 2, 0);
+                attach_from_deck(st, spec, Seat::P1, 2, 9);
+                attach_from_deck(st, spec, Seat::P1, 4, 9);
+                // Bench energy is not counted.
+                let b = move_def_deck_to_bench(st, spec, Seat::P0, CardDefId(1));
+                attach_from_deck(st, spec, Seat::P0, 2, b);
+            }, 30),
+            (DamageScale::HostDamageCounters, |st, _| st.board[0].damage = 40, 40),
+            (DamageScale::OppPrizesTaken, |st, _| {
+                let p = st.pop_pile_front(prize_pile(Seat::P1)).unwrap();
+                st.push_pile_back(hand_pile(Seat::P1), p, Zone::Hand, reveal_bit_for(Seat::P1));
+                // Own prizes taken are irrelevant.
+                let p = st.pop_pile_front(prize_pile(Seat::P0)).unwrap();
+                st.push_pile_back(hand_pile(Seat::P0), p, Zone::Hand, reveal_bit_for(Seat::P0));
+            }, 10),
+            (DamageScale::OwnBoardEnergyOfElement(Some(Element::Fire)), own_board_energy, 20),
+            (DamageScale::OwnBoardEnergyOfElement(None), own_board_energy, 30),
+            (DamageScale::OwnBoardEnergyOfElement(Some(Element::Water)), own_board_energy, 0),
+            (DamageScale::BothBenchCount, |_, _| {}, 0),
+        ];
+        fn own_board_energy(st: &mut MatchState, spec: &MatchSpec) {
+            attach_from_deck(st, spec, Seat::P0, 2, 0);
+            attach_from_deck(st, spec, Seat::P0, 4, 0);
+            let b = move_def_deck_to_bench(st, spec, Seat::P0, CardDefId(1));
+            attach_from_deck(st, spec, Seat::P0, 2, b);
+            // Opponent energy is not counted.
+            let (p1_slot, p1_energy) = (active_slot(Seat::P1), 2);
+            let card = take_from_deck(st, spec, Seat::P1, p1_energy);
+            st.attach_card_to_slot(p1_slot, card, Zone::AttachedEnergy);
+        }
+        for (scale, setup, expected) in cases {
+            let spec = expansion_spec(vec![Instr::DealScaledDamage {
+                base: 0,
+                per_unit: 10,
+                scale,
+                ignore_defender_effects: true,
+            }]);
+            let mut st = ready_main_state(&spec, 3);
+            setup(&mut st, &spec);
+            run_main_program(&mut st, &spec);
+            assert_eq!(st.phase(), Phase::Main, "{scale:?}");
+            assert_eq!(st.board[active_slot(Seat::P1)].damage, expected, "{scale:?}");
+            st.verify_invariants().unwrap();
+        }
+    }
+
+    #[test]
+    fn m6a_bottom_deck_pick_takes_only_bottom_cards_and_keeps_privacy() {
+        let spec = expansion_spec(vec![Instr::BottomDeckPick {
+            look: 2,
+            min: 0,
+            max: 1,
+            filter: CardFilter::BasicEnergy,
+            rest_dest: TopDeckRest::Bottom,
+        }]);
+        let actor = Seat::P0;
+        let mut st = ready_main_state(&spec, 3);
+        let energy = take_from_deck(&mut st, &spec, actor, 2);
+        st.push_pile_back(deck_pile(actor), energy, Zone::Deck, 0);
+        let top = st.piles[deck_pile(actor)].head;
+        let deck_len = st.piles[deck_pile(actor)].len;
+        run_main_program(&mut st, &spec);
+        assert_eq!(st.piles[reveal_pile(actor)].len, 2);
+        assert_eq!(
+            st.legal_actions(&spec).as_slice(),
+            &[Action::Done, Action::ChooseCardDef { def_id: CardDefId(2) }]
+        );
+        assert_opp_noninterference(&st, &spec, actor.opponent());
+        st.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(2) }).unwrap();
+        assert_eq!(st.phase(), Phase::Main);
+        assert_eq!(st.piles[hand_pile(actor)].tail, energy.0, "picked the bottom copy");
+        assert_eq!(st.piles[deck_pile(actor)].head, top, "top of deck untouched");
+        assert_eq!(st.piles[deck_pile(actor)].len, deck_len - 1);
+        assert_eq!(st.piles[reveal_pile(actor)].len, 0);
+        let tail = CardId(st.piles[deck_pile(actor)].tail);
+        assert_eq!(st.cards[tail.0 as usize].reveal_mask, reveal_bit_for(actor));
+        st.verify_invariants().unwrap();
+    }
+
+    #[test]
+    fn m6a_top_deck_ordered_search_shuffles_before_placing_in_pick_order() {
+        let pick = |src| Instr::PickFromZone {
+            zone_owner: RelSeat::Actor,
+            src,
+            filter: CardFilter::AnyEnergy,
+            min: 0,
+            max: 2,
+            distinct_elements: false,
+            dest: PickDest::ActorTopDeckOrdered,
+            reveal_public: false,
+        };
+        let spec = expansion_spec(vec![pick(PickZone::Deck)]);
+        let actor = Seat::P0;
+        let opp = actor.opponent();
+        let start = ready_main_state(&spec, 3);
+        let deck_len = start.piles[deck_pile(actor)].len;
+        let actions = [
+            Action::ChooseCardDef { def_id: CardDefId(4) },
+            Action::ChooseCardDef { def_id: CardDefId(2) },
+        ];
+        let play = |mut st: MatchState, check: bool| {
+            run_main_program(&mut st, &spec);
+            if check {
+                assert_eq!(st.prompt_kind(), PromptKind::VmChooseCardDef);
+                assert_opp_noninterference(&st, &spec, opp);
+            }
+            for a in actions {
+                st.apply_action(&spec, a).unwrap();
+            }
+            if check {
+                assert_eq!(st.phase(), Phase::AwaitChance);
+                assert_eq!(st.piles[reveal_pile(actor)].len, 2);
+                assert_eq!(st.piles[deck_pile(actor)].len, deck_len - 2);
+                st.verify_invariants().unwrap();
+                assert_opp_noninterference(&st, &spec, opp);
+            }
+            st.apply_chance(&spec, 0).unwrap();
+            st
+        };
+        let st = play(start.snapshot(), true);
+        assert_eq!(st.phase(), Phase::Main);
+        assert_eq!(st.piles[deck_pile(actor)].len, deck_len);
+        assert_eq!(st.piles[reveal_pile(actor)].len, 0);
+        let first = CardId(st.piles[deck_pile(actor)].head);
+        let second = CardId(st.cards[first.0 as usize].next);
+        assert_eq!(spec.def_id_of(first), CardDefId(4), "first pick on top");
+        assert_eq!(spec.def_id_of(second), CardDefId(2));
+        for c in [first, second] {
+            assert_eq!(st.cards[c.0 as usize].reveal_mask, reveal_bit_for(actor));
+        }
+        assert_eq!(st.top_frame(), None);
+        st.verify_invariants().unwrap();
+        assert_opp_noninterference(&st, &spec, opp);
+        // Deterministic replay from an identical snapshot.
+        let again = play(start.snapshot(), false);
+        assert_eq!(again, st);
+        assert_eq!(again.canonical_hash(&spec, true), st.canonical_hash(&spec, true));
+
+        // Declining every card still shuffles the searched deck.
+        let mut st = start.snapshot();
+        run_main_program(&mut st, &spec);
+        st.apply_action(&spec, Action::Done).unwrap();
+        assert_eq!(st.phase(), Phase::AwaitChance);
+        st.apply_chance(&spec, 0).unwrap();
+        assert_eq!(st.piles[deck_pile(actor)].len, deck_len);
+
+        // Discard source: no shuffle, the held card lands on top.
+        let spec = expansion_spec(vec![pick(PickZone::Discard)]);
+        let mut st = ready_main_state(&spec, 3);
+        move_def_deck_to_discard(&mut st, &spec, actor, CardDefId(2));
+        let below = st.piles[deck_pile(actor)].head;
+        run_main_program(&mut st, &spec);
+        st.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(2) }).unwrap();
+        assert_eq!(st.phase(), Phase::Main);
+        let head = st.piles[deck_pile(actor)].head;
+        assert_eq!(spec.def_id_of(CardId(head)), CardDefId(2));
+        assert_eq!(st.cards[head as usize].next, below);
+        st.verify_invariants().unwrap();
+
+        // Cross-owner placement is rejected at admission.
+        let mut cross = pick(PickZone::Discard);
+        if let Instr::PickFromZone { zone_owner, .. } = &mut cross {
+            *zone_owner = RelSeat::Opponent;
+        }
+        assert!(try_expansion_spec(vec![cross]).is_err());
+    }
+
+    #[test]
+    fn m6a_discard_tools_from_either_board_feeds_last_count() {
+        let spec = expansion_spec(vec![
+            Instr::DiscardTools { seat: RelSeat::Opponent, both_players: true, max: 2 },
+            Instr::DealScaledDamage { base: 0, per_unit: 10, scale: DamageScale::LastCount, ignore_defender_effects: true },
+        ]);
+        let mut st = ready_main_state(&spec, 3);
+        attach_from_deck(&mut st, &spec, Seat::P0, 5, 0);
+        attach_from_deck(&mut st, &spec, Seat::P1, 5, 9);
+        run_main_program(&mut st, &spec);
+        assert_eq!(
+            st.legal_actions(&spec).as_slice(),
+            &[Action::Done, Action::ChooseSlot { slot: 0 }, Action::ChooseSlot { slot: 9 }]
+        );
+        st.apply_action(&spec, Action::ChooseSlot { slot: 9 }).unwrap();
+        assert_eq!(st.piles[discard_pile(Seat::P1)].len, 1);
+        assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::Done, Action::ChooseSlot { slot: 0 }]);
+        st.apply_action(&spec, Action::ChooseSlot { slot: 0 }).unwrap();
+        assert_eq!(st.phase(), Phase::Main);
+        assert_eq!(st.piles[discard_pile(Seat::P0)].len, 1);
+        assert!(!st.slot_has_tool(0) && !st.slot_has_tool(9));
+        assert_eq!(st.board[9].damage, 20);
+        st.verify_invariants().unwrap();
+
+        // One side only, stopped early.
+        let spec = expansion_spec(vec![
+            Instr::DiscardTools { seat: RelSeat::Opponent, both_players: false, max: 2 },
+            Instr::DealScaledDamage { base: 0, per_unit: 10, scale: DamageScale::LastCount, ignore_defender_effects: true },
+        ]);
+        let mut st = ready_main_state(&spec, 3);
+        attach_from_deck(&mut st, &spec, Seat::P0, 5, 0);
+        attach_from_deck(&mut st, &spec, Seat::P1, 5, 9);
+        run_main_program(&mut st, &spec);
+        assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::Done, Action::ChooseSlot { slot: 9 }]);
+        st.apply_action(&spec, Action::Done).unwrap();
+        assert!(st.slot_has_tool(0) && st.slot_has_tool(9));
+        assert_eq!(st.board[9].damage, 0);
+        st.verify_invariants().unwrap();
+    }
+
+    #[test]
+    fn m6a_discard_own_board_energy_chooses_cards_and_scales_damage() {
+        let program = |basic_only| {
+            vec![
+                Instr::DiscardOwnBoardEnergy { max: u8::MAX, basic_only },
+                Instr::DealScaledDamage { base: 0, per_unit: 10, scale: DamageScale::LastCount, ignore_defender_effects: true },
+            ]
+        };
+        let spec = expansion_spec(program(false));
+        let mut st = ready_main_state(&spec, 3);
+        attach_from_deck(&mut st, &spec, Seat::P0, 2, 0);
+        attach_from_deck(&mut st, &spec, Seat::P0, 4, 0);
+        let bench = move_def_deck_to_bench(&mut st, &spec, Seat::P0, CardDefId(1));
+        attach_from_deck(&mut st, &spec, Seat::P0, 2, bench);
+        attach_from_deck(&mut st, &spec, Seat::P1, 2, 9);
+        run_main_program(&mut st, &spec);
+        let b = bench as u8;
+        assert_eq!(
+            st.legal_actions(&spec).as_slice(),
+            &[Action::Done, Action::ChooseSlot { slot: 0 }, Action::ChooseSlot { slot: b }]
+        );
+        st.apply_action(&spec, Action::ChooseSlot { slot: 0 }).unwrap();
+        assert_eq!(
+            st.legal_actions(&spec).as_slice(),
+            &[Action::ChooseCardDef { def_id: CardDefId(2) }, Action::ChooseCardDef { def_id: CardDefId(4) }]
+        );
+        assert_eq!(st.prompt_context(&spec), Some([2, 0, NONE_U8]));
+        assert_eq!(st.prompt_selected_host_slot(&spec), Some(0));
+        st.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(4) }).unwrap();
+        st.apply_action(&spec, Action::ChooseSlot { slot: b }).unwrap();
+        assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::Done, Action::ChooseSlot { slot: 0 }]);
+        st.apply_action(&spec, Action::ChooseSlot { slot: 0 }).unwrap();
+        assert_eq!(st.phase(), Phase::Main);
+        assert_eq!(st.piles[discard_pile(Seat::P0)].len, 3);
+        assert!(st.slot_has_attached_energy(&spec, 9, false), "opponent energy untouched");
+        assert_eq!(st.board[9].damage, 30);
+        st.verify_invariants().unwrap();
+
+        // Basic-only: Special Energy is never eligible.
+        let spec = expansion_spec(program(true));
+        let mut st = ready_main_state(&spec, 3);
+        attach_from_deck(&mut st, &spec, Seat::P0, 4, 0);
+        run_main_program(&mut st, &spec);
+        assert_eq!(st.phase(), Phase::Main);
+        assert_eq!(st.board[9].damage, 0);
+        assert!(st.slot_has_attached_energy(&spec, 0, true));
+    }
+
+    #[test]
+    fn m6a_switch_matching_bench_to_active_and_poison() {
+        let spec = expansion_spec(vec![Instr::SwitchOwnMatchingBenchToActive {
+            filter: BoardFilter::HasElement(Element::Water),
+            poison_new_active: true,
+        }]);
+        let mut st = ready_main_state(&spec, 3);
+        let fire = move_def_deck_to_bench(&mut st, &spec, Seat::P0, CardDefId(0));
+        let water = move_def_deck_to_bench(&mut st, &spec, Seat::P0, CardDefId(1));
+        st.board[0].special_conditions = COND_CONFUSED;
+        let water_inc = st.board[water].incarnation;
+        run_main_program(&mut st, &spec);
+        assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::ChooseSlot { slot: water as u8 }]);
+        assert_ne!(fire, water);
+        st.apply_action(&spec, Action::ChooseSlot { slot: water as u8 }).unwrap();
+        assert_eq!(st.board[0].incarnation, water_inc);
+        assert_eq!(st.board[0].special_conditions, COND_POISONED);
+        assert_eq!(st.board[water].special_conditions, 0, "switched-out Active is cleared");
+        st.verify_invariants().unwrap();
+
+        // No matching Benched creature: the op is skipped.
+        let mut st = ready_main_state(&spec, 3);
+        move_def_deck_to_bench(&mut st, &spec, Seat::P0, CardDefId(0));
+        run_main_program(&mut st, &spec);
+        assert_eq!(st.phase(), Phase::Main);
+        assert_eq!(st.board[0].special_conditions, 0);
+    }
+
+    #[test]
+    fn m6a_move_opp_damage_counters_conserves_and_respects_shields() {
+        let spec = expansion_spec(vec![Instr::MoveOppDamageCounters { max_counters: 2 }]);
+        let mut st = ready_main_state(&spec, 3);
+        let bench = move_def_deck_to_bench(&mut st, &spec, Seat::P1, CardDefId(1));
+        st.board[9].damage = 30;
+        st.board[0].damage = 50;
+        run_main_program(&mut st, &spec);
+        assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::Done, Action::ChooseSlot { slot: 9 }]);
+        assert_eq!(st.prompt_remaining_damage_counters(&spec), Some(2));
+        st.apply_action(&spec, Action::ChooseSlot { slot: 9 }).unwrap();
+        assert_eq!(st.prompt_context(&spec), Some([2, 9, NONE_U8]));
+        assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::ChooseSlot { slot: bench as u8 }]);
+        st.apply_action(&spec, Action::ChooseSlot { slot: bench as u8 }).unwrap();
+        assert_eq!(st.prompt_remaining_damage_counters(&spec), Some(1));
+        assert_eq!(
+            st.legal_actions(&spec).as_slice(),
+            &[Action::Done, Action::ChooseSlot { slot: 9 }, Action::ChooseSlot { slot: bench as u8 }]
+        );
+        st.apply_action(&spec, Action::ChooseSlot { slot: 9 }).unwrap();
+        st.apply_action(&spec, Action::ChooseSlot { slot: bench as u8 }).unwrap();
+        assert_eq!(st.phase(), Phase::Main);
+        assert_eq!((st.board[9].damage, st.board[bench].damage), (10, 20));
+        assert_eq!(total_damage(&st, Seat::P1), 30);
+        assert_eq!(st.board[0].damage, 50, "actor damage untouched");
+        st.verify_invariants().unwrap();
+
+        // A Bench counter Stadium leaves no legal destination.
+        let mut shielded = expansion_spec(vec![Instr::MoveOppDamageCounters { max_counters: 2 }]);
+        shielded.card_defs[3].passive = PassiveEffect::PreventBenchCountersStadium;
+        let mut st = ready_main_state(&shielded, 3);
+        move_def_deck_to_bench(&mut st, &shielded, Seat::P1, CardDefId(1));
+        st.board[9].damage = 30;
+        let stadium = take_from_deck(&mut st, &shielded, Seat::P0, 3);
+        st.play_stadium(&shielded, Seat::P0, stadium);
+        run_main_program(&mut st, &shielded);
+        assert_eq!(st.phase(), Phase::Main);
+        assert_eq!(st.board[9].damage, 30);
+
+        // Counter movement blockers stop the op entirely.
+        let mut blocked = expansion_spec(vec![Instr::MoveOppDamageCounters { max_counters: 2 }]);
+        blocked.card_defs[1].passive = PassiveEffect::BlockDamageCounterMovement;
+        let mut st = ready_main_state(&blocked, 3);
+        move_def_deck_to_bench(&mut st, &blocked, Seat::P1, CardDefId(1));
+        st.board[9].damage = 30;
+        run_main_program(&mut st, &blocked);
+        assert_eq!(st.phase(), Phase::Main);
+        assert_eq!(st.board[9].damage, 30);
+    }
+
+    #[test]
+    fn m6a_heal_slot_and_discard_attached_energy() {
+        let spec = expansion_spec(vec![
+            Instr::HealSlotAndDiscardAttachedEnergy { seat: RelSeat::Actor, filter: BoardFilter::Damaged },
+            Instr::DealScaledDamage { base: 0, per_unit: 10, scale: DamageScale::LastCount, ignore_defender_effects: true },
+        ]);
+        let mut st = ready_main_state(&spec, 3);
+        let bench = move_def_deck_to_bench(&mut st, &spec, Seat::P0, CardDefId(1));
+        attach_from_deck(&mut st, &spec, Seat::P0, 2, 0);
+        attach_from_deck(&mut st, &spec, Seat::P0, 4, 0);
+        attach_from_deck(&mut st, &spec, Seat::P0, 5, 0);
+        attach_from_deck(&mut st, &spec, Seat::P0, 2, bench);
+        st.board[0].damage = 50;
+        run_main_program(&mut st, &spec);
+        assert_eq!(st.legal_actions(&spec).as_slice(), &[Action::ChooseSlot { slot: 0 }]);
+        st.apply_action(&spec, Action::ChooseSlot { slot: 0 }).unwrap();
+        assert_eq!(st.phase(), Phase::Main);
+        assert_eq!(st.board[0].damage, 0);
+        assert!(!st.slot_has_attached_energy(&spec, 0, false));
+        assert!(st.slot_has_tool(0), "Tools stay attached");
+        assert!(st.slot_has_attached_energy(&spec, bench, false));
+        assert_eq!(st.piles[discard_pile(Seat::P0)].len, 2);
+        assert_eq!(st.board[9].damage, 20);
+        st.verify_invariants().unwrap();
+
+        let mut st = ready_main_state(&spec, 3);
+        run_main_program(&mut st, &spec);
+        assert_eq!(st.phase(), Phase::Main, "no damaged target: skipped");
+    }
+
+    #[test]
+    fn m6a_attack_cost_reduction_per_opponent_prize_taken() {
+        let mut spec = expansion_spec(vec![]);
+        let attack = |cost| AttackDef { cost, base_damage: 10, effect: AttackEffect::None, program: None };
+        spec.card_defs[0].passive = PassiveEffect::AttackCostColorlessReductionPerOppPrizeTaken;
+        spec.card_defs[0].attacks = [
+            Some(attack(EnergyCost::colorless(3))),
+            Some(attack(EnergyCost::single(Element::Fire, 1, 2))),
+        ];
+        let mut st = ready_main_state(&spec, 3);
+        let has_attack = |st: &MatchState, i| st.legal_actions(&spec).contains(&Action::Attack { attack_idx: i });
+        assert_eq!(st.effective_attack_cost(&spec, 0, EnergyCost::colorless(3)).total, 3);
+        for _ in 0..2 {
+            let p = st.pop_pile_front(prize_pile(Seat::P1)).unwrap();
+            st.push_pile_back(hand_pile(Seat::P1), p, Zone::Hand, reveal_bit_for(Seat::P1));
+        }
+        assert_eq!(st.effective_attack_cost(&spec, 0, EnergyCost::colorless(3)).total, 1);
+        let reduced = st.effective_attack_cost(&spec, 0, EnergyCost::single(Element::Fire, 1, 2));
+        assert_eq!((reduced.total, reduced.specific[0]), (1, (Element::Fire, 1)));
+        // The opponent's own creature is unaffected (P0 has taken no prizes).
+        assert_eq!(st.effective_attack_cost(&spec, 9, EnergyCost::colorless(3)).total, 3);
+        assert!(!has_attack(&st, 0));
+        attach_from_deck(&mut st, &spec, Seat::P0, 4, 0);
+        assert!(has_attack(&st, 0));
+        assert!(!has_attack(&st, 1), "specific requirements are never reduced");
+        attach_from_deck(&mut st, &spec, Seat::P0, 2, 0);
+        assert!(has_attack(&st, 1));
+    }
+
+    #[test]
+    fn m6a_lock_abilities_while_active_scopes_and_yields_to_stadium_lock() {
+        let mut spec = expansion_spec(vec![]);
+        spec.card_defs[0].passive = PassiveEffect::LockAbilitiesWhileActive {
+            filter: BoardFilter::Any,
+            opp_active_only: true,
+        };
+        spec.card_defs[1].passive = PassiveEffect::MaxHpBonus { amount: 50 };
+        let mut st = ready_main_state(&spec, 3);
+        let p1_bench = move_def_deck_to_bench(&mut st, &spec, Seat::P1, CardDefId(1));
+        st.swap_active_with_bench(Seat::P1, p1_bench);
+        let p1_other = move_def_deck_to_bench(&mut st, &spec, Seat::P1, CardDefId(1));
+        let p0_bench = move_def_deck_to_bench(&mut st, &spec, Seat::P0, CardDefId(1));
+        assert!(st.abilities_locked(&spec, 9));
+        assert_eq!(st.effective_hp(&spec, 9), 180, "locked passive is suppressed");
+        assert!(!st.abilities_locked(&spec, p1_other));
+        assert_eq!(st.effective_hp(&spec, p1_other), 230);
+        assert!(!st.abilities_locked(&spec, 0) && !st.abilities_locked(&spec, p0_bench));
+        // Leaving the Active slot ends the lock.
+        st.swap_active_with_bench(Seat::P0, p0_bench);
+        assert!(!st.abilities_locked(&spec, 9));
+
+        // Board-wide variant: every other matching slot on both boards, never the host.
+        let mut spec = spec.clone();
+        spec.card_defs[0].passive = PassiveEffect::LockAbilitiesWhileActive {
+            filter: BoardFilter::HasSpecies(12),
+            opp_active_only: false,
+        };
+        let mut st = ready_main_state(&spec, 3);
+        let p0_bench = move_def_deck_to_bench(&mut st, &spec, Seat::P0, CardDefId(1));
+        let p1_bench = move_def_deck_to_bench(&mut st, &spec, Seat::P1, CardDefId(1));
+        assert!(st.abilities_locked(&spec, p0_bench) && st.abilities_locked(&spec, p1_bench));
+        assert!(!st.abilities_locked(&spec, 0) && !st.abilities_locked(&spec, 9));
+        // A Stadium lock on the source switches the source off.
+        spec.card_defs[3].passive = PassiveEffect::LockAbilitiesByFilter { filter: BoardFilter::HasSpecies(11) };
+        let stadium = take_from_deck(&mut st, &spec, Seat::P0, 3);
+        st.play_stadium(&spec, Seat::P0, stadium);
+        assert!(!st.abilities_locked(&spec, p0_bench) && !st.abilities_locked(&spec, p1_bench));
+        assert!(st.abilities_locked(&spec, 0), "the Stadium still locks its own targets");
+    }
+
+    #[test]
+    fn m6a_retreat_cost_increase_while_host_active() {
+        for (both, own, opp) in [(false, 1, 2), (true, 2, 2)] {
+            let mut spec = expansion_spec(vec![]);
+            spec.card_defs[5].passive = PassiveEffect::RetreatCostIncreaseWhileActive { amount: 1, both_actives: both };
+            let mut st = ready_main_state(&spec, 3);
+            let bench = move_def_deck_to_bench(&mut st, &spec, Seat::P0, CardDefId(1));
+            let p1_bench = move_def_deck_to_bench(&mut st, &spec, Seat::P1, CardDefId(1));
+            attach_from_deck(&mut st, &spec, Seat::P0, 5, 0);
+            assert_eq!(st.effective_retreat_cost(&spec, 0), own);
+            assert_eq!(st.effective_retreat_cost(&spec, 9), opp);
+            assert_eq!(st.effective_retreat_cost(&spec, bench), 1, "Benched creatures unaffected");
+            assert_eq!(st.effective_retreat_cost(&spec, p1_bench), 1);
+            // Host on the Bench: no increase anywhere.
+            st.swap_active_with_bench(Seat::P0, bench);
+            assert_eq!(st.effective_retreat_cost(&spec, 9), 1);
+            assert_eq!(st.effective_retreat_cost(&spec, 0), 1);
+        }
+    }
+
+    #[test]
+    fn m6a_trait_tool_reduces_prizes_on_every_attack_knockout() {
+        for (mask, prizes_left) in [(1u32 << 27, 1u8), (1 << 5, 0)] {
+            let mut spec = expansion_spec(vec![]);
+            spec.card_defs[0].prize_value = 2;
+            spec.card_defs[5].passive = PassiveEffect::ReducePrizeTakenByOneForTrait { trait_mask: mask };
+            let mut st = ready_main_state(&spec, 3);
+            move_def_deck_to_bench(&mut st, &spec, Seat::P1, CardDefId(1));
+            attach_from_deck(&mut st, &spec, Seat::P1, 5, 9);
+            st.board[9].damage = 190;
+            st.apply_action(&spec, Action::Attack { attack_idx: 0 }).unwrap();
+            assert_eq!(st.piles[prize_pile(Seat::P0)].len, prizes_left);
+            assert_eq!(st.header.flags[Seat::P1 as usize] & crate::state::PRIZE_REDUCTION_USED, 0);
+            if prizes_left == 0 {
+                assert_eq!(st.outcome(), Some(MatchOutcome::Winner(Seat::P0)));
+            } else {
+                assert_eq!(st.prompt_kind(), PromptKind::PromoteBenched);
+            }
+            st.verify_invariants().unwrap();
+        }
+    }
+
+    #[test]
+    fn m6a_damage_boost_for_trait_stacks_per_source_on_own_board() {
+        for (copies, p1_copies, mask, expected) in [(1, 0, 1u32 << 27, 50), (2, 1, 1 << 27, 80), (1, 1, 1 << 4, 20)] {
+            let mut spec = expansion_spec(vec![]);
+            spec.card_defs[1].passive = PassiveEffect::DamageBoostForTrait { trait_mask: mask, amount: 30 };
+            let mut st = ready_main_state(&spec, 3);
+            for _ in 0..copies {
+                move_def_deck_to_bench(&mut st, &spec, Seat::P0, CardDefId(1));
+            }
+            for _ in 0..p1_copies {
+                move_def_deck_to_bench(&mut st, &spec, Seat::P1, CardDefId(1));
+            }
+            st.apply_action(&spec, Action::Attack { attack_idx: 0 }).unwrap();
+            assert_eq!(st.board[9].damage, expected, "{copies} {p1_copies} {mask:#x}");
+        }
+        // An ability-locked source grants nothing.
+        let mut spec = expansion_spec(vec![]);
+        spec.card_defs[1].passive = PassiveEffect::DamageBoostForTrait { trait_mask: 1 << 27, amount: 30 };
+        spec.card_defs[3].passive = PassiveEffect::LockAbilitiesByFilter { filter: BoardFilter::HasSpecies(12) };
+        let mut st = ready_main_state(&spec, 3);
+        move_def_deck_to_bench(&mut st, &spec, Seat::P0, CardDefId(1));
+        let stadium = take_from_deck(&mut st, &spec, Seat::P0, 3);
+        st.play_stadium(&spec, Seat::P0, stadium);
+        st.apply_action(&spec, Action::Attack { attack_idx: 0 }).unwrap();
+        assert_eq!(st.board[9].damage, 20);
+    }
+
+    #[test]
+    fn m6a_prevent_bench_damage_to_self_only_on_bench() {
+        let mut spec = expansion_spec(vec![Instr::BenchSnipeDamage { damage: 30 }]);
+        spec.card_defs[1].passive = PassiveEffect::PreventBenchDamageToSelf;
+        let mut st = ready_main_state(&spec, 3);
+        let bench = move_def_deck_to_bench(&mut st, &spec, Seat::P1, CardDefId(1));
+        run_main_program(&mut st, &spec);
+        st.apply_action(&spec, Action::ChooseSlot { slot: bench as u8 }).unwrap();
+        assert_eq!(st.board[bench].damage, 0);
+        st.swap_active_with_bench(Seat::P1, bench);
+        run_main_program(&mut st, &spec);
+        st.apply_action(&spec, Action::ChooseSlot { slot: 9 }).unwrap();
+        assert_eq!(st.board[9].damage, 30, "no protection while Active");
+        st.verify_invariants().unwrap();
+    }
+
+    #[test]
+    fn m6a_evolution_energy_provides_three_and_is_discarded_at_turn_end() {
+        let mut spec = expansion_spec(vec![]);
+        spec.card_defs[4].energy_provision = crate::spec::EnergyProvision::EvolutionTripleColorlessEndOfTurnDiscard;
+        let mut st = ready_main_state(&spec, 3);
+        move_def_deck_to_hand(&mut st, &spec, Seat::P0, CardDefId(4));
+        move_def_deck_to_hand(&mut st, &spec, Seat::P0, CardDefId(6));
+        st.apply_action(&spec, Action::AttachEnergy { def_id: CardDefId(4), slot: 0 }).unwrap();
+        let colorless = Element::Colorless as usize;
+        assert_eq!(st.attached_energy_pool(&spec, 0)[colorless], 1);
+        st.apply_action(&spec, Action::Evolve { def_id: CardDefId(6), slot: 0 }).unwrap();
+        assert_eq!(st.attached_energy_pool(&spec, 0)[colorless], 3);
+        assert_eq!(st.attached_energy_units(&spec, 0), 3);
+        let discard = st.piles[discard_pile(Seat::P0)].len;
+        st.apply_action(&spec, Action::EndTurn).unwrap();
+        st.advance(&spec);
+        assert_eq!(st.active_seat(), Seat::P1);
+        assert!(!st.slot_has_attached_energy(&spec, 0, false));
+        assert_eq!(st.piles[discard_pile(Seat::P0)].len, discard + 1);
+        let tail = st.piles[discard_pile(Seat::P0)].tail;
+        assert_eq!(spec.def_id_of(CardId(tail)), CardDefId(4));
+        st.verify_invariants().unwrap();
+    }
+
+    #[test]
+    fn m6a_hand_bench_condition_benches_a_non_basic_creature() {
+        let mut spec = expansion_spec(vec![]);
+        spec.card_defs[6].hand_bench_condition = Some(Condition::HasBoardMatching {
+            seat: RelSeat::Actor,
+            filter: BoardFilter::HasTrait(1 << 27),
+        });
+        let mut st = ready_main_state(&spec, 3);
+        move_def_deck_to_hand(&mut st, &spec, Seat::P0, CardDefId(6));
+        let play = Action::PlayBasicToBench { def_id: CardDefId(6) };
+        assert!(st.legal_actions(&spec).contains(&play));
+        st.apply_action(&spec, play).unwrap();
+        let slot = bench_slot(Seat::P0, 0);
+        assert_eq!(spec.def_id_of(CardId(st.board[slot].root_card)), CardDefId(6));
+        assert_eq!(st.board[slot].turn_entered, 3);
+        assert_eq!(st.board[slot].evo_head, NONE_U8);
+        assert_eq!(st.phase(), Phase::Main);
+        st.verify_invariants().unwrap();
+
+        // Condition false, or full Bench: not legal.
+        let mut off = spec.clone();
+        off.card_defs[0].trait_mask = 0;
+        let mut st = ready_main_state(&off, 3);
+        move_def_deck_to_hand(&mut st, &off, Seat::P0, CardDefId(6));
+        assert!(!st.legal_actions(&off).contains(&play));
+        let mut st = ready_main_state(&spec, 3);
+        move_def_deck_to_hand(&mut st, &spec, Seat::P0, CardDefId(6));
+        for id in [1, 1, 1, 1, 0] {
+            move_def_deck_to_bench(&mut st, &spec, Seat::P0, CardDefId(id));
+        }
+        assert!(!st.legal_actions(&spec).contains(&play));
+
+        // Admission: Basic hosts and hidden-information predicates are rejected.
+        let mut defs = spec.card_defs.clone();
+        defs[0].hand_bench_condition = Some(Condition::StadiumInPlay);
+        let deck = [0, 1, 1, 2, 1, 2, 3, 4, 5, 6, 0, 1, 1, 1].map(CardDefId);
+        assert!(MatchSpec::new(test_format(), defs, &deck, &deck).is_err());
+        let mut defs = spec.card_defs.clone();
+        defs[6].hand_bench_condition = Some(Condition::HasZoneMatching {
+            seat: RelSeat::Opponent,
+            zone: PickZone::Hand,
+            filter: CardFilter::Any,
+            min: 1,
+        });
+        assert!(MatchSpec::new(test_format(), defs, &deck, &deck).is_err());
+    }
+
+    #[test]
+    fn m6a_admission_bounds_and_opcode_budget() {
+        let rest = TopDeckRest::Bottom;
+        let new_ops = [
+            Instr::BottomDeckPick { look: 3, min: 0, max: 1, filter: CardFilter::Any, rest_dest: rest },
+            Instr::DiscardTools { seat: RelSeat::Actor, both_players: false, max: 1 },
+            Instr::DiscardOwnBoardEnergy { max: 1, basic_only: false },
+            Instr::SwitchOwnMatchingBenchToActive { filter: BoardFilter::Any, poison_new_active: false },
+            Instr::MoveOppDamageCounters { max_counters: 1 },
+            Instr::HealSlotAndDiscardAttachedEnergy { seat: RelSeat::Actor, filter: BoardFilter::Any },
+        ];
+        let mut ids: Vec<u8> = new_ops.iter().map(Instr::opcode_id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids, (41..47).collect::<Vec<u8>>());
+        assert_eq!(Instr::OPCODE_COUNT, 47);
+        assert!(try_expansion_spec(new_ops.to_vec()).is_ok());
+        assert_eq!(new_ops[0].visibility(), crate::Visibility::Hidden);
+        for bad in [
+            Instr::BottomDeckPick { look: 2, min: 0, max: 3, filter: CardFilter::Any, rest_dest: rest },
+            Instr::BottomDeckPick { look: 2, min: 2, max: 1, filter: CardFilter::Any, rest_dest: rest },
+            Instr::DiscardTools { seat: RelSeat::Actor, both_players: true, max: 0 },
+            Instr::DiscardOwnBoardEnergy { max: 0, basic_only: true },
+            Instr::MoveOppDamageCounters { max_counters: 0 },
+        ] {
+            assert!(try_expansion_spec(vec![bad]).is_err(), "{bad:?}");
+        }
     }
 }

@@ -963,7 +963,7 @@ pub(crate) fn encode_decision(
                         body: i,
                         ordinal,
                         id: vocab.attack_id(root.ext_id, root.def_id, ordinal),
-                        cost_met: atk.cost.is_satisfied_by_pool(&pool),
+                        cost_met: st.effective_attack_cost(spec, slot, atk.cost).is_satisfied_by_pool(&pool),
                     });
                 }
             }

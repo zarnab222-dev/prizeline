@@ -95,6 +95,10 @@ pub enum VerifyError {
     ForbiddenPickDeckToOwnerDiscard {
         pc: usize,
     },
+    /// `PickDest::ActorTopDeckOrdered` from a zone the actor does not own.
+    ForbiddenCrossOwnerTopDeck {
+        pc: usize,
+    },
     UnbalancedRevealOppHand {
         pc: usize,
         reason: RevealBalanceError,
@@ -160,6 +164,10 @@ impl fmt::Display for VerifyError {
                     "PickFromZone at pc {pc} forbids PickDest::ZoneOwnerDiscard when src == PickZone::Deck"
                 )
             }
+            Self::ForbiddenCrossOwnerTopDeck { pc } => write!(
+                f,
+                "PickFromZone at pc {pc} puts cards from a zone the actor does not own on top of the actor's deck"
+            ),
             Self::UnbalancedRevealOppHand { pc, reason } => {
                 write!(f, "unbalanced RevealOppHand at pc {pc}: {reason}")
             }
@@ -294,8 +302,20 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                     zone,
                 });
             }
-            Instr::TopDeckPick { look, min, max, .. } if max == 0 || min > max || max > look => {
+            Instr::TopDeckPick { look, min, max, .. }
+            | Instr::BottomDeckPick { look, min, max, .. }
+                if max == 0 || min > max || max > look =>
+            {
                 return Err(VerifyError::InvalidPickBounds { pc, min, max });
+            }
+            Instr::DiscardTools { max: 0, .. } => {
+                return Err(VerifyError::NonPositiveCount { pc, op: "DiscardTools" });
+            }
+            Instr::DiscardOwnBoardEnergy { max: 0, .. } => {
+                return Err(VerifyError::NonPositiveCount { pc, op: "DiscardOwnBoardEnergy" });
+            }
+            Instr::MoveOppDamageCounters { max_counters: 0 } => {
+                return Err(VerifyError::NonPositiveCount { pc, op: "MoveOppDamageCounters" });
             }
             Instr::Jump { target_pc }
             | Instr::JumpIf { target_pc, .. }
@@ -324,6 +344,9 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                 }
                 if src == PickZone::Deck && dest == PickDest::ZoneOwnerDiscard {
                     return Err(VerifyError::ForbiddenPickDeckToOwnerDiscard { pc });
+                }
+                if dest == PickDest::ActorTopDeckOrdered && zone_owner != RelSeat::Actor {
+                    return Err(VerifyError::ForbiddenCrossOwnerTopDeck { pc });
                 }
                 // Opponent-hand picks are gated by the reveal dataflow in `verify_reveal_dataflow`.
                 if zone_owner == RelSeat::Opponent && src == PickZone::Deck {
@@ -435,7 +458,9 @@ fn hidden_zone_read_by_condition(cond: Condition) -> Option<PickZone> {
         | Condition::HostHasSpecialCondition
         | Condition::LastCountAtLeast(_)
         | Condition::BoardCountAtLeast { .. }
-        | Condition::LastCountPositive => None,
+        | Condition::LastCountPositive
+        | Condition::HostIsActive
+        | Condition::HostHasCondition(_) => None,
     }
 }
 
@@ -456,7 +481,8 @@ fn filter_fits_dest(filter: CardFilter, dest: PickDest) -> bool {
         PickDest::ActorHand
         | PickDest::ActorDeck
         | PickDest::ActorDiscard
-        | PickDest::ZoneOwnerDiscard => true,
+        | PickDest::ZoneOwnerDiscard
+        | PickDest::ActorTopDeckOrdered => true,
     }
 }
 

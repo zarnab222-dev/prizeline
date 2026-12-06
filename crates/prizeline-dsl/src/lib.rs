@@ -1553,4 +1553,213 @@ mod tests {
         assert!(text.contains("Flip a coin"));
         assert!(text.contains("Draw 1 card."));
     }
+
+    // --- M6a generic primitives ---------------------------------------------------------
+
+    fn m6a_body() -> Vec<EffectStmt> {
+        use prizeline_core::bytecode::{DamageScale, TopDeckRest};
+        vec![
+            EffectStmt::BottomDeckPick {
+                look: 4,
+                min: 0,
+                max: 1,
+                filter: CardFilter::Supporter,
+                rest_dest: TopDeckRest::Bottom,
+            },
+            EffectStmt::PickFromZone {
+                zone_owner: RelSeat::Actor,
+                src: PickZone::Deck,
+                filter: CardFilter::Any,
+                min: 0,
+                max: 1,
+                distinct_elements: false,
+                dest: PickDest::ActorTopDeckOrdered,
+                reveal_public: false,
+            },
+            EffectStmt::DiscardTools { seat: RelSeat::Opponent, both_players: true, max: 2 },
+            EffectStmt::DiscardOwnBoardEnergy { max: u8::MAX, basic_only: true },
+            EffectStmt::DealScaledDamage {
+                base: 0,
+                per_unit: 50,
+                scale: DamageScale::LastCount,
+                ignore_defender_effects: false,
+            },
+            EffectStmt::When {
+                cond: Condition::HostIsActive,
+                then_body: vec![EffectStmt::SwitchOwnMatchingBenchToActive {
+                    filter: BoardFilter::Evolution,
+                    poison_new_active: true,
+                }],
+            },
+            EffectStmt::Unless {
+                cond: Condition::HostHasCondition(COND_POISONED),
+                body: vec![EffectStmt::MoveOppDamageCounters { max_counters: 3 }],
+            },
+            EffectStmt::HealSlotAndDiscardAttachedEnergy {
+                seat: RelSeat::Actor,
+                filter: BoardFilter::RuleBoxWithoutTrait(1 << 2),
+            },
+        ]
+    }
+
+    #[test]
+    fn m6a_statements_lower_verify_and_set_high_mask_bits() {
+        use prizeline_core::bytecode::{DamageScale, TopDeckRest};
+        let prog = compile_program(vec![Condition::HostIsActive], &m6a_body()).unwrap();
+        for bit in 41..47 {
+            assert!(prog.op_mask & (1u64 << bit) != 0, "opcode {bit}");
+        }
+        assert!(prog.op_mask >> Instr::OPCODE_COUNT == 0);
+
+        let mut fluent = ProgramBuilder::new();
+        fluent.precondition(Condition::HostIsActive);
+        fluent
+            .bottom_deck_pick(4, 0, 1, CardFilter::Supporter, TopDeckRest::Bottom)
+            .pick_from_zone(
+                RelSeat::Actor,
+                PickZone::Deck,
+                CardFilter::Any,
+                0,
+                1,
+                false,
+                PickDest::ActorTopDeckOrdered,
+                false,
+            )
+            .discard_tools(RelSeat::Opponent, true, 2)
+            .discard_own_board_energy(u8::MAX, true)
+            .deal_scaled_damage(0, 50, DamageScale::LastCount, false)
+            .when(Condition::HostIsActive, |b| {
+                b.switch_own_matching_bench_to_active(BoardFilter::Evolution, true);
+            })
+            .unless(Condition::HostHasCondition(COND_POISONED), |b| {
+                b.move_opp_damage_counters(3);
+            })
+            .heal_slot_and_discard_attached_energy(RelSeat::Actor, BoardFilter::RuleBoxWithoutTrait(1 << 2));
+        assert_eq!(fluent.build().unwrap(), prog);
+
+        let text = render_program_text(&prog);
+        for phrase in [
+            "this creature is in the Active slot",
+            "Look at the bottom 4 cards",
+            "then shuffle your deck and put it on top of it in any order",
+            "Discard up to 2 Tools attached to any creature in play.",
+            "Discard up to 255 Basic Energy attached to your creatures.",
+            "Switch 1 of your Benched Evolution creature with your Active creature; the new Active creature is now Poisoned.",
+            "this creature is Poisoned",
+            "Move up to 3 damage counters",
+            "Heal all damage from 1 of your creature with a rule box and no trait in mask 0x4",
+        ] {
+            assert!(text.contains(phrase), "missing {phrase:?} in {text}");
+        }
+    }
+
+    #[test]
+    fn m6a_render_new_filters_scales_and_destinations() {
+        use prizeline_core::bytecode::DamageScale;
+        assert_eq!(render_board_filter(BoardFilter::Evolution), "Evolution creature");
+        assert_eq!(
+            render_board_filter(BoardFilter::HasTraitAndElement(1 << 1, Element::Water)),
+            "Water creature with a trait in mask 0x2"
+        );
+        assert_eq!(render_condition(Condition::HostHasCondition(COND_CONFUSED)), "this creature is Confused");
+        for (scale, phrase) in [
+            (DamageScale::BothBenchCount, "per Benched creature (both players)"),
+            (DamageScale::BothActivesAttachedEnergy, "per Energy attached to both Active creatures"),
+            (DamageScale::HostDamageCounters, "per damage counter on this creature"),
+            (DamageScale::OppPrizesTaken, "per Prize card your opponent has taken"),
+            (DamageScale::OwnBoardEnergyOfElement(Some(Element::Fire)), "per Fire Energy attached to your creatures"),
+            (DamageScale::OwnBoardEnergyOfElement(None), "per Energy attached to your creatures"),
+        ] {
+            let prog = compile_program(
+                vec![],
+                &[EffectStmt::DealScaledDamage { base: 10, per_unit: 20, scale, ignore_defender_effects: false }],
+            )
+            .unwrap();
+            let text = render_program_text(&prog);
+            assert!(text.contains(phrase), "{scale:?}: {text}");
+        }
+        let prog = compile_program(
+            vec![],
+            &[EffectStmt::PickFromZone {
+                zone_owner: RelSeat::Actor,
+                src: PickZone::Discard,
+                filter: CardFilter::Item,
+                min: 1,
+                max: 2,
+                distinct_elements: false,
+                dest: PickDest::ActorTopDeckOrdered,
+                reveal_public: true,
+            }],
+        )
+        .unwrap();
+        assert!(render_program_text(&prog).contains("and put them on top of your deck in any order"));
+    }
+
+    #[test]
+    fn m6a_verifier_rejects_bad_counts_bounds_cross_owner_and_hidden_reads() {
+        use prizeline_core::bytecode::{DamageScale, TopDeckRest};
+        let check = |instr: Instr| verify_program(&CompiledProgram::from_instrs(vec![], vec![instr, Instr::Halt]));
+        assert_eq!(
+            check(Instr::DiscardTools { seat: RelSeat::Actor, both_players: false, max: 0 }),
+            Err(VerifyError::NonPositiveCount { pc: 0, op: "DiscardTools" })
+        );
+        assert_eq!(
+            check(Instr::DiscardOwnBoardEnergy { max: 0, basic_only: false }),
+            Err(VerifyError::NonPositiveCount { pc: 0, op: "DiscardOwnBoardEnergy" })
+        );
+        assert_eq!(
+            check(Instr::MoveOppDamageCounters { max_counters: 0 }),
+            Err(VerifyError::NonPositiveCount { pc: 0, op: "MoveOppDamageCounters" })
+        );
+        assert_eq!(
+            check(Instr::BottomDeckPick { look: 1, min: 0, max: 2, filter: CardFilter::Any, rest_dest: TopDeckRest::Discard }),
+            Err(VerifyError::InvalidPickBounds { pc: 0, min: 0, max: 2 })
+        );
+        for src in [PickZone::Discard, PickZone::Deck] {
+            let cross = Instr::PickFromZone {
+                zone_owner: RelSeat::Opponent,
+                src,
+                filter: CardFilter::Any,
+                min: 0,
+                max: 1,
+                distinct_elements: false,
+                dest: PickDest::ActorTopDeckOrdered,
+                reveal_public: true,
+            };
+            assert_eq!(check(cross), Err(VerifyError::ForbiddenCrossOwnerTopDeck { pc: 0 }));
+        }
+        // New conditions and scales are public reads; opponent hidden reads are still rejected.
+        let public = CompiledProgram::from_instrs(
+            vec![Condition::HostIsActive, Condition::HostHasCondition(COND_POISONED)],
+            vec![
+                Instr::DealScaledDamage { base: 0, per_unit: 10, scale: DamageScale::OppPrizesTaken, ignore_defender_effects: false },
+                Instr::JumpIf { cond: Condition::HostIsActive, target_pc: 2 },
+                Instr::Halt,
+            ],
+        );
+        assert_eq!(verify_program(&public), Ok(()));
+        assert_eq!(
+            check(Instr::DealScaledDamage {
+                base: 0,
+                per_unit: 10,
+                scale: DamageScale::ZoneCount(RelSeat::Opponent, PickZone::Hand, CardFilter::Any),
+                ignore_defender_effects: false,
+            }),
+            Err(VerifyError::HiddenZoneReadViolation { site: HiddenReadSite::Instr { pc: 0 }, zone: PickZone::Hand })
+        );
+        let opp_hand_top = Instr::PickFromZone {
+            zone_owner: RelSeat::Opponent,
+            src: PickZone::Hand,
+            filter: CardFilter::Any,
+            min: 0,
+            max: 1,
+            distinct_elements: false,
+            dest: PickDest::ActorDeck,
+            reveal_public: false,
+        };
+        assert_eq!(
+            check(opp_hand_top),
+            Err(VerifyError::HiddenZoneReadViolation { site: HiddenReadSite::Instr { pc: 0 }, zone: PickZone::Hand })
+        );
+    }
 }

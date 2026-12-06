@@ -46,6 +46,7 @@ const fn creature(
     ability: Option<AbilityDef>,
 ) -> CardDef {
     CardDef {
+        hand_bench_condition: None,
         id,
         species_id: id.0,
         supertype: Supertype::Creature,
@@ -83,6 +84,7 @@ const fn trainer(
     passive: PassiveEffect,
 ) -> CardDef {
     CardDef {
+        hand_bench_condition: None,
         id,
         species_id: id.0,
         supertype: Supertype::Trainer,

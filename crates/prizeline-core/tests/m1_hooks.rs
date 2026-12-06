@@ -23,6 +23,7 @@ const FORMAT: FormatConfig = FormatConfig {
 
 fn defs() -> Vec<CardDef> {
     let creature = CardDef {
+        hand_bench_condition: None,
         id: CREATURE,
         species_id: 0,
         supertype: Supertype::Creature,
@@ -60,6 +61,7 @@ fn defs() -> Vec<CardDef> {
         passive: PassiveEffect::None,
     };
     let item = CardDef {
+        hand_bench_condition: None,
         id: ITEM,
         species_id: 2,
         supertype: Supertype::Trainer,
@@ -374,6 +376,7 @@ fn hp_spec() -> MatchSpec {
     let base = d[CREATURE.0 as usize];
     let item = d[ITEM.0 as usize];
     d.push(CardDef {
+        hand_bench_condition: None,
         id: HP_TOOL,
         species_id: 3,
         trainer_kind: Some(TrainerKind::Tool),
@@ -383,6 +386,7 @@ fn hp_spec() -> MatchSpec {
     });
     d.push(CardDef { id: STAGE2, species_id: 4, stage: Some(Stage::Stage2), hp: 100, ..base });
     d.push(CardDef {
+        hand_bench_condition: None,
         id: HP_STADIUM,
         species_id: 5,
         trainer_kind: Some(TrainerKind::Stadium),

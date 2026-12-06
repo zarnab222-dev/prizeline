@@ -276,6 +276,36 @@ pub enum PassiveEffect {
     },
     /// While this creature has a Tool attached, opponent cannot play ACE SPEC cards from hand.
     LockOpponentAceSpecWhileToolAttached,
+    /// Host's attacks need `n` fewer Colorless Energy, where `n` is the number of Prize cards
+    /// the host owner's opponent has taken (never below the attack's specific requirements).
+    AttackCostColorlessReductionPerOppPrizeTaken,
+    /// While this creature is in its owner's Active slot, matching creatures in play have no
+    /// abilities: only the opponent's Active when `opp_active_only`, otherwise every slot on
+    /// both boards except the host itself. Lock sources only yield to Stadium ability locks.
+    LockAbilitiesWhileActive {
+        filter: BoardFilter,
+        opp_active_only: bool,
+    },
+    /// Tool passive: when the host's root matches `trait_mask` and is Knocked Out by damage from
+    /// an opponent's attack, that opponent takes 1 fewer Prize card (every time).
+    ReducePrizeTakenByOneForTrait {
+        trait_mask: u32,
+    },
+    /// While the host is Active, the opponent's Active (or both Actives when `both_actives`)
+    /// has its Retreat Cost increased by `amount` (applied before reductions).
+    RetreatCostIncreaseWhileActive {
+        amount: u8,
+        both_actives: bool,
+    },
+    /// While this creature is in play, its owner's creatures whose `trait_mask` matches deal
+    /// `amount` more attack damage to the opponent's Active (before Weakness/Resistance;
+    /// stacks per source in play).
+    DamageBoostForTrait {
+        trait_mask: u32,
+        amount: u16,
+    },
+    /// Prevent all attack damage done to this creature while it is on the Bench.
+    PreventBenchDamageToSelf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -307,6 +337,10 @@ pub enum EnergyProvision {
     Standard,
     AnyElement(u8),
     Stage2AnyDual,
+    /// Provides 3 Colorless units while the host root is a Stage 1/Stage 2 creature and
+    /// 1 Colorless unit otherwise. Discarded at the end of the turn it was attached: every
+    /// attached copy is swept to its owner's discard at the end of each turn, before Checkup.
+    EvolutionTripleColorlessEndOfTurnDiscard,
 }
 
 /// Complete IP-free definition of one card species in a `MatchSpec`.
@@ -342,6 +376,10 @@ pub struct CardDef {
     /// Optional reactive trigger hook (on-bench, on-evolve, on-attach, stadium, tool).
     pub trigger: Option<TriggerDef>,
     pub passive: PassiveEffect,
+    /// Non-Basic creatures only: while this public `Condition` holds for the actor, a copy in
+    /// hand may be put directly onto the actor's Bench during the Main phase
+    /// (`Action::PlayBasicToBench`). It is not evolving and fires `OnBenchFromHand`.
+    pub hand_bench_condition: Option<Condition>,
 }
 
 impl CardDef {
@@ -387,6 +425,7 @@ impl CardDef {
             trainer_program: None,
             trigger: None,
             passive: PassiveEffect::None,
+            hand_bench_condition: None,
         }
     }
 
@@ -583,6 +622,22 @@ impl MatchSpec {
                     return Err("continuous damage modifiers require public information");
                 }
             }
+            if let Some(cond) = def.hand_bench_condition {
+                if def.supertype != Supertype::Creature || def.stage == Some(Stage::Basic) {
+                    return Err("hand_bench_condition requires a non-Basic creature");
+                }
+                validate_condition(cond)?;
+                if matches!(
+                    cond,
+                    Condition::HasZoneMatching {
+                        zone: PickZone::Deck,
+                        ..
+                    } | Condition::LastCountPositive
+                        | Condition::LastCountAtLeast(_)
+                ) {
+                    return Err("hand_bench_condition must be a public board/hand predicate");
+                }
+            }
             if matches!(def.passive, PassiveEffect::ExpandedBenchIfTeraInPlay { limit } if limit > 8)
             {
                 return Err("expanded bench exceeds available slots");
@@ -754,7 +809,10 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                 }
                 continue;
             }
-            Instr::TopDeckPick { look, min, max, .. } if max == 0 || min > max || max > look => {
+            Instr::TopDeckPick { look, min, max, .. }
+            | Instr::BottomDeckPick { look, min, max, .. }
+                if max == 0 || min > max || max > look =>
+            {
                 return Err("invalid top deck bounds");
             }
             Instr::DealScaledDamage {
@@ -797,6 +855,9 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                 if src == PickZone::Deck && dest == PickDest::ZoneOwnerDiscard {
                     return Err("cannot pick deck cards for zone-owner discard");
                 }
+                if dest == PickDest::ActorTopDeckOrdered && zone_owner != RelSeat::Actor {
+                    return Err("top-of-deck destination requires actor-owned source");
+                }
                 match dest {
                     PickDest::ActorBench
                         if !matches!(
@@ -838,7 +899,12 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
             | Instr::PlaceActiveCountersPerHand {
                 counters_per_card: 0,
             }
-            | Instr::HealActive { amount: 0 } => return Err("instruction count must be positive"),
+            | Instr::HealActive { amount: 0 }
+            | Instr::DiscardTools { max: 0, .. }
+            | Instr::DiscardOwnBoardEnergy { max: 0, .. }
+            | Instr::MoveOppDamageCounters { max_counters: 0 } => {
+                return Err("instruction count must be positive");
+            }
             _ => {}
         }
         incoming[pc + 1] |= states;

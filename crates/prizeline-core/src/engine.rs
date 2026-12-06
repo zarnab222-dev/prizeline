@@ -304,9 +304,21 @@ impl MatchState {
             let def = spec.def(def_id);
             match def.supertype {
                 Supertype::Creature => {
-                    if def.stage == Some(Stage::Basic) && has_open_bench {
-                        list.push(Action::PlayBasicToBench { def_id });
-                    } else if matches!(def.stage, Some(Stage::Stage1 | Stage::Stage2))
+                    if def.stage == Some(Stage::Basic) {
+                        if has_open_bench {
+                            list.push(Action::PlayBasicToBench { def_id });
+                        }
+                        continue;
+                    }
+                    if has_open_bench
+                        && let Some(cond) = def.hand_bench_condition
+                    {
+                        let card = self.find_first_in_pile_by_def(spec, hand_pile(seat), def_id);
+                        if self.eval_condition_excluding(spec, seat, None, 0, (card, card), cond) {
+                            list.push(Action::PlayBasicToBench { def_id });
+                        }
+                    }
+                    if matches!(def.stage, Some(Stage::Stage1 | Stage::Stage2))
                         && let Some(req_species) = def.evolves_from_species
                     {
                         for slot_idx in seat_slot_range(seat) {
@@ -502,7 +514,7 @@ impl MatchState {
                                 && e.subject_incarnation == act_slot.incarnation
                                 && e.param == i as u16
                         })
-                    && atk.cost.satisfied_with_wildcards(
+                    && self.effective_attack_cost(spec, act, atk.cost).satisfied_with_wildcards(
                         pool[..crate::Element::COUNT]
                             .try_into()
                             .expect("element pool"),
@@ -1544,6 +1556,7 @@ impl MatchState {
                 self.board[target].incarnation,
             ) || self.is_bench_attack_damage_prevented(spec, target)
                 || self.host_passives(spec, target).any(|p| match p {
+                    PassiveEffect::PreventBenchDamageToSelf => !is_active_slot(target),
                     PassiveEffect::PreventDamageFromOppRuleBox => attacker.has_rule_box,
                     PassiveEffect::PreventDamageFromOppWithAbility => {
                         self.has_ability(spec, source)
@@ -1572,6 +1585,17 @@ impl MatchState {
             }
         }
         if is_active_slot(target) {
+            for s in seat_slot_range(actor) {
+                if self.root_is_concealed(s) {
+                    continue;
+                }
+                if let PassiveEffect::DamageBoostForTrait { trait_mask, amount } =
+                    self.root_passive(spec, s)
+                    && attacker.trait_mask & trait_mask != 0
+                {
+                    damage = damage.saturating_add(amount);
+                }
+            }
             for p in self.host_passives(spec, source) {
                 if let PassiveEffect::ActiveDamageBoostWhileCondition { cond, amount } = p
                     && self.eval_condition(spec, actor, Some(source), 0, cond)
@@ -1938,7 +1962,16 @@ impl MatchState {
                     && self
                         .host_passives(spec, slot_idx)
                         .any(|p| p == PassiveEffect::ReducePrizeTakenByOneOncePerGame);
-                ko_prizes[ko_len] = def.prize_value.saturating_sub(u8::from(reduce));
+                let trait_reduce = s.flags & crate::state::SLOT_KO_BY_ATTACK_DAMAGE != 0
+                    && owner != self.active_seat()
+                    && self.host_passives(spec, slot_idx).any(|p| {
+                        matches!(p, PassiveEffect::ReducePrizeTakenByOneForTrait { trait_mask }
+                            if def.trait_mask & trait_mask != 0)
+                    });
+                ko_prizes[ko_len] = def
+                    .prize_value
+                    .saturating_sub(u8::from(reduce))
+                    .saturating_sub(u8::from(trait_reduce));
                 reduction_used[owner as usize] |= reduce;
                 ko_len += 1;
             }
@@ -2096,6 +2129,8 @@ impl MatchState {
         loop {
             match self.header.checkup_stage {
                 0 => {
+                    // "At the end of the turn" effects resolve before the between-turns Checkup.
+                    self.discard_end_of_turn_energy(spec);
                     for seat in order {
                         let slot = active_slot(seat);
                         if self.board[slot].is_occupied()

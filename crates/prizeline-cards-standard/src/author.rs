@@ -110,6 +110,7 @@ pub(super) fn compile_shards(shards: &[CardShard]) -> Result<CompiledCardPool, W
 
         let element = entry.element.map_or(Element::Colorless, to_core_element);
         let def = CardDef {
+            hand_bench_condition: None,
             id: CardDefId(idx as u16),
             species_id: species[card],
             supertype: to_core_supertype(entry.supertype),

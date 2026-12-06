@@ -206,6 +206,33 @@ pub enum EffectStmt {
         count: u8,
         jump_targets: [u16; 3],
     },
+    BottomDeckPick {
+        look: u8,
+        min: u8,
+        max: u8,
+        filter: CardFilter,
+        rest_dest: TopDeckRest,
+    },
+    DiscardTools {
+        seat: RelSeat,
+        both_players: bool,
+        max: u8,
+    },
+    DiscardOwnBoardEnergy {
+        max: u8,
+        basic_only: bool,
+    },
+    SwitchOwnMatchingBenchToActive {
+        filter: BoardFilter,
+        poison_new_active: bool,
+    },
+    MoveOppDamageCounters {
+        max_counters: u8,
+    },
+    HealSlotAndDiscardAttachedEnergy {
+        seat: RelSeat,
+        filter: BoardFilter,
+    },
     Raw(Instr),
 }
 
@@ -654,6 +681,58 @@ impl ProgramBuilder {
         })
     }
 
+    pub fn bottom_deck_pick(
+        &mut self,
+        look: u8,
+        min: u8,
+        max: u8,
+        filter: CardFilter,
+        rest_dest: TopDeckRest,
+    ) -> &mut Self {
+        self.emit(Instr::BottomDeckPick {
+            look,
+            min,
+            max,
+            filter,
+            rest_dest,
+        })
+    }
+
+    pub fn discard_tools(&mut self, seat: RelSeat, both_players: bool, max: u8) -> &mut Self {
+        self.emit(Instr::DiscardTools {
+            seat,
+            both_players,
+            max,
+        })
+    }
+
+    pub fn discard_own_board_energy(&mut self, max: u8, basic_only: bool) -> &mut Self {
+        self.emit(Instr::DiscardOwnBoardEnergy { max, basic_only })
+    }
+
+    pub fn switch_own_matching_bench_to_active(
+        &mut self,
+        filter: BoardFilter,
+        poison_new_active: bool,
+    ) -> &mut Self {
+        self.emit(Instr::SwitchOwnMatchingBenchToActive {
+            filter,
+            poison_new_active,
+        })
+    }
+
+    pub fn move_opp_damage_counters(&mut self, max_counters: u8) -> &mut Self {
+        self.emit(Instr::MoveOppDamageCounters { max_counters })
+    }
+
+    pub fn heal_slot_and_discard_attached_energy(
+        &mut self,
+        seat: RelSeat,
+        filter: BoardFilter,
+    ) -> &mut Self {
+        self.emit(Instr::HealSlotAndDiscardAttachedEnergy { seat, filter })
+    }
+
     /// Lower a single declarative `EffectStmt` into this builder.
     pub fn stmt(&mut self, stmt: &EffectStmt) -> &mut Self {
         match stmt {
@@ -751,6 +830,24 @@ impl ProgramBuilder {
             EffectStmt::ApplyHostLock { kind, turns_ahead } => self.apply_host_lock(*kind, *turns_ahead),
             EffectStmt::AddTurnDamageBoost { attacker_filter, defender_filter, amount } => self.add_turn_damage_boost(*attacker_filter, *defender_filter, *amount),
             EffectStmt::ChooseMode { count, jump_targets } => self.choose_mode(*count, *jump_targets),
+            EffectStmt::BottomDeckPick { look, min, max, filter, rest_dest } => {
+                self.bottom_deck_pick(*look, *min, *max, *filter, *rest_dest)
+            }
+            EffectStmt::DiscardTools { seat, both_players, max } => {
+                self.discard_tools(*seat, *both_players, *max)
+            }
+            EffectStmt::DiscardOwnBoardEnergy { max, basic_only } => {
+                self.discard_own_board_energy(*max, *basic_only)
+            }
+            EffectStmt::SwitchOwnMatchingBenchToActive { filter, poison_new_active } => {
+                self.switch_own_matching_bench_to_active(*filter, *poison_new_active)
+            }
+            EffectStmt::MoveOppDamageCounters { max_counters } => {
+                self.move_opp_damage_counters(*max_counters)
+            }
+            EffectStmt::HealSlotAndDiscardAttachedEnergy { seat, filter } => {
+                self.heal_slot_and_discard_attached_energy(*seat, *filter)
+            }
             EffectStmt::Raw(instr) => self.emit(*instr),
         }
     }

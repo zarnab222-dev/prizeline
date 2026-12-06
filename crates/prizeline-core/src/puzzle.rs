@@ -1172,6 +1172,7 @@ mod tests {
 
     fn creature(id: u16, hp: u16, retreat: u8, atk: Option<AttackDef>) -> CardDef {
         CardDef {
+            hand_bench_condition: None,
             id: CardDefId(id),
             species_id: 10 + id,
             supertype: Supertype::Creature,
@@ -1213,6 +1214,7 @@ mod tests {
 
     fn item(id: u16, effect: SimpleEffect) -> CardDef {
         CardDef {
+            hand_bench_condition: None,
             supertype: Supertype::Trainer,
             stage: None,
             trainer_kind: Some(TrainerKind::Item),

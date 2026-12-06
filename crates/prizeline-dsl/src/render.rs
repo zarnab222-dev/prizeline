@@ -102,6 +102,10 @@ pub fn render_condition(cond: Condition) -> String {
         }
         Condition::DeckNonEmpty(seat) => format!("{} deck is not empty", seat_possessive(seat)),
         Condition::LastCountPositive => "the previous draw or shuffle moved at least 1 card".to_string(),
+        Condition::HostIsActive => "this creature is in the Active slot".into(),
+        Condition::HostHasCondition(mask) => {
+            format!("this creature is {}", render_special_conditions(mask))
+        }
     }
 }
 
@@ -166,6 +170,14 @@ pub fn render_board_filter(filter: BoardFilter) -> String {
         BoardFilter::HasAttachedEnergy { special_only: true } => {
             "creature with Special Energy attached".to_string()
         }
+        BoardFilter::Evolution => "Evolution creature".into(),
+        BoardFilter::RuleBoxWithoutTrait(mask) => {
+            format!("creature with a rule box and no trait in mask {mask:#x}")
+        }
+        BoardFilter::HasTraitAndElement(mask, elem) => format!(
+            "{} creature with a trait in mask {mask:#x}",
+            render_element(elem)
+        ),
     }
 }
 
@@ -411,6 +423,14 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
                 DamageScale::LastCount => format!(" plus {per_unit} times the previous count"),
                 DamageScale::BoardCount(seat, filter) => format!(" plus {per_unit} per {} on {} board", render_board_filter(filter), seat_possessive(seat)),
                 DamageScale::ZoneCount(seat, zone, filter) => format!(" plus {per_unit} per {} in {}", render_card_filter(filter), seat_zone(seat, zone)),
+                DamageScale::BothBenchCount => format!(" plus {per_unit} per Benched creature (both players)"),
+                DamageScale::BothActivesAttachedEnergy => format!(" plus {per_unit} per Energy attached to both Active creatures"),
+                DamageScale::HostDamageCounters => format!(" plus {per_unit} per damage counter on this creature"),
+                DamageScale::OppPrizesTaken => format!(" plus {per_unit} per Prize card your opponent has taken"),
+                DamageScale::OwnBoardEnergyOfElement(elem) => format!(
+                    " plus {per_unit} per {}Energy attached to your creatures",
+                    elem.map_or_else(String::new, |e| format!("{} ", render_element(e)))
+                ),
             };
             let bypass = if ignore_defender_effects { ", ignoring effects on the defender" } else { "" };
             format!("Deal {base} damage{units}{bypass}.")
@@ -508,6 +528,31 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
         Instr::HealActive { amount } => {
             format!("Heal {amount} damage from your Active creature.")
         }
+        Instr::BottomDeckPick { look, min, max, filter, rest_dest } => {
+            let rest = match rest_dest { TopDeckRest::Bottom => "put the rest on the bottom", TopDeckRest::Discard => "discard the rest", TopDeckRest::ShuffleIntoDeck => "shuffle the rest into the deck" };
+            format!("Look at the bottom {look} cards. Take {min} to {max} matching {} into hand and {rest}.", render_card_filter(filter))
+        }
+        Instr::DiscardTools { seat, both_players, max } => {
+            let scope = if both_players { "any creature in play".to_string() } else { format!("{} creatures", seat_possessive(seat)) };
+            format!("Discard up to {max} Tools attached to {scope}.")
+        }
+        Instr::DiscardOwnBoardEnergy { max, basic_only } => format!(
+            "Discard up to {max} {}Energy attached to your creatures.",
+            if basic_only { "Basic " } else { "" }
+        ),
+        Instr::SwitchOwnMatchingBenchToActive { filter, poison_new_active } => format!(
+            "Switch 1 of your Benched {} with your Active creature{}.",
+            render_board_filter(filter),
+            if poison_new_active { "; the new Active creature is now Poisoned" } else { "" }
+        ),
+        Instr::MoveOppDamageCounters { max_counters } => format!(
+            "Move up to {max_counters} damage counters, 1 at a time, from 1 of your opponent's creatures to another of their creatures."
+        ),
+        Instr::HealSlotAndDiscardAttachedEnergy { seat, filter } => format!(
+            "Heal all damage from 1 of {} {}, then discard all Energy attached to it.",
+            seat_possessive(seat),
+            render_board_filter(filter)
+        ),
     };
     Some(text)
 }
@@ -556,6 +601,10 @@ fn render_pick_from_zone(
         PickDest::ActorBench => format!("and put {pronoun} onto your Bench"),
         PickDest::ActorDeck => format!("and put {pronoun} into your deck"),
         PickDest::ActorDiscard => format!("and discard {pronoun}"),
+        PickDest::ActorTopDeckOrdered if src == PickZone::Deck => {
+            format!("then shuffle your deck and put {pronoun} on top of it in any order")
+        }
+        PickDest::ActorTopDeckOrdered => format!("and put {pronoun} on top of your deck in any order"),
         PickDest::ZoneOwnerDiscard => format!("and discard {pronoun} from that player's zone"),
         PickDest::AttachToSelectedSlot => format!("and attach {pronoun} to the chosen creature"),
         PickDest::SplitHandAndAttach => {

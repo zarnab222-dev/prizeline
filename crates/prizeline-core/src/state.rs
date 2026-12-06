@@ -6,6 +6,7 @@ use crate::rng::{RngDomain, deterministic_shuffle, keyed_bounded};
 use crate::spec::{
     CardDefId, Element, EnergyKind, MatchSpec, PassiveEffect, Supertype, TrainerKind,
 };
+use crate::bytecode::BoardFilter;
 use crate::spec::{EnergyProvision, Stage};
 use crate::{
     CardId, IncarnationId, MAX_BOARD_SLOTS, MAX_CARDS, MAX_EFFECTS, MAX_EVENTS, MAX_FRAMES,
@@ -634,6 +635,42 @@ impl MatchState {
             .expect("pile len overflow");
     }
 
+    pub(crate) fn push_pile_front(
+        &mut self,
+        pile_idx: usize,
+        card: CardId,
+        zone: Zone,
+        reveal_mask: u8,
+    ) {
+        let id = card.0;
+        let old_head = self.piles[pile_idx].head;
+        let row = &mut self.cards[id as usize];
+        row.zone = zone as u8;
+        row.host = NONE_U8;
+        row.prev = NONE_U8;
+        row.next = old_head;
+        row.reveal_mask = reveal_mask;
+        if old_head != NONE_U8 {
+            self.cards[old_head as usize].prev = id;
+        } else {
+            self.piles[pile_idx].tail = id;
+        }
+        self.piles[pile_idx].head = id;
+        self.piles[pile_idx].len = self.piles[pile_idx]
+            .len
+            .checked_add(1)
+            .expect("pile len overflow");
+    }
+
+    pub(crate) fn pop_pile_back(&mut self, pile_idx: usize) -> Option<CardId> {
+        let tail = self.piles[pile_idx].tail;
+        if tail == NONE_U8 {
+            return None;
+        }
+        self.remove_from_pile(pile_idx, CardId(tail));
+        Some(CardId(tail))
+    }
+
     pub(crate) fn pop_pile_front(&mut self, pile_idx: usize) -> Option<CardId> {
         let head = self.piles[pile_idx].head;
         if head == NONE_U8 {
@@ -1002,9 +1039,43 @@ impl MatchState {
         }
     }
 
-    pub(crate) fn abilities_locked(&self, spec: &MatchSpec, slot: usize) -> bool {
+    fn abilities_locked_by_stadium(&self, spec: &MatchSpec, slot: usize) -> bool {
         matches!(self.stadium_passive(spec), PassiveEffect::LockAbilitiesByFilter { filter }
             if self.slot_matches_board_filter(spec, slot, filter))
+    }
+
+    /// `LockAbilitiesWhileActive` of the creature in `source` if it is a live, public,
+    /// Active lock source (only Stadium locks can switch a lock source off).
+    fn active_ability_lock(&self, spec: &MatchSpec, source: usize) -> Option<(BoardFilter, bool)> {
+        if !self.board[source].is_occupied()
+            || self.root_is_concealed(source)
+            || self.abilities_locked_by_stadium(spec, source)
+        {
+            return None;
+        }
+        match spec.def_of(CardId(self.board[source].root_card)).passive {
+            PassiveEffect::LockAbilitiesWhileActive {
+                filter,
+                opp_active_only,
+            } => Some((filter, opp_active_only)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn abilities_locked(&self, spec: &MatchSpec, slot: usize) -> bool {
+        if self.abilities_locked_by_stadium(spec, slot) {
+            return true;
+        }
+        [Seat::P0, Seat::P1].into_iter().any(|seat| {
+            let source = active_slot(seat);
+            source != slot
+                && self
+                    .active_ability_lock(spec, source)
+                    .is_some_and(|(filter, opp_active_only)| {
+                        (!opp_active_only || slot == active_slot(seat.opponent()))
+                            && self.slot_matches_board_filter(spec, slot, filter)
+                    })
+        })
     }
 
     pub(crate) fn root_passive(&self, spec: &MatchSpec, slot: usize) -> PassiveEffect {
@@ -1098,6 +1169,85 @@ impl MatchState {
                 (Element::COUNT, 2)
             }
             EnergyProvision::Stage2AnyDual => (Element::Colorless as usize, 1),
+            EnergyProvision::EvolutionTripleColorlessEndOfTurnDiscard => {
+                let evolved = matches!(
+                    spec.def_of(CardId(self.board[slot].root_card)).stage,
+                    Some(Stage::Stage1 | Stage::Stage2)
+                );
+                (Element::Colorless as usize, if evolved { 3 } else { 1 })
+            }
+        }
+    }
+
+    /// Total attached Energy units on `slot` (0 for an empty slot).
+    pub(crate) fn attached_energy_units(&self, spec: &MatchSpec, slot: usize) -> u8 {
+        if !self.board[slot].is_occupied() {
+            return 0;
+        }
+        self.attached_energy_pool(spec, slot)
+            .iter()
+            .copied()
+            .fold(0u8, u8::saturating_add)
+    }
+
+    /// Prize cards `seat`'s opponent has already taken.
+    pub(crate) fn opp_prizes_taken(&self, seat: Seat) -> u8 {
+        self.header
+            .prizes_per_seat
+            .saturating_sub(self.piles[prize_pile(seat.opponent())].len)
+    }
+
+    /// Attack cost after continuous cost modifiers on the attacking `slot`.
+    pub fn effective_attack_cost(
+        &self,
+        spec: &MatchSpec,
+        slot: usize,
+        cost: crate::spec::EnergyCost,
+    ) -> crate::spec::EnergyCost {
+        if !self.board[slot].is_occupied() {
+            return cost;
+        }
+        let owner = slot_owner(slot);
+        let reduction = self
+            .host_passives(spec, slot)
+            .filter(|&p| p == PassiveEffect::AttackCostColorlessReductionPerOppPrizeTaken)
+            .fold(0u8, |acc, _| acc.saturating_add(self.opp_prizes_taken(owner)));
+        let specific: u8 = cost
+            .specific
+            .iter()
+            .filter(|&&(elem, _)| elem != Element::Colorless)
+            .map(|&(_, n)| n)
+            .fold(0u8, u8::saturating_add);
+        let colorless = cost.total.saturating_sub(specific);
+        crate::spec::EnergyCost {
+            total: cost.total - colorless.min(reduction),
+            specific: cost.specific,
+        }
+    }
+
+    /// End-of-turn sweep (before the between-turns Checkup): discard every attached copy of an
+    /// `EnergyProvision::EvolutionTripleColorlessEndOfTurnDiscard` Energy. Copies are only
+    /// ever attached during the current turn, because each turn end removes all of them.
+    pub(crate) fn discard_end_of_turn_energy(&mut self, spec: &MatchSpec) {
+        for slot in 0..self.board.len() {
+            let mut cur = self.board[slot].attach_head;
+            while cur != NONE_U8 {
+                let next = self.cards[cur as usize].next;
+                if self.cards[cur as usize].zone == Zone::AttachedEnergy as u8
+                    && spec.def_of(CardId(cur)).energy_provision
+                        == EnergyProvision::EvolutionTripleColorlessEndOfTurnDiscard
+                {
+                    self.detach_card_from_slot(slot, CardId(cur));
+                    let owner = Seat::from_u8(self.cards[cur as usize].owner);
+                    self.push_pile_back(
+                        discard_pile(owner),
+                        CardId(cur),
+                        Zone::Discard,
+                        REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
+                    );
+                }
+                cur = next;
+            }
         }
     }
 
@@ -1195,6 +1345,24 @@ impl MatchState {
             .any(|s| grants_free(self.root_passive(spec, s), slot_owner(s)))
         {
             return 0;
+        }
+        if is_active_slot(slot) {
+            for seat in [Seat::P0, Seat::P1] {
+                let source = active_slot(seat);
+                if !self.board[source].is_occupied() || self.root_is_concealed(source) {
+                    continue;
+                }
+                for passive in self.host_passives(spec, source) {
+                    if let PassiveEffect::RetreatCostIncreaseWhileActive {
+                        amount,
+                        both_actives,
+                    } = passive
+                        && (both_actives || owner != seat)
+                    {
+                        cost = cost.saturating_add(amount);
+                    }
+                }
+            }
         }
         for passive in self.host_passives(spec, slot) {
             if let PassiveEffect::RetreatCostReduction { amount } = passive {

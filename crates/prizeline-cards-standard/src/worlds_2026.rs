@@ -793,6 +793,13 @@ fn render_passive(p: PassiveEffect) -> Option<String> {
         PassiveEffect::ActiveDamageBoostWhileCondition { cond, amount } => return Some(format!("Deal {amount} extra damage to the opposing Active while {}.", prizeline_dsl::render_condition(cond))),
         PassiveEffect::WeaknessOverrideTo { target_element, new_weakness } => return Some(format!("Change {target_element:?} creatures' weakness to {new_weakness:?}.")),
         PassiveEffect::ClearAndPreventConditionsWithEnergyStadium => Some("Creatures with attached Energy clear and prevent special conditions."),
+        PassiveEffect::AttackCostColorlessReductionPerOppPrizeTaken => Some("This creature's attacks cost 1 less Colorless Energy for each Prize card your opponent has taken."),
+        PassiveEffect::LockAbilitiesWhileActive { filter, opp_active_only: true } => return Some(format!("While this creature is Active, the opposing Active {} has no abilities.", prizeline_dsl::render_board_filter(filter))),
+        PassiveEffect::LockAbilitiesWhileActive { filter, opp_active_only: false } => return Some(format!("While this creature is Active, every other {} in play has no abilities.", prizeline_dsl::render_board_filter(filter))),
+        PassiveEffect::ReducePrizeTakenByOneForTrait { trait_mask } => return Some(format!("When the host (trait mask {trait_mask:#x}) is knocked out by opposing attack damage, the opponent takes one fewer prize.")),
+        PassiveEffect::RetreatCostIncreaseWhileActive { amount, both_actives } => return Some(format!("While the host is Active, {} Retreat Cost is {amount} more.", if both_actives { "each Active creature's" } else { "the opposing Active creature's" })),
+        PassiveEffect::DamageBoostForTrait { trait_mask, amount } => return Some(format!("Your creatures with a trait in mask {trait_mask:#x} deal {amount} more damage to the opposing Active.")),
+        PassiveEffect::PreventBenchDamageToSelf => Some("Prevent all attack damage done to this creature while it is on the Bench."),
     }.map(str::to_owned)
 }
 
@@ -921,6 +928,10 @@ pub fn render_card_text(
                 EnergyProvision::AnyElement(n) => format!("{n} Energy of any element"),
                 EnergyProvision::Stage2AnyDual => {
                     "2 Energy of any element on a Stage 2 creature, otherwise 1 Colorless Energy"
+                        .to_owned()
+                }
+                EnergyProvision::EvolutionTripleColorlessEndOfTurnDiscard => {
+                    "3 Colorless Energy on an Evolution creature, otherwise 1 Colorless Energy; discarded at the end of the turn it was attached"
                         .to_owned()
                 }
             };

@@ -42,6 +42,7 @@ pub const TIDE_ENERGY: CardDefId = CardDefId(12);
 pub fn tier_0a_card_defs() -> Vec<CardDef> {
     vec![
         CardDef {
+            hand_bench_condition: None,
             id: SPARKLING,
             species_id: 1,
             supertype: Supertype::Creature,
@@ -79,6 +80,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             passive: PassiveEffect::None,
         },
         CardDef {
+            hand_bench_condition: None,
             id: VOLTCREST,
             species_id: 2,
             supertype: Supertype::Creature,
@@ -122,6 +124,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             passive: PassiveEffect::None,
         },
         CardDef {
+            hand_bench_condition: None,
             id: TIDECUB,
             species_id: 3,
             supertype: Supertype::Creature,
@@ -164,6 +167,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             passive: PassiveEffect::None,
         },
         CardDef {
+            hand_bench_condition: None,
             id: GALEWING,
             species_id: 4,
             supertype: Supertype::Creature,
@@ -201,6 +205,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             passive: PassiveEffect::None,
         },
         CardDef {
+            hand_bench_condition: None,
             id: IRONVEIL,
             species_id: 5,
             supertype: Supertype::Creature,
@@ -238,6 +243,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             passive: PassiveEffect::PreventBenchAttackDamageNonRuleBox,
         },
         CardDef {
+            hand_bench_condition: None,
             id: FIELD_PULSE,
             species_id: 6,
             supertype: Supertype::Trainer,
@@ -267,6 +273,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             passive: PassiveEffect::None,
         },
         CardDef {
+            hand_bench_condition: None,
             id: QUICK_SCOUT,
             species_id: 7,
             supertype: Supertype::Trainer,
@@ -301,6 +308,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             passive: PassiveEffect::None,
         },
         CardDef {
+            hand_bench_condition: None,
             id: GUST_COMMAND,
             species_id: 8,
             supertype: Supertype::Trainer,
@@ -330,6 +338,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             passive: PassiveEffect::None,
         },
         CardDef {
+            hand_bench_condition: None,
             id: CRUSHER_FLIP,
             species_id: 9,
             supertype: Supertype::Trainer,
@@ -359,6 +368,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             passive: PassiveEffect::None,
         },
         CardDef {
+            hand_bench_condition: None,
             id: FEATHER_STRAP,
             species_id: 10,
             supertype: Supertype::Trainer,
@@ -388,6 +398,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             passive: PassiveEffect::RetreatCostReduction { amount: 1 },
         },
         CardDef {
+            hand_bench_condition: None,
             id: WARD_SANCTUM,
             species_id: 11,
             supertype: Supertype::Trainer,
@@ -694,6 +705,7 @@ mod tests {
     fn regression_22_basic_energy_hand_does_not_overflow_action_list() {
         let defs = vec![
             CardDef {
+                hand_bench_condition: None,
                 id: CardDefId(0),
                 species_id: 1,
                 supertype: Supertype::Creature,
@@ -724,6 +736,7 @@ mod tests {
             },
             CardDef::basic_energy(CardDefId(1), 2, Element::Fire),
             CardDef {
+                hand_bench_condition: None,
                 id: CardDefId(2),
                 species_id: 3,
                 supertype: Supertype::Trainer,
@@ -799,6 +812,7 @@ mod tests {
     fn regression_double_unit_energy_retreat_and_multi_type_energy_choice() {
         let defs = vec![
             CardDef {
+                hand_bench_condition: None,
                 id: CardDefId(0),
                 species_id: 1,
                 supertype: Supertype::Creature,
@@ -829,6 +843,7 @@ mod tests {
             },
             // CardDefId(1): Double Colorless Energy (provides 2 units)
             CardDef {
+                hand_bench_condition: None,
                 id: CardDefId(1),
                 species_id: 2,
                 supertype: Supertype::Energy,
@@ -987,6 +1002,7 @@ mod tests {
     fn regression_main_phase_evolve_into_lower_hp_triggers_immediate_ko() {
         let defs = vec![
             CardDef {
+                hand_bench_condition: None,
                 id: CardDefId(0),
                 species_id: 1,
                 supertype: Supertype::Creature,
@@ -1025,6 +1041,7 @@ mod tests {
             },
             // Stage 1 with LOWER HP (50) than damaged Basic (60 damage)!
             CardDef {
+                hand_bench_condition: None,
                 id: CardDefId(1),
                 species_id: 2,
                 supertype: Supertype::Creature,
@@ -1127,6 +1144,7 @@ mod tests {
         let mut defs = tier_0a_card_defs();
         let any_search_id = CardDefId(defs.len() as u16);
         defs.push(CardDef {
+            hand_bench_condition: None,
             id: any_search_id,
             species_id: 99,
             supertype: Supertype::Trainer,
@@ -1278,6 +1296,7 @@ mod tests {
         let defs = vec![
             // CardDefId(0): 30-HP Confuse-attacker + KO-gated draw ability
             CardDef {
+                hand_bench_condition: None,
                 id: CardDefId(0),
                 species_id: 1,
                 supertype: Supertype::Creature,
