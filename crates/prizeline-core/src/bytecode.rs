@@ -52,6 +52,8 @@ pub enum PickDest {
     ActorTopDeckOrdered = 9,
     /// Attach picked Energy card(s) directly to the program's host board slot.
     AttachToHost = 10,
+    /// Place the chosen hand card on the bottom of its zone owner's deck.
+    ZoneOwnerDeckBottom = 11,
 }
 
 /// Predicate over in-play board slots.
@@ -71,7 +73,9 @@ pub enum BoardFilter {
     BenchAndNonRuleBox,
     Tera,
     HasElement(Element),
-    HasAttachedEnergy { special_only: bool },
+    HasAttachedEnergy {
+        special_only: bool,
+    },
     /// Stage 1 or Stage 2 creature.
     Evolution,
     /// Rule-box creature whose `trait_mask` shares no bit with the mask.
@@ -92,12 +96,30 @@ pub enum BoardFilter {
     DamagedActiveWithMinEnergy(u8),
     /// Evolved (has at least 1 card underneath) creature of the specified element.
     EvolvedOfElement(Element),
+    EvolutionOfElement(Element),
+    BenchAndRuleBox,
+    ActiveAndRuleBox,
+    ActiveWithTrait(u32),
+    TwoSpecies(u16, u16),
+    BasicWithTrait(u32),
 }
 
 /// Pure boolean predicate checked both at legality time (`preconditions`) and runtime (`JumpIf`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Condition {
+    OppAttackDamageKoLastTurn,
+    OppKoLastTurnWithTrait(u32),
+    OppAttackDamageKoLastTurnWithTrait(u32),
+    OwnActiveHasAbilityWithTrait(u32),
+    AllOwnBoardMatch(BoardFilter),
+    OwnActiveMatches(BoardFilter),
+    HostDamageCountersAtLeast(u8),
+    HandSizeExactExcludingSelf(u8),
+    /// The acting player's first turn (global turn one or two).
+    FirstTurnOnly,
     OppKoLastTurn,
+    OppActiveHasSpecialCondition,
+    OppActiveDamageCountersEqual(u8),
     MorePrizesThanOpp,
     OppPrizesAtMost(u8),
     OwnPrizesEqual(u8),
@@ -121,6 +143,7 @@ pub enum Condition {
     },
     /// Actor can legally skip Stage 1 (turn > 2, Basic in play entered before this turn, matching Stage 2 in hand).
     CanEvolutionSkip,
+    CanSearchAndEvolveFromDeck,
     DeckNonEmpty(RelSeat),
     /// True iff the previous `Draw` / `ShuffleHand*` moved >= 1 card.
     LastCountPositive,
@@ -147,7 +170,10 @@ pub enum Condition {
     /// Effect host has at least `extra` attached Energy units beyond the current attack's effective total cost.
     HostExtraEnergyAtLeast(u8),
     /// Effect host has at least `min` attached Energy cards matching `filter`.
-    HostAttachedEnergyCardsAtLeast { filter: CardFilter, min: u8 },
+    HostAttachedEnergyCardsAtLeast {
+        filter: CardFilter,
+        min: u8,
+    },
 }
 
 /// Reactive trigger timing windows (pinned to Standard2026_02 deferral semantics).
@@ -164,19 +190,24 @@ pub enum TriggerKind {
     OnBasicNonDarknessBenchedDuringTurn = 3,
     /// Tool trigger: fires when host is Active and damaged by opponent's attack (even if KO'd).
     OnActiveDamagedByOppAttack = 4,
+    OnMoveBenchToActive = 5,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TriggerDef {
     pub kind: TriggerKind,
     pub optional: bool,
-    /// Optional once-per-turn named ability group bit (`0..16`).
+    /// Optional once-per-turn named ability group bit (`0..32`).
     pub named_group_bit: Option<u8>,
     pub program: ProgramId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DamageScale {
+    HostEnergyOfElement(Option<Element>),
+    OppActiveDamageCounters,
+    BoardDamageCounters(RelSeat, BoardFilter),
+    HandSize(RelSeat),
     None,
     BoardCount(RelSeat, BoardFilter),
     ZoneCount(RelSeat, PickZone, CardFilter),
@@ -214,11 +245,21 @@ pub enum HostLockKind {
     CantUseAttackSlot,
     CantRetreatOppActive,
     ReduceDamageTaken(u16),
+    OppOutgoingDamagePenalty(u16),
+    PreventDamageFromBasic,
+    PreventDamageFromEvolution,
 }
 
 /// Capability-checked flat bytecode instructions (zero heap allocation in execution).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Instr {
+    /// Commit the ordered set of hosts before inspecting the deck. Each may
+    /// receive one matching basic Energy. Apply the Active condition after shuffling.
+    SearchAttachToChosenBoard { board_filter: BoardFilter, energy: Element, max_hosts: u8, active_condition: u8 },
+    CopyOppActiveAttackIfTera,
+    EndTurnAfterEffect,
+    HealActivePerDiscardedCopy { base: u16, per_copy: u16 },
+    ReplacePrizesFromDeck,
     DealScaledDamage {
         base: u16,
         per_unit: u16,
@@ -248,6 +289,38 @@ pub enum Instr {
         rest_dest: TopDeckRest,
         reveal_public: bool,
         dest: PickDest,
+    },
+    DiscardHandDownTo {
+        seat: RelSeat,
+        target_size: u8,
+    },
+    DiscardOwnBoardEnergyFiltered {
+        filter: CardFilter,
+        board_filter: BoardFilter,
+        min: u8,
+        max: u8,
+    },
+    DiscardHostEnergyByUnits {
+        min_units: u8,
+    },
+    MoveHostEnergyUnitsToChosenBench {
+        units: u8,
+    },
+    MoveOppEnergyBetweenOppSlots,
+    MoveAttachedEnergyFiltered {
+        element: Element,
+    },
+    HealBoardFiltered {
+        filter: BoardFilter,
+        amount: u16,
+    },
+    SearchAndEvolveFromDeck,
+    /// Search the actor's deck for one evolution of its current host and evolve it immediately.
+    SearchAndEvolveHostFromDeck,
+    ClearHostConditions,
+    SearchDeckPairToHand {
+        first: CardFilter,
+        second: CardFilter,
     },
     MoveOppActiveEnergyToBench,
     MoveAttachedEnergy {
@@ -494,9 +567,35 @@ pub enum Instr {
         seat: RelSeat,
         count: u8,
     },
-    /// Choose up to `max_targets` distinct opposing board slots and multiply their damage counters
-    /// by `multiplier` (adds `(multiplier - 1) * current_counters` via `place_vm_counters`).
+    /// Deal attack damage once per distinct matching opposing target, up to board availability.
+    BenchSnipeFiltered {
+        damage: u16,
+        filter: BoardFilter,
+        ignore_wr_and_effects: bool,
+        max_targets: u8,
+    },
+    /// Allocate all picks, permitting repeats. Resolve one damage calculation per chosen slot,
+    /// without weakness or resistance, with normal damage prevention and reduction.
+    AllocateOppDamage { damage_per_pick: u16, picks: u8 },
+    DealScaledDamageOpts {
+        base: u16,
+        per_unit: u16,
+        scale: DamageScale,
+        apply_weakness: bool,
+        apply_resistance: bool,
+        ignore_defender_effects: bool,
+    },
+    DealActiveDamageOpts {
+        base: u16,
+        apply_weakness: bool,
+        apply_resistance: bool,
+        ignore_defender_effects: bool,
+    },
+    KoOppActive,
+    SwitchActiveFiltered { seat: RelSeat, chooser: RelSeat, filter: BoardFilter },
+    LockChosenOppAttackSlot,
     MultiplyOppCounters {
+        min_targets: u8,
         max_targets: u8,
         multiplier: u8,
     },
@@ -504,7 +603,7 @@ pub enum Instr {
 
 impl Instr {
     /// Number of distinct opcodes; every `opcode_id()` is `< OPCODE_COUNT`.
-    pub const OPCODE_COUNT: u8 = 60;
+    pub const OPCODE_COUNT: u8 = 83;
 
     /// Dense opcode index (`0..OPCODE_COUNT`) for op-saturation tracking.
     pub const fn opcode_id(&self) -> u8 {
@@ -569,18 +668,48 @@ impl Instr {
             Self::DiscardTopDeck { .. } => 57,
             Self::DiscardRandomHand { .. } => 58,
             Self::MultiplyOppCounters { .. } => 59,
+            Self::BenchSnipeFiltered { .. } => 60,
+            Self::DealActiveDamageOpts { .. } => 61,
+            Self::KoOppActive => 62,
+            Self::SwitchActiveFiltered { .. } => 63,
+            Self::LockChosenOppAttackSlot => 64,
+            Self::AllocateOppDamage { .. } => 65,
+            Self::DiscardHandDownTo { .. } => 66,
+            Self::DiscardOwnBoardEnergyFiltered { .. } => 67,
+            Self::DiscardHostEnergyByUnits { .. } => 68,
+            Self::MoveHostEnergyUnitsToChosenBench { .. } => 69,
+            Self::MoveOppEnergyBetweenOppSlots => 70,
+            Self::MoveAttachedEnergyFiltered { .. } => 71,
+            Self::HealBoardFiltered { .. } => 72,
+            Self::SearchAndEvolveFromDeck => 73,
+            Self::SearchDeckPairToHand { .. } => 74,
+            Self::CopyOppActiveAttackIfTera => 75,
+            Self::EndTurnAfterEffect => 76,
+            Self::HealActivePerDiscardedCopy { .. } => 77,
+            Self::ReplacePrizesFromDeck => 78,
+            Self::DealScaledDamageOpts { .. } => 79,
+            Self::SearchAndEvolveHostFromDeck => 80,
+            Self::ClearHostConditions => 81,
+            Self::SearchAttachToChosenBoard { .. } => 82,
         }
     }
 
     /// Statically declared visibility class of this operation.
     pub const fn visibility(&self) -> Visibility {
         match self {
-            Self::TopDeckPick { .. }
+            Self::SearchAndEvolveFromDeck
+            | Self::SearchAndEvolveHostFromDeck
+            | Self::SearchAttachToChosenBoard { .. }
+            | Self::SearchDeckPairToHand { .. }
+            | Self::DiscardHandDownTo { .. }
+            | Self::TopDeckPick { .. }
+            | Self::ReplacePrizesFromDeck
             | Self::BottomDeckPick { .. }
             | Self::DrawPerLastCount { .. }
             | Self::Draw { .. }
             | Self::DrawUntilHandSize { .. }
             | Self::TopDeckSplit { .. } => Visibility::Hidden,
+            Self::DealScaledDamageOpts { scale: DamageScale::ZoneCount(_, PickZone::Deck | PickZone::Hand, _), .. } |
             Self::DealScaledDamage { scale: DamageScale::ZoneCount(_, PickZone::Deck | PickZone::Hand, _), .. } => Visibility::Hidden,
             Self::PickFromZone {
                 src: PickZone::Deck,
@@ -592,8 +721,8 @@ impl Instr {
     }
 }
 
-// `CompiledProgram::op_mask` is a `u64`; keep headroom within 64 distinct opcodes.
-const _: () = assert!(Instr::OPCODE_COUNT <= 64);
+// `CompiledProgram::op_mask` is a `u128`; keep headroom within 128 distinct opcodes.
+const _: () = assert!(Instr::OPCODE_COUNT <= 128);
 
 /// Verified, flat compiled bytecode program stored in `MatchSpec::programs`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -603,14 +732,14 @@ pub struct CompiledProgram {
     pub instrs: Vec<Instr>,
     pub max_fuel: u16,
     /// Bitmask of distinct `Instr::opcode_id()` values used by this program.
-    pub op_mask: u64,
+    pub op_mask: u128,
 }
 
 impl CompiledProgram {
     pub fn from_instrs(preconditions: Vec<Condition>, instrs: Vec<Instr>) -> Self {
-        let mut op_mask = 0u64;
+        let mut op_mask = 0u128;
         for ins in &instrs {
-            op_mask |= 1u64 << ins.opcode_id();
+            op_mask |= 1u128 << ins.opcode_id();
         }
         let max_fuel = (instrs.len() as u16).saturating_add(4);
         Self {

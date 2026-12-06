@@ -72,9 +72,15 @@ impl Element {
 pub enum CardFilter {
     Any,
     AnyCreature,
-    BasicCreature { max_hp: Option<u16> },
-    BasicCreatureOfElement { element: Element },
-    StageCreature { stage: Stage },
+    BasicCreature {
+        max_hp: Option<u16>,
+    },
+    BasicCreatureOfElement {
+        element: Element,
+    },
+    StageCreature {
+        stage: Stage,
+    },
     EvolutionCreature,
     NonRuleBoxCreature,
     NonRuleBoxOrBasicEnergy,
@@ -105,6 +111,15 @@ pub enum CardFilter {
     Stadium,
     HasTrait(u32),
     SameSpeciesAsSource,
+    HasSpecies(u16),
+    BasicCreatureWithTrait(u32),
+    SupporterWithTrait(u32),
+    CreatureWithTrait(u32),
+    SupporterOrStadium,
+    BasicCreatureMaxHpOfElement {
+        element: Element,
+        max_hp: u16,
+    },
 }
 
 /// Reusable attack effect primitives (zero-alloc, `Copy`).
@@ -127,38 +142,53 @@ pub enum AttackEffect {
     DrawAfterAttack { count: u8 },
 }
 
-/// Energy cost specification (up to 2 specific elemental pairs + colorless remainder).
+/// Energy cost specification (up to 3 specific elemental pairs + colorless remainder).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct EnergyCost {
     pub total: u8,
     /// Specific element requirements `(element, count)`.
-    pub specific: [(Element, u8); 2],
+    pub specific: [(Element, u8); 3],
 }
 
 impl EnergyCost {
     pub const FREE: Self = Self {
         total: 0,
-        specific: [(Element::Colorless, 0); 2],
+        specific: [(Element::Colorless, 0); 3],
     };
 
     pub const fn colorless(total: u8) -> Self {
         Self {
             total,
-            specific: [(Element::Colorless, 0); 2],
+            specific: [(Element::Colorless, 0); 3],
         }
     }
 
     pub const fn single(elem: Element, req: u8, extra_colorless: u8) -> Self {
         Self {
             total: req + extra_colorless,
-            specific: [(elem, req), (Element::Colorless, 0)],
+            specific: [(elem, req), (Element::Colorless, 0), (Element::Colorless, 0)],
         }
     }
 
     pub const fn dual(e1: Element, c1: u8, e2: Element, c2: u8, extra_colorless: u8) -> Self {
         Self {
             total: c1 + c2 + extra_colorless,
-            specific: [(e1, c1), (e2, c2)],
+            specific: [(e1, c1), (e2, c2), (Element::Colorless, 0)],
+        }
+    }
+
+    pub const fn triple(
+        e1: Element,
+        c1: u8,
+        e2: Element,
+        c2: u8,
+        e3: Element,
+        c3: u8,
+        extra_colorless: u8,
+    ) -> Self {
+        Self {
+            total: c1 + c2 + c3 + extra_colorless,
+            specific: [(e1, c1), (e2, c2), (e3, c3)],
         }
     }
 
@@ -168,11 +198,40 @@ impl EnergyCost {
         self.satisfied_with_wildcards(provided, 0)
     }
 
-    /// Check whether an `attached_energy_pool` (10 elements + wildcard unit slot) satisfies this cost.
-    pub fn is_satisfied_by_pool(&self, pool: &[u8; Element::COUNT + 1]) -> bool {
-        let mut provided = [0u8; Element::COUNT];
-        provided.copy_from_slice(&pool[..Element::COUNT]);
-        self.satisfied_with_wildcards(&provided, pool[Element::COUNT])
+    /// The first lanes hold fixed elements, followed by unrestricted units and
+    /// lanes shared between pairs of elements. Each unit may be spent once.
+    pub fn is_satisfied_by_pool(&self, pool: &[u8]) -> bool {
+        if !(Element::COUNT + 1..=ENERGY_LANES).contains(&pool.len()) {
+            return false;
+        }
+        if pool[Element::COUNT + 1..].iter().all(|&n| n == 0) {
+            return self.satisfied_with_wildcards(
+                pool[..Element::COUNT].try_into().expect("element lanes"),
+                pool[Element::COUNT],
+            );
+        }
+        if pool.iter().map(|&n| u16::from(n)).sum::<u16>() < u16::from(self.total) {
+            return false;
+        }
+        // Hall's condition for the at most three typed demands. Every subset
+        // must have at least its demand in distinct eligible units.
+        (1..8).all(|subset| {
+            let mut elements = 0u16;
+            let mut required = 0u16;
+            for (i, &(e, n)) in self.specific.iter().enumerate() {
+                if subset & (1 << i) != 0 && e != Element::Colorless && n != 0 {
+                    elements |= 1 << e as u8;
+                    required += u16::from(n);
+                }
+            }
+            let eligible: u16 = pool
+                .iter()
+                .enumerate()
+                .filter(|&(lane, &n)| n != 0 && energy_lane_mask(lane) & elements != 0)
+                .map(|(_, &n)| u16::from(n))
+                .sum();
+            eligible >= required
+        })
     }
 
     pub fn satisfied_with_wildcards(
@@ -195,6 +254,35 @@ impl EnergyCost {
             .sum();
         deficit <= u16::from(wild)
     }
+}
+
+pub const ENERGY_LANES: usize = Element::COUNT + 1 + Element::COUNT * (Element::COUNT - 1) / 2;
+
+pub(crate) fn energy_pair_lane(a: Element, b: Element) -> usize {
+    let low = (a as usize).min(b as usize);
+    let high = (a as usize).max(b as usize);
+    if low == high {
+        low
+    } else {
+        Element::COUNT + 1 + high * (high - 1) / 2 + low
+    }
+}
+
+pub(crate) fn energy_lane_mask(lane: usize) -> u16 {
+    if lane < Element::COUNT {
+        return 1 << lane;
+    }
+    if lane == Element::COUNT {
+        return (1 << Element::COUNT) - 1;
+    }
+    let mut offset = lane - Element::COUNT - 1;
+    for high in 1..Element::COUNT {
+        if offset < high {
+            return (1 << high) | (1 << offset);
+        }
+        offset -= high;
+    }
+    unreachable!("energy lane outside pool")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -355,13 +443,64 @@ pub enum PassiveEffect {
     /// While a Stadium with `ClearAndPreventConditionsWithEnergyStadium` is in play,
     /// this creature may use an attack a second time during the same turn (after any KO/promotion).
     AllowSecondAttackWhileConditionShieldStadium,
+    ZeroRetreatIfNoEnergy,
+    DamageReductionFromAttacks {
+        amount: u16,
+    },
+    DamageBoostForBoardFilter {
+        filter: BoardFilter,
+        amount: u16,
+        non_stacking: bool,
+        both_players: bool,
+    },
+    /// Attached host damage bonus, gated by both bodies' public characteristics.
+    HostDamageBoostVsFilter {
+        defender: BoardFilter,
+        require_non_rule_box: bool,
+        amount: u16,
+    },
+    PreventBenchDamageAndEffectsAll,
+    PreventOppAttackEffectsForBoardFilter {
+        filter: BoardFilter,
+    },
+    MaxHpBonusIfTrait {
+        trait_mask: u32,
+        amount: u16,
+    },
+    ExtraPoisonCheckupWhileActive {
+        counters: u8,
+    },
+    CheckupPlaceCountersOnAbilities {
+        counters: u8,
+    },
+    LockOppItemsAndToolsWhileActive,
+    CanUsePreEvolutionAttacks,
+    AttackCostReductionForTrait {
+        trait_mask: u32,
+        colorless: u8,
+    },
+    /// Tool with simultaneous cost reduction and attack bonus for matching hosts.
+    HostAttackModifiersForTrait {
+        trait_mask: u32,
+        colorless: u8,
+        damage: u16,
+    },
+    AttackCostReductionIfMorePrizes {
+        colorless: u8,
+    },
+    RequireBoardCountToAttack {
+        filter: BoardFilter,
+        min: u8,
+    },
+    PreventDamageFromOppBoardFilter(BoardFilter),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AbilityDef {
     pub is_self_ko: bool,
-    /// Optional once-per-turn named group bit (`0..16`); `None` = per-incarnation once/turn.
+    /// Optional once-per-turn named group bit (`0..32`); `None` = per-incarnation once/turn.
     pub named_group_bit: Option<u8>,
+    pub unlimited_per_turn: bool,
     pub requires_opp_ko_last_turn: bool,
     pub effect: SimpleEffect,
     /// Optional compiled bytecode program overriding `effect`.
@@ -374,6 +513,7 @@ impl AbilityDef {
             effect,
             is_self_ko: false,
             named_group_bit: None,
+            unlimited_per_turn: false,
             requires_opp_ko_last_turn: false,
             program: None,
         }
@@ -390,6 +530,20 @@ pub enum EnergyProvision {
     /// 1 Colorless unit otherwise. Discarded at the end of its owner's turn: the ending
     /// player's attached copies are swept to their discard before Checkup.
     EvolutionTripleColorlessEndOfTurnDiscard,
+    TraitRestrictedDual {
+        trait_mask: u32,
+        elem_a: Element,
+        elem_b: Element,
+    },
+    BasicHostAnyElement,
+    ElementConditionShield(Element),
+    ElementFreeRetreat(Element),
+    ElementBenchDamageShield(Element),
+    ElementActiveDamageBonus {
+        element: Element,
+        amount: u16,
+    },
+    ReturnAfterHostAttackDiscard,
 }
 
 /// Complete IP-free definition of one card species in a `MatchSpec`.
@@ -431,6 +585,7 @@ pub struct CardDef {
     pub hand_bench_condition: Option<Condition>,
     /// Combined 2-card Stadium half: must be played together with a second distinct `CardDefId`
     /// sharing the same `species_id` from hand. Both cards occupy `Zone::Stadium` and discard together.
+    pub allow_turn_one_first_supporter: bool,
     pub is_combined_stadium: bool,
 }
 
@@ -478,6 +633,7 @@ impl CardDef {
             trigger: None,
             passive: PassiveEffect::None,
             hand_bench_condition: None,
+            allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
         }
     }
@@ -531,6 +687,12 @@ impl CardDef {
             CardFilter::BasicEnergy => {
                 self.supertype == Supertype::Energy && self.energy_kind == Some(EnergyKind::Basic)
             }
+            CardFilter::HasSpecies(id) => self.species_id == id,
+            CardFilter::BasicCreatureWithTrait(mask) => self.is_basic_creature() && self.trait_mask & mask != 0,
+            CardFilter::CreatureWithTrait(mask) => self.supertype == Supertype::Creature && self.trait_mask & mask != 0,
+            CardFilter::SupporterWithTrait(mask) => self.trainer_kind == Some(TrainerKind::Supporter) && self.trait_mask & mask != 0,
+            CardFilter::SupporterOrStadium => matches!(self.trainer_kind, Some(TrainerKind::Supporter | TrainerKind::Stadium)),
+            CardFilter::BasicCreatureMaxHpOfElement { element, max_hp } => self.is_basic_creature() && self.element == element && self.hp <= max_hp,
             CardFilter::SameSpeciesAsSource => source_species == Some(self.species_id),
             CardFilter::HasTrait(mask) => self.trait_mask & mask != 0,
             CardFilter::RuleBoxCreature => self.supertype == Supertype::Creature && self.has_rule_box,
@@ -567,6 +729,13 @@ impl CardDef {
                     && match self.energy_provision {
                         EnergyProvision::AnyElement(_) => true,
                         EnergyProvision::Stage2AnyDual => elem == Element::Colorless,
+                        EnergyProvision::BasicHostAnyElement
+                        | EnergyProvision::ReturnAfterHostAttackDiscard
+                        | EnergyProvision::ElementConditionShield(_)
+                        | EnergyProvision::ElementFreeRetreat(_)
+                        | EnergyProvision::ElementBenchDamageShield(_)
+                        | EnergyProvision::ElementActiveDamageBonus { .. }
+                        | EnergyProvision::TraitRestrictedDual { .. } => false,
                         EnergyProvision::Standard
                         | EnergyProvision::EvolutionTripleColorlessEndOfTurnDiscard => {
                             self.energy_provides == elem
@@ -686,10 +855,13 @@ impl MatchSpec {
                 return Err("Energy CardDef must provide energy_amount > 0");
             }
             for ab in [def.ability, def.stadium_ability].into_iter().flatten() {
+                if ab.unlimited_per_turn && ab.named_group_bit.is_some() {
+                    return Err("unlimited ability cannot also have a once-per-turn group");
+                }
                 if let Some(bit) = ab.named_group_bit
-                    && bit >= 16
+                    && bit >= 32
                 {
-                    return Err("AbilityDef::named_group_bit must be < 16");
+                    return Err("AbilityDef::named_group_bit must be < 32");
                 }
                 if let Some(pid) = ab.program
                     && (pid.0 as usize) >= programs.len()
@@ -777,9 +949,9 @@ impl MatchSpec {
             }
             if let Some(trig) = def.trigger {
                 if let Some(bit) = trig.named_group_bit
-                    && bit >= 16
+                    && bit >= 32
                 {
-                    return Err("TriggerDef::named_group_bit must be < 16");
+                    return Err("TriggerDef::named_group_bit must be < 32");
                 }
                 if (trig.program.0 as usize) >= programs.len() {
                     return Err("TriggerDef references out-of-bounds ProgramId");
@@ -986,6 +1158,10 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
             Instr::DealScaledDamage {
                 scale: DamageScale::ZoneCount(RelSeat::Opponent, PickZone::Deck | PickZone::Hand, _),
                 ..
+            }
+            | Instr::DealScaledDamageOpts {
+                scale: DamageScale::ZoneCount(RelSeat::Opponent, PickZone::Deck | PickZone::Hand, _),
+                ..
             } => return Err("scale reads opponent hidden cards"),
             Instr::Jump { target_pc }
             | Instr::JumpIf { target_pc, .. }
@@ -1029,6 +1205,11 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                 {
                     return Err("pick inspects opponent hidden cards");
                 }
+                if dest == PickDest::ZoneOwnerDeckBottom
+                    && (src != PickZone::Hand || (zone_owner == RelSeat::Actor && !reveal_public))
+                {
+                    return Err("bottom placement requires a revealed hand card");
+                }
                 if src == PickZone::Deck && dest == PickDest::ZoneOwnerDiscard {
                     return Err("cannot pick deck cards for zone-owner discard");
                 }
@@ -1041,6 +1222,8 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                             filter,
                             CardFilter::BasicCreature { .. }
                                 | CardFilter::BasicCreatureOfElement { .. }
+                                | CardFilter::BasicCreatureWithTrait(_)
+                                | CardFilter::BasicCreatureMaxHpOfElement { .. }
                                 | CardFilter::StageCreature {
                                     stage: Stage::Basic
                                 }
@@ -1069,8 +1252,17 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
             Instr::DiscardTools { min, max, .. } if min > max => {
                 return Err("invalid pick bounds");
             }
-            Instr::CopyBenchAttack { .. } if (states & OPEN) != 0 => {
+            Instr::CopyBenchAttack { .. } | Instr::CopyOppActiveAttackIfTera if (states & OPEN) != 0 => {
                 return Err("CopyBenchAttack cannot run while opponent hand reveal is open");
+            }
+            Instr::DiscardOwnBoardEnergyFiltered { filter, min, max, .. } => {
+                if max == 0 || min > max {
+                    return Err("invalid board energy discard bounds");
+                }
+                if !matches!(filter, CardFilter::AnyEnergy | CardFilter::BasicEnergy |
+                    CardFilter::BasicEnergyOfElement(_) | CardFilter::SpecialEnergy | CardFilter::EnergyProviding(_)) {
+                    return Err("board energy discard requires an energy filter");
+                }
             }
             Instr::MoveHostEnergy {
                 min,
@@ -1093,6 +1285,13 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                     return Err("host energy move requires an energy filter");
                 }
             }
+            Instr::SearchAttachToChosenBoard { active_condition, .. }
+                if !crate::state::valid_condition_mask(active_condition) => {
+                return Err("invalid attachment condition mask");
+            }
+            Instr::SearchAttachToChosenBoard { max_hosts, .. } if !(1..=9).contains(&max_hosts) => {
+                return Err("invalid search attachment bounds");
+            }
             Instr::AttachToDistinctTargets {
                 card_filter,
                 min_targets,
@@ -1113,10 +1312,17 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                     return Err("distinct attach requires an energy filter");
                 }
             }
+            Instr::BenchSnipeFiltered { max_targets: 0, .. }
+            | Instr::BenchSnipeFiltered { damage: 0, .. }
+            | Instr::AllocateOppDamage { picks: 0, .. }
+            | Instr::AllocateOppDamage { damage_per_pick: 0, .. } => {
+                return Err("targeted damage requires positive damage and picks");
+            }
             Instr::MultiplyOppCounters {
+                min_targets,
                 max_targets,
                 multiplier,
-            } if max_targets == 0 || multiplier < 2 => {
+            } if min_targets > max_targets || max_targets == 0 || multiplier < 2 => {
                 return Err("invalid counter multiplier");
             }
             Instr::DrawPerLastCount { per_card: 0 }
@@ -1134,6 +1340,9 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
             }
             | Instr::HealActive { amount: 0 }
             | Instr::HealBoard { amount: 0, .. }
+            | Instr::HealBoardFiltered { amount: 0, .. }
+            | Instr::DiscardHostEnergyByUnits { min_units: 0 }
+            | Instr::MoveHostEnergyUnitsToChosenBench { units: 0 }
             | Instr::PlaceCountersOnEachOppSlot { counters: 0 }
             | Instr::SelfAttackDamage { damage: 0 }
             | Instr::DiscardTools { max: 0, .. }

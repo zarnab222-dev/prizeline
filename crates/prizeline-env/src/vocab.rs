@@ -29,6 +29,24 @@ pub struct CardObsMeta {
 
 impl CardObsMeta {
     pub fn from_def(def: &CardDef) -> Self {
+        let (energy_provides, energy_amount) = if def.supertype != Supertype::Energy {
+            (0, 0)
+        } else {
+            let any = (1 << Element::COUNT) - 1;
+            match def.energy_provision {
+                EnergyProvision::Standard => (1 << def.energy_provides as u8, def.energy_amount),
+                EnergyProvision::AnyElement(n) => (any, n),
+                EnergyProvision::BasicHostAnyElement => (any, 1),
+                EnergyProvision::Stage2AnyDual => (any, 2),
+                EnergyProvision::TraitRestrictedDual { elem_a, elem_b, .. } =>
+                    ((1 << elem_a as u8) | (1 << elem_b as u8), 2),
+                EnergyProvision::ElementConditionShield(e) | EnergyProvision::ElementFreeRetreat(e)
+                | EnergyProvision::ElementBenchDamageShield(e)
+                | EnergyProvision::ElementActiveDamageBonus { element: e, .. } => (1 << e as u8, 1),
+                EnergyProvision::ReturnAfterHostAttackDiscard => (1 << Element::Colorless as u8, 1),
+                EnergyProvision::EvolutionTripleColorlessEndOfTurnDiscard => (1 << Element::Colorless as u8, 3),
+            }
+        };
         Self {
             supertype: def.supertype as u8,
             stage: def.stage.map_or(255, |s| s as u8),
@@ -39,19 +57,8 @@ impl CardObsMeta {
             rule_box: def.has_rule_box,
             tera: def.is_tera,
             ace_spec: def.is_ace_spec,
-            energy_provides: if def.supertype != Supertype::Energy {
-                0
-            } else if def.energy_provision == EnergyProvision::Standard {
-                1 << (def.energy_provides as u16)
-            } else {
-                // Any-element provision (unconditional or conditional on the host).
-                (1 << Element::COUNT) - 1
-            },
-            energy_amount: if def.supertype == Supertype::Energy {
-                def.energy_amount
-            } else {
-                0
-            },
+            energy_provides,
+            energy_amount,
             trainer_kind: def.trainer_kind.map_or(255, |k| k as u8),
         }
     }
@@ -117,6 +124,21 @@ impl VocabRemap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conditional_provisions_encode_possible_types_and_units() {
+        let mut def = CardDef::basic_energy(CardDefId(0), 1, Element::Colorless);
+        for (provision, mask, units) in [
+            (EnergyProvision::TraitRestrictedDual { trait_mask: 1, elem_a: Element::Fire, elem_b: Element::Grass }, 6, 2),
+            (EnergyProvision::BasicHostAnyElement, (1 << Element::COUNT) - 1, 1),
+            (EnergyProvision::ElementConditionShield(Element::Water), 1 << Element::Water as u8, 1),
+            (EnergyProvision::EvolutionTripleColorlessEndOfTurnDiscard, 1, 3),
+        ] {
+            def.energy_provision = provision;
+            let meta = CardObsMeta::from_def(&def);
+            assert_eq!((meta.energy_provides, meta.energy_amount), (mask, units));
+        }
+    }
 
     #[test]
     fn attack_lookup_prefers_printing_then_falls_back_to_definition() {

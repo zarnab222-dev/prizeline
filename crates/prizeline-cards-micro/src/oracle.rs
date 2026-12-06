@@ -7,7 +7,7 @@ use prizeline_core::{
     Action, AttackEffect, BoardSlotView, COND_ASLEEP, COND_BURNED, COND_CONFUSED, COND_PARALYZED,
     COND_POISONED, CardDef, CardDefId, CardFilter, ChanceSpec, Element, EnergyCost, EnergyKind,
     IncarnationId, MAX_BOARD_SLOTS, MatchOutcome, MatchSpec, PassiveEffect, Phase, PlayerView,
-    PromptKind, PublicEvent, Seat, SimpleEffect, Stage, StepOutcome, Supertype, TrainerKind,
+    PromptKind, PublicEvent, Seat, SettledMainHistory, SimpleEffect, Stage, StepOutcome, Supertype, TrainerKind,
     active_slot, bench_slot,
 };
 
@@ -36,6 +36,7 @@ struct OracleSlot {
     attached_energy: Vec<CardDefId>,
     attached_tools: Vec<CardDefId>,
     damage: u16,
+    lethal_attack_damage: bool,
     special_conditions: u8,
     turn_entered: u16,
     ability_used: bool,
@@ -132,7 +133,8 @@ pub struct ReferenceOracle {
     pub outcome: Option<MatchOutcome>,
     pub next_incarnation: u16,
     pub flags: [u8; 2],
-    pub ability_group_used: [u16; 2],
+    pub ability_group_used: [u32; 2],
+    ko_history: SettledMainHistory,
     pub mulligans: [u8; 2],
     pub setup_done: [bool; 2],
     pub setup_mulligan_benching: bool,
@@ -179,6 +181,7 @@ impl ReferenceOracle {
             next_incarnation: 1,
             flags: [0, 0],
             ability_group_used: [0, 0],
+            ko_history: SettledMainHistory::default(),
             mulligans,
             setup_done: [false, false],
             setup_mulligan_benching: false,
@@ -300,6 +303,12 @@ impl ReferenceOracle {
             CardFilter::Tool => def.trainer_kind == Some(TrainerKind::Tool),
             CardFilter::Stadium => def.trainer_kind == Some(TrainerKind::Stadium),
             CardFilter::HasTrait(mask) => mask & def.trait_mask != 0,
+            CardFilter::HasSpecies(id) => def.species_id == id,
+            CardFilter::BasicCreatureWithTrait(mask) => (def.supertype == Supertype::Creature && def.stage == Some(Stage::Basic)) && def.trait_mask & mask != 0,
+            CardFilter::CreatureWithTrait(mask) => def.supertype == Supertype::Creature && def.trait_mask & mask != 0,
+            CardFilter::SupporterWithTrait(mask) => def.trainer_kind == Some(TrainerKind::Supporter) && def.trait_mask & mask != 0,
+            CardFilter::SupporterOrStadium => matches!(def.trainer_kind, Some(TrainerKind::Supporter | TrainerKind::Stadium)),
+            CardFilter::BasicCreatureMaxHpOfElement { element, max_hp } => (def.supertype == Supertype::Creature && def.stage == Some(Stage::Basic)) && def.element == element && def.hp <= max_hp,
             CardFilter::SameSpeciesAsSource => def.species_id == source_species,
             CardFilter::Any => true,
             CardFilter::AnyCreature => def.supertype == Supertype::Creature,
@@ -375,8 +384,7 @@ impl ReferenceOracle {
             Phase::Main => {
                 let flags = self.flags[c as usize];
                 let can_e = (flags & SEAT_FLAG_ENERGY_ATTACHED) == 0;
-                let can_sup = (flags & SEAT_FLAG_SUPPORTER_PLAYED) == 0
-                    && (self.turn > 1 || spec.format.allow_turn1_supporter);
+                let can_sup = (flags & SEAT_FLAG_SUPPORTER_PLAYED) == 0;
                 let can_stad = (flags & SEAT_FLAG_STADIUM_PLAYED) == 0;
                 let item_locked = self.item_locks.iter().any(|l| l.seat == c);
 
@@ -437,7 +445,7 @@ impl ReferenceOracle {
                                 }
                             }
                             Some(TrainerKind::Supporter) => {
-                                if can_sup && self.effect_playable(spec, c, def.trainer_effect) {
+                                if can_sup && (self.turn > 1 || spec.format.allow_turn1_supporter || def.allow_turn_one_first_supporter) && self.effect_playable(spec, c, def.trainer_effect) {
                                     out.push(Action::PlayTrainer { def_id: d });
                                 }
                             }
@@ -459,8 +467,8 @@ impl ReferenceOracle {
                         && let Some(ab) = spec.def(slot.root_def).ability
                     {
                         let not_used = match ab.named_group_bit {
-                            Some(b) => (self.ability_group_used[c as usize] & (1u16 << b)) == 0,
-                            None => !slot.ability_used,
+                            Some(b) => (self.ability_group_used[c as usize] & (1u32 << b)) == 0,
+                            None => ab.unlimited_per_turn || !slot.ability_used,
                         };
                         let ko_ok = !ab.requires_opp_ko_last_turn
                             || (flags & SEAT_FLAG_KO_DURING_OPP_LAST_TURN) != 0;
@@ -643,6 +651,7 @@ impl ReferenceOracle {
                         special_conditions: 0,
                         turn_entered: 0,
                         ability_used_mask: 0,
+                        pending_effect_ko: false,
                         cant_evolve_this_turn: false,
                     });
                     continue;
@@ -662,6 +671,7 @@ impl ReferenceOracle {
                     special_conditions: s.special_conditions,
                     turn_entered: s.turn_entered,
                     ability_used_mask: u8::from(s.ability_used),
+                    pending_effect_ko: false,
                     cant_evolve_this_turn: false,
                 });
             }
@@ -700,8 +710,15 @@ impl ReferenceOracle {
             phase: self.phase,
             prompt_kind: self.prompt_kind,
             prompt_context: None,
+            remaining_energy_units: None,
+            remaining_energy_cards: None,
             outcome: self.outcome,
             viewer_flags: self.flags[viewer as usize],
+            opponent_flags: self.flags[opp as usize],
+            ability_group_used: self.ability_group_used,
+            ko_history: self.ko_history,
+            pending_attachment_hosts: None,
+            pending_damage_allocation: None,
             second_attack_only: false,
             stadium: self.stadium,
             stadium_partner: None,
@@ -718,6 +735,10 @@ impl ReferenceOracle {
             own_pending_top: Vec::new(),
             own_deck_known_bottom_groups: self.deck_known_bottom_groups(viewer, viewer),
             own_pending_bottom: Vec::new(),
+            own_selected_search_card: None,
+            known_prizes: Default::default(),
+            mixed_prize_groups: Default::default(),
+            known_prize_groups: Default::default(),
             own_prizes_len: self.prizes[viewer as usize].len() as u8,
             own_discard,
             own_lost,
@@ -866,8 +887,8 @@ impl ReferenceOracle {
                     let s = self.board[slot as usize].as_mut().unwrap();
                     let ab = spec.def(s.root_def).ability.unwrap();
                     match ab.named_group_bit {
-                        Some(b) => self.ability_group_used[c as usize] |= 1u16 << b,
-                        None => s.ability_used = true,
+                        Some(b) => self.ability_group_used[c as usize] |= 1u32 << b,
+                        None => s.ability_used |= !ab.unlimited_per_turn,
                     }
                     let species = spec.def(s.root_def).species_id;
                     self.exec_effect(c, species, ab.effect);
@@ -959,7 +980,8 @@ impl ReferenceOracle {
                             if target == active_slot(seat.opponent()) {
                                 self.apply_active_damage(spec, seat, damage);
                             } else if !self.is_bench_damage_prevented(spec, target) {
-                                self.board[target].as_mut().unwrap().damage += damage;
+                                let body = self.board[target].as_mut().unwrap();
+                                body.take_attack_damage(damage, spec.def(body.root_def).hp);
                             }
                         }
                         self.finish_attack(spec);
@@ -1425,7 +1447,7 @@ impl ReferenceOracle {
         if def_card.resistance == Some(att_elem) {
             dmg = dmg.saturating_sub(30);
         }
-        defender.damage = defender.damage.saturating_add(dmg);
+        defender.take_attack_damage(dmg, def_card.hp);
     }
 
     fn is_bench_damage_prevented(&self, spec: &MatchSpec, target: usize) -> bool {
@@ -1569,10 +1591,17 @@ impl ReferenceOracle {
         }
         // Remove full KO cohort first.
         for &(s, owner, _) in &kos {
-            if window != OracleKoWindow::Checkup && owner == self.active_seat.opponent() {
-                self.flags[owner as usize] |= SEAT_FLAG_KO_BY_OPP_THIS_TURN;
-            }
             let slot = self.board[s].take().unwrap();
+            if window != OracleKoWindow::Checkup && owner == self.active_seat.opponent() {
+                let seat = owner as usize;
+                let traits = spec.def(slot.root_def).trait_mask;
+                self.flags[seat] |= SEAT_FLAG_KO_BY_OPP_THIS_TURN;
+                self.ko_history.ko_traits[seat] |= traits;
+                if slot.lethal_attack_damage {
+                    self.ko_history.ko_by_attack[seat] = true;
+                    self.ko_history.ko_attack_traits[seat] |= traits;
+                }
+            }
             self.discard[owner as usize].push(slot.root_def);
             self.discard[owner as usize].extend(slot.under_evolutions);
             self.discard[owner as usize].extend(slot.attached_tools);
@@ -1674,6 +1703,9 @@ impl ReferenceOracle {
     fn advance_turn(&mut self, spec: &MatchSpec) {
         let ending = self.active_seat;
         let next = ending.opponent();
+        self.ko_history.ko_by_attack[ending as usize] = false;
+        self.ko_history.ko_traits[ending as usize] = 0;
+        self.ko_history.ko_attack_traits[ending as usize] = 0;
         let opp_kod = (self.flags[next as usize] & SEAT_FLAG_KO_BY_OPP_THIS_TURN) != 0;
         self.flags[next as usize] &=
             !(SEAT_FLAG_KO_BY_OPP_THIS_TURN | SEAT_FLAG_KO_DURING_OPP_LAST_TURN);
@@ -1811,6 +1843,12 @@ impl ReferenceOracle {
 }
 
 impl OracleSlot {
+    fn take_attack_damage(&mut self, amount: u16, hp: u16) {
+        let prior = self.damage;
+        self.damage = self.damage.saturating_add(amount);
+        self.lethal_attack_damage |= prior < hp && self.damage >= hp;
+    }
+
     fn new_basic(
         incarnation: u16,
         root_def: CardDefId,
@@ -1825,6 +1863,7 @@ impl OracleSlot {
             attached_energy: Vec::new(),
             attached_tools: Vec::new(),
             damage: 0,
+            lethal_attack_damage: false,
             special_conditions: 0,
             turn_entered,
             ability_used: false,

@@ -89,6 +89,7 @@ pub(super) fn compile_shards(shards: &[CardShard]) -> Result<CompiledCardPool, W
                 .iter()
                 .any(|i| matches!(i, Instr::SelfKoHost)),
             named_group_bit: ab.named_group_bit,
+            unlimited_per_turn: ab.unlimited_per_turn,
             requires_opp_ko_last_turn: ab.requires_opp_ko_last_turn,
             effect: PROGRAM_BACKED_ABILITY,
             program: ids.next(),
@@ -142,6 +143,7 @@ pub(super) fn compile_shards(shards: &[CardShard]) -> Result<CompiledCardPool, W
             trainer_program,
             trigger,
             passive: draft.passive,
+            allow_turn_one_first_supporter: draft.allow_turn_one_first_supporter,
             is_combined_stadium: draft.is_combined_stadium,
         };
         card_text.push(render_card_text(entry, &def, registry.programs()));
@@ -169,6 +171,7 @@ fn authored_card(
 
 pub(crate) struct AbilityDraft {
     pub(crate) named_group_bit: Option<u8>,
+    pub(crate) unlimited_per_turn: bool,
     pub(crate) requires_opp_ko_last_turn: bool,
     pub(crate) program: CompiledProgram,
 }
@@ -199,6 +202,7 @@ pub struct CardDraft {
     pub(crate) trainer: Option<CompiledProgram>,
     pub(crate) trigger: Option<TriggerDraft>,
     pub(crate) passive: PassiveEffect,
+    pub(crate) allow_turn_one_first_supporter: bool,
     pub(crate) is_combined_stadium: bool,
 }
 
@@ -217,6 +221,7 @@ impl Default for CardDraft {
             trainer: None,
             trigger: None,
             passive: PassiveEffect::None,
+            allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
         }
     }
@@ -254,6 +259,7 @@ pub(crate) fn ability(
 ) -> Result<AbilityDraft, BuildError> {
     Ok(AbilityDraft {
         named_group_bit,
+        unlimited_per_turn: false,
         requires_opp_ko_last_turn,
         program: prog(f)?,
     })

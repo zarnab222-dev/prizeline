@@ -170,7 +170,19 @@ pub struct BoardSlotView {
     pub special_conditions: u8,
     pub turn_entered: u16,
     pub ability_used_mask: u8,
+    pub pending_effect_ko: bool,
     pub cant_evolve_this_turn: bool,
+}
+
+/// Position, span, and known members of an unordered group.
+pub type KnownCardGroup<T> = (u8, u8, Vec<T>);
+
+/// A blind redeal split an unordered multiset between these two intervals.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MixedPrizeGroup<T> {
+    pub deck: (u8, u8),
+    pub prizes: (u8, u8),
+    pub members: Vec<T>,
 }
 
 /// Strictly redacted player observation constructed solely from `MatchState` + `MatchSpec`.
@@ -187,13 +199,25 @@ pub struct PlayerView {
     pub prompt_kind: PromptKind,
     /// Current substage and publicly announced source and destination slots.
     pub prompt_context: Option<[u8; 3]>,
+    pub remaining_energy_units: Option<u8>,
+    pub remaining_energy_cards: Option<u8>,
     pub outcome: Option<MatchOutcome>,
     pub viewer_flags: u8,
+    pub opponent_flags: u8,
+    pub ability_group_used: [u32; 2],
+    pub ko_history: crate::SettledMainHistory,
+    pub pending_attachment_hosts: Option<[u8; 9]>,
+    pub pending_damage_allocation: Option<([u8; 9], u8)>,
     pub second_attack_only: bool,
     pub stadium: Option<(CardDefId, Seat)>,
     /// Second half of a combined 2-card Stadium in play, if any.
     pub stadium_partner: Option<CardDefId>,
-    /// Viewer's own hand sorted canonically by `CardDefId` (no physical IDs or draw order).
+    /// First private pick during a paired deck search.
+    pub own_selected_search_card: Option<CardDefId>,
+    /// Known face-down prize positions, indexed by absolute owner seat.
+    pub known_prizes: [Vec<(u8, CardDefId)>; 2],
+    pub mixed_prize_groups: [Vec<MixedPrizeGroup<CardDefId>>; 2],
+    pub known_prize_groups: [Vec<KnownCardGroup<CardDefId>>; 2],
     pub own_hand: Vec<CardDefId>,
     pub own_deck_len: u8,
     /// Viewer-known cards at the top of the viewer's deck, top first (e.g. cards the viewer
@@ -250,7 +274,33 @@ impl PlayerView {
         } else {
             h.write_u8(0);
         }
+        if let Some(units) = self.remaining_energy_units {
+            h.write_u8(0xDA);
+            h.write_u8(units);
+            h.write_u8(self.remaining_energy_cards.unwrap_or(0));
+        }
         h.write_u8(self.viewer_flags);
+        if self.opponent_flags != 0 || self.ability_group_used != [0; 2]
+            || self.ko_history != crate::SettledMainHistory::default()
+        {
+            h.write_u8(0xD6);
+            h.write_u8(self.opponent_flags);
+            for i in 0..2 {
+                h.write_bytes(&self.ability_group_used[i].to_le_bytes());
+                h.write_u8(u8::from(self.ko_history.ko_by_attack[i]));
+                h.write_bytes(&self.ko_history.ko_traits[i].to_le_bytes());
+                h.write_bytes(&self.ko_history.ko_attack_traits[i].to_le_bytes());
+            }
+        }
+        if let Some(ranks) = self.pending_attachment_hosts {
+            h.write_u8(0xD8);
+            h.write_bytes(&ranks);
+        }
+        if let Some((counts, remaining)) = self.pending_damage_allocation {
+            h.write_u8(0xD7);
+            h.write_bytes(&counts);
+            h.write_u8(remaining);
+        }
         if self.second_attack_only {
             h.write_u8(0xB4);
         }
@@ -302,6 +352,9 @@ impl PlayerView {
                     h.write_u8(b.special_conditions);
                     h.write_u16(b.turn_entered);
                     h.write_u8(b.ability_used_mask);
+                    if b.pending_effect_ko {
+                        h.write_u8(0xD9);
+                    }
                     if b.cant_evolve_this_turn {
                         h.write_u8(0xB5);
                     }
@@ -333,6 +386,39 @@ impl PlayerView {
                     h.write_u8(seat as u8);
                     h.write_u16(def_id.0);
                 }
+            }
+        }
+        if let Some(d) = self.own_selected_search_card {
+            h.write_u8(0xAD);
+            h.write_u16(d.0);
+        }
+        for (owner, prizes) in self.known_prizes.iter().enumerate().filter(|(_, p)| !p.is_empty()) {
+            h.write_u8(0xAE);
+            h.write_u8(owner as u8);
+            h.write_u8(prizes.len() as u8);
+            for &(pos, id) in prizes {
+                h.write_u8(pos);
+                h.write_u16(id.0);
+            }
+        }
+        for (owner, groups) in self.mixed_prize_groups.iter().enumerate().filter(|(_, g)| !g.is_empty()) {
+            h.write_u8(0xB7);
+            h.write_u8(owner as u8);
+            h.write_u8(groups.len() as u8);
+            for group in groups {
+                h.write_bytes(&[group.deck.0, group.deck.1, group.prizes.0, group.prizes.1, group.members.len() as u8]);
+                for id in &group.members { h.write_u16(id.0); }
+            }
+        }
+        for (owner, groups) in self.known_prize_groups.iter().enumerate().filter(|(_, g)| !g.is_empty()) {
+            h.write_u8(0xAF);
+            h.write_u8(owner as u8);
+            h.write_u8(groups.len() as u8);
+            for (pos, span, defs) in groups {
+                h.write_u8(*pos);
+                h.write_u8(*span);
+                h.write_u8(defs.len() as u8);
+                for id in defs { h.write_u16(id.0); }
             }
         }
         // Deck knowledge sections; each omitted when empty so prior hashes are unchanged.
@@ -444,6 +530,7 @@ impl MatchState {
                         special_conditions: 0,
                         turn_entered: 0,
                         ability_used_mask: 0,
+                        pending_effect_ko: false,
                         cant_evolve_this_turn: false,
                     });
                     continue;
@@ -480,6 +567,7 @@ impl MatchState {
                     special_conditions: s.special_conditions,
                     turn_entered: s.turn_entered,
                     ability_used_mask: s.ability_used_mask,
+                    pending_effect_ko: s.flags & crate::state::SLOT_EFFECT_KO != 0,
                     cant_evolve_this_turn: (s.flags & crate::state::SLOT_CANT_EVOLVE_THIS_TURN) != 0,
                 });
             }
@@ -531,11 +619,25 @@ impl MatchState {
             phase: self.phase(),
             prompt_kind: PromptKind::from_u8(self.header.prompt_kind),
             prompt_context: self.vm_prompt_context(spec),
+            remaining_energy_units: self.prompt_remaining_energy_units(spec),
+            remaining_energy_cards: self.prompt_remaining_energy_cards(spec),
             outcome: self.outcome(),
             viewer_flags: self.header.flags[viewer as usize],
+            opponent_flags: self.header.flags[opp as usize],
+            ability_group_used: self.ability_group_used,
+            ko_history: self.settled_main_history(),
+            pending_attachment_hosts: self.pending_attachment_hosts(spec),
+            pending_damage_allocation: self.pending_damage_allocation(spec),
             second_attack_only: self.scratch[crate::state::SECOND_ATTACK_STATE] == 1,
             stadium,
             stadium_partner,
+            own_selected_search_card: self.held_pair_card(spec, viewer).map(|c| spec.def_id_of(c)),
+            mixed_prize_groups: [Seat::P0, Seat::P1].map(|seat|
+                self.mixed_prize_groups(seat, viewer, |c| spec.def_id_of(c))),
+            known_prize_groups: [Seat::P0, Seat::P1].map(|seat|
+                self.known_order_groups(prize_pile(seat), seat, viewer, false, |c| spec.def_id_of(c))),
+            known_prizes: [Seat::P0, Seat::P1].map(|seat| self.known_prize_positions(viewer, seat)
+                .map(|(pos, card)| (pos, spec.def_id_of(card))).collect()),
             own_hand,
             own_deck_len: self.piles[deck_pile(viewer)].len,
             own_deck_known_top: self.known_deck_top(spec, viewer, viewer).map(|c| spec.def_id_of(c)).collect(),
@@ -553,7 +655,7 @@ impl MatchState {
             own_revealed,
             opp_hand_len: self.piles[hand_pile(opp)].len,
             opp_revealed_hand,
-            opp_deck_len: self.piles[deck_pile(opp)].len,
+            opp_deck_len: self.observed_opponent_deck_len(spec, opp),
             opp_deck_known_top: self.known_deck_top(spec, opp, viewer).map(|c| spec.def_id_of(c)).collect(),
             opp_deck_known_bottom_groups: self.known_deck_bottom_groups(spec, opp, viewer),
             opp_pending_bottom_revealed: {
@@ -576,6 +678,63 @@ impl MatchState {
             public_events,
             legal_actions,
         }
+    }
+
+    fn mixed_prize_groups<T: Ord>(&self, owner: Seat, viewer: Seat, card_ref: impl Fn(CardId) -> T) -> Vec<MixedPrizeGroup<T>> {
+        let mut groups: Vec<(u8, MixedPrizeGroup<T>)> = Vec::new();
+        for (in_deck, pile) in [(true, deck_pile(owner)), (false, prize_pile(owner))] {
+            let mut cur = self.piles[pile].head;
+            let mut position = 0;
+            while cur != NONE_U8 {
+                let row = self.cards[cur as usize];
+                if row.reveal_mask & crate::state::REVEAL_MIXED_GROUP != 0 {
+                    let gid = row.flags & crate::state::BOTTOM_GROUP_ID_MASK;
+                    let idx = groups.iter().position(|(id, _)| *id == gid).unwrap_or_else(|| {
+                        groups.push((gid, MixedPrizeGroup { deck: (0,0), prizes: (0,0), members: Vec::new() }));
+                        groups.len() - 1
+                    });
+                    let group = &mut groups[idx].1;
+                    let interval = if in_deck { &mut group.deck } else { &mut group.prizes };
+                    if interval.1 == 0 { interval.0 = position; }
+                    interval.1 += 1;
+                    if crate::state::group_member_known(owner == viewer, row.reveal_mask, row.flags) {
+                        group.members.push(card_ref(CardId(cur)));
+                    }
+                }
+                position += 1;
+                cur = row.next;
+            }
+        }
+        groups.into_iter().filter(|(_, group)| !group.members.is_empty()).map(|(_, mut group)| {
+            group.members.sort_unstable();
+            group
+        }).collect()
+    }
+
+    fn held_pair_card(&self, spec: &MatchSpec, viewer: Seat) -> Option<CardId> {
+        let card = self.piles[reveal_pile(viewer)].head;
+        (card != NONE_U8 && self.pending_pair_search(spec, viewer)).then_some(CardId(card))
+    }
+
+    fn known_prize_positions(&self, viewer: Seat, owner: Seat) -> impl Iterator<Item = (u8, CardId)> + '_ {
+        let mut cur = self.piles[prize_pile(owner)].head;
+        let visible = REVEAL_PUBLIC | reveal_bit_for(viewer);
+        std::iter::from_fn(move || {
+            if cur == NONE_U8 { return None; }
+            let card = CardId(cur);
+            cur = self.cards[cur as usize].next;
+            Some(card)
+        }).enumerate().filter_map(move |(pos, card)|
+            (self.cards[card.0 as usize].reveal_mask & visible != 0).then_some((pos as u8, card)))
+    }
+
+    fn observed_opponent_deck_len(&self, spec: &MatchSpec, opponent: Seat) -> u8 {
+        let held = if self.pending_pair_search(spec, opponent) {
+            self.piles[reveal_pile(opponent)].len
+        } else {
+            0
+        };
+        self.piles[deck_pile(opponent)].len + held
     }
 
     /// Held cards of `viewer`'s pending ordered top-of-deck placement, top first.
@@ -632,8 +791,14 @@ impl MatchState {
         if owner != viewer && self.is_private_deck_search_in_progress(spec, owner) {
             return Vec::new();
         }
+        self.known_order_groups(deck_pile(owner), owner, viewer, true, |c| spec.def_id_of(c))
+    }
+
+    fn known_order_groups<T: Ord>(
+        &self, pile: usize, owner: Seat, viewer: Seat, include_singletons: bool, card_ref: impl Fn(CardId) -> T,
+    ) -> Vec<KnownCardGroup<T>> {
         let known = REVEAL_PUBLIC | reveal_bit_for(viewer);
-        let mut cur = self.piles[deck_pile(owner)].head;
+        let mut cur = self.piles[pile].head;
         let mut pos = 0u8;
         // Skip the `known_deck_top` prefix.
         while cur != NONE_U8 && (self.cards[cur as usize].reveal_mask & known) != 0 {
@@ -644,13 +809,18 @@ impl MatchState {
         while cur != NONE_U8 {
             let row = &self.cards[cur as usize];
             if (row.reveal_mask & known) != 0 {
-                out.push((pos, 1, vec![spec.def_id_of(CardId(cur))]));
+                if include_singletons { out.push((pos, 1, vec![card_ref(CardId(cur))])); }
                 cur = row.next;
                 pos = pos.saturating_add(1);
                 continue;
             }
             let btag = row.flags;
             let gid = btag & crate::state::BOTTOM_GROUP_ID_MASK;
+            if row.reveal_mask & crate::state::REVEAL_MIXED_GROUP != 0 {
+                cur = row.next;
+                pos += 1;
+                continue;
+            }
             if gid != 0 {
                 let start_pos = pos;
                 let mut span_len = 0u8;
@@ -662,13 +832,9 @@ impl MatchState {
                     {
                         break;
                     }
-                    if owner == viewer
-                        || (r.flags
-                            & (crate::state::BOTTOM_GROUP_PUBLIC
-                                | crate::state::BOTTOM_GROUP_MEMBER_PUBLIC))
-                            != 0
+                    if crate::state::group_member_known(owner == viewer, r.reveal_mask, r.flags)
                     {
-                        defs.push(spec.def_id_of(CardId(cur)));
+                        defs.push(card_ref(CardId(cur)));
                     }
                     span_len = span_len.saturating_add(1);
                     cur = r.next;
@@ -725,6 +891,7 @@ pub struct VisibleBoardSlotRefs {
     pub special_conditions: u8,
     pub turn_entered: u16,
     pub ability_used_mask: u8,
+    pub pending_effect_ko: bool,
     pub cant_evolve_this_turn: bool,
 }
 
@@ -732,6 +899,10 @@ pub struct VisibleBoardSlotRefs {
 /// Hidden-order zones are sorted by `(def_id, ext_id)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VisibleCardRefs {
+    pub own_selected_search_card: Option<VisibleCardRef>,
+    pub known_prizes: [Vec<(u8, VisibleCardRef)>; 2],
+    pub mixed_prize_groups: [Vec<MixedPrizeGroup<VisibleCardRef>>; 2],
+    pub known_prize_groups: [Vec<KnownCardGroup<VisibleCardRef>>; 2],
     pub own_hand: Vec<VisibleCardRef>,
     pub own_discard: Vec<VisibleCardRef>,
     pub opp_discard: Vec<VisibleCardRef>,
@@ -824,6 +995,7 @@ impl MatchState {
                     special_conditions: 0,
                     turn_entered: 0,
                     ability_used_mask: 0,
+                    pending_effect_ko: false,
                     cant_evolve_this_turn: false,
                 });
                 continue;
@@ -859,6 +1031,7 @@ impl MatchState {
                 special_conditions: s.special_conditions,
                 turn_entered: s.turn_entered,
                 ability_used_mask: s.ability_used_mask,
+                pending_effect_ko: s.flags & crate::state::SLOT_EFFECT_KO != 0,
                 cant_evolve_this_turn: (s.flags & crate::state::SLOT_CANT_EVOLVE_THIS_TURN) != 0,
             });
         }
@@ -875,6 +1048,13 @@ impl MatchState {
             .map(card_ref);
 
         VisibleCardRefs {
+            own_selected_search_card: self.held_pair_card(spec, viewer).map(|c| card_ref(c.0)),
+            mixed_prize_groups: [Seat::P0, Seat::P1].map(|seat|
+                self.mixed_prize_groups(seat, viewer, |c| card_ref(c.0))),
+            known_prize_groups: [Seat::P0, Seat::P1].map(|seat|
+                self.known_order_groups(prize_pile(seat), seat, viewer, false, |c| card_ref(c.0))),
+            known_prizes: [Seat::P0, Seat::P1].map(|seat| self.known_prize_positions(viewer, seat)
+                .map(|(pos, card)| (pos, card_ref(card.0))).collect()),
             own_hand: pile_refs(hand_pile(viewer), false),
             own_discard: pile_refs(discard_pile(viewer), false),
             opp_discard: pile_refs(discard_pile(opp), false),
@@ -890,7 +1070,7 @@ impl MatchState {
             own_deck_len: self.piles[deck_pile(viewer)].len,
             own_prizes_len: self.piles[prize_pile(viewer)].len,
             opp_hand_len: self.piles[hand_pile(opp)].len,
-            opp_deck_len: self.piles[deck_pile(opp)].len,
+            opp_deck_len: self.observed_opponent_deck_len(spec, opp),
             opp_prizes_len: self.piles[prize_pile(opp)].len,
             own_deck_known_top: self.known_deck_top(spec, viewer, viewer).map(|c| card_ref(c.0)).collect(),
             opp_deck_known_top: self.known_deck_top(spec, opp, viewer).map(|c| card_ref(c.0)).collect(),
