@@ -88,6 +88,7 @@ pub unsafe extern "C" fn prizeline_registry_create_standard(out: *mut *mut c_voi
             out.set(REG.insert(CardPool {
                 format: FormatConfig::STANDARD_2026_02,
                 card_defs: compiled.card_defs,
+                predicates:compiled.predicates,
                 programs: compiled.programs,
             })?)
         })

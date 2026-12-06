@@ -52,6 +52,19 @@ pub fn render_program_text(prog: &CompiledProgram) -> String {
 pub fn render_condition(cond: Condition) -> String {
     match cond {
         Condition::FirstTurnOnly => "this is your first turn".into(),
+        Condition::ActiveMatches { seat, filter } => format!("{} Active matches {}", seat_possessive(seat), render_board_filter(filter)),
+        Condition::HostMatches(f) => format!("this creature matches {}", render_board_filter(f)),
+        Condition::HostRemainingHpAtMost(n) => format!("this creature has at most {n} HP remaining"),
+        Condition::HandSize { seat, cmp, n } => {
+            use prizeline_core::bytecode::Comparison;
+            let relation = match cmp { Comparison::Lt => "less than", Comparison::Eq => "exactly", Comparison::Gt => "more than" };
+            format!("{} hand contains {relation} {n} cards", seat_possessive(seat))
+        }
+        Condition::SupporterPlayedThisTurn { trait_mask } => format!("played a matching supporter this turn ({trait_mask:#x})"),
+        Condition::AttackUsedLastOwnTurn {def,slot} => format!("attack {} of definition {} was used last turn",slot,def.0),
+        Condition::AttackUnusedLastOwnTurn {def,slot} => format!("attack {} of definition {} was unused last turn",slot,def.0),
+        Condition::HostMovedToActiveThisTurn => "this creature moved from bench to active this turn".into(),
+        Condition::HandSizesEqual => "both players have the same number of cards in hand".into(),
         Condition::OwnActiveMatches(f) => format!("your Active matches {}", render_board_filter(f)),
         Condition::AllOwnBoardMatch(f) => format!("every creature you have in play matches {}", render_board_filter(f)),
         Condition::HostDamageCountersAtLeast(n) => format!("this creature has at least {n} damage counters"),
@@ -134,6 +147,7 @@ pub fn render_condition(cond: Condition) -> String {
 /// Render a `CardFilter` into plain English.
 pub fn render_card_filter(filter: CardFilter) -> String {
     match filter {
+        CardFilter::Pred(id) => format!("catalog predicate {id}"),
         CardFilter::BasicEnergyOfElement(e) => format!("Basic {} Energy", render_element(e)),
         CardFilter::BasicCreatureOrBasicEnergyOfElement(e) => format!(
             "Basic {} creature or Basic {} Energy",
@@ -194,6 +208,7 @@ pub fn render_card_filter(filter: CardFilter) -> String {
 /// Render a `BoardFilter` into plain English.
 pub fn render_board_filter(filter: BoardFilter) -> String {
     match filter {
+        BoardFilter::Pred(id) => format!("catalog predicate {id}"),
         BoardFilter::EvolutionOfElement(elem) => format!("{} Evolution creature", render_element(elem)),
         BoardFilter::ActiveAndRuleBox => "Active creature with a rule box".into(),
         BoardFilter::ActiveWithTrait(mask) => format!("Active creature with a trait in mask {mask:#x}"),
@@ -496,6 +511,8 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
                 DamageScale::BoardDamageCounters(s, f) => format!(" plus {per_unit} per damage counter on {} matching {}", seat_possessive(s), render_board_filter(f)),
                 DamageScale::OppActiveDamageCounters => format!(" plus {per_unit} per damage counter on the opposing Active"),
                 DamageScale::HandSize(s) => format!(" plus {per_unit} per card in {} hand", seat_possessive(s)),
+                DamageScale::BoardEnergy { seat, filter, element } => format!(" plus {per_unit} per matching Energy unit ({element:?}) on {} matching {}", seat_possessive(seat), render_board_filter(filter)),
+                DamageScale::OppActiveRetreatCost => format!(" plus {per_unit} per unit of the opposing Active's retreat cost"),
                 DamageScale::HostDamageCounters => format!(" plus {per_unit} per damage counter on this creature"),
                 DamageScale::OppPrizesTaken => format!(" plus {per_unit} per Prize card your opponent has taken"),
                 DamageScale::OwnBoardEnergyOfElement(elem) => format!(
@@ -523,6 +540,11 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
         Instr::PlaceCountersOnChosenOppSlot { counters } => format!("Place {counters} counters on one opposing creature."),
         Instr::PlaceCountersOnSeatActive { seat, counters } => format!("Place {counters} counters on {} Active creature.", seat_possessive(seat)),
         Instr::MoveOppActiveEnergyToBench => "Move an Energy from the opposing Active to an opposing Benched creature.".into(),
+        Instr::DiscardHandExactly { seat, count } => format!("{} chooses and discards {count} cards from hand.", seat_possessive(seat)),
+        Instr::RevealTopToBench {seat,look,max,filter} => format!("Reveal the top {look} cards of {} deck, place up to {max} matching {} on their owner's Bench, then shuffle the rest into that deck.",seat_possessive(seat),render_card_filter(filter)),
+        Instr::DrawUntilScaledHandSize {base,scale} => format!("Draw until your hand size reaches {base} plus {scale:?}."),
+        Instr::DrawUntilBoardCount { seat, filter } => format!("Draw until your hand size equals the number of {} on {} board.", render_board_filter(filter), seat_possessive(seat)),
+        Instr::DiscardTopDeckCountMatching { seat, count, filter } => format!("Discard the top {count} cards of {} deck and count the {} discarded.", seat_possessive(seat), render_card_filter(filter)),
         Instr::DiscardHandDownTo { seat, target_size } => format!(
             "The owner of {} hand discards cards of their choice until {target_size} remain.", seat_possessive(seat)
         ),
@@ -537,6 +559,25 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
         Instr::SearchAndEvolveHostFromDeck => "Search your deck for an evolution of this host, evolve it, then shuffle your deck.".into(),
         Instr::ClearHostConditions => "Clear all special conditions on this host.".into(),
         Instr::SearchAndEvolveFromDeck => "Search your deck to evolve an eligible Basic creature, then optionally evolve it again. Shuffle your deck.".into(),
+        Instr::SwapHostWithDeckCard { filter } => format!("Replace this creature with a matching {} from your deck, then shuffle.", render_card_filter(filter)),
+        Instr::ActOnAttacker { action } => format!("Apply {action:?} to the attacking creature."),
+        Instr::SlotOp { target, action } => format!("Apply {action:?} to {target:?}."),
+        Instr::BounceSlots { seat, filter, count, all_except_chosen, to_deck } => {
+            let affected = if all_except_chosen { "other matching" } else { "chosen" };
+            let zone = if to_deck { "deck, then shuffle" } else { "hand" };
+            format!("Choose {count} matching creatures ({seat:?}, {filter:?}). Return the {affected} creatures and attached cards to their owner's {zone}.")
+        }
+        Instr::SearchEvolution { target, card, .. } => format!("Search the deck for a matching evolution ({card:?}) of a creature matching {target:?}."),
+        Instr::MoveEnergyBetween { src, dst, energy, max } => format!("Move up to {max} matching Energy ({energy:?}) from {src:?} to {dst:?}."),
+        Instr::TargetedHits(hits) => format!("Apply {:?} to matching {:?} creatures ({:?}).", hits.kind, hits.seat, hits.filter),
+        Instr::ApplySlotLock { target, kind, turns_ahead } => format!("Apply {kind:?} to {target:?} until turn +{turns_ahead}."),
+        Instr::CopyOppAttack {filter} => format!("Copy an attack of a matching opposing Active ({filter:?})."),
+        Instr::CopyLastDiscardedAttack {filter} => format!("Copy an attack of the card just discarded from the deck if it matches {filter:?}."),
+        Instr::GuessHiddenStat => "Announce the species of a creature in your hand. After the opponent guesses its HP, reveal it and record whether the guess was correct.".into(),
+        Instr::SearchDeckTripleToHand { filters } => format!(
+            "Search your deck for up to one of each category ({} / {} / {}). Reveal your selections together, add them to hand, and shuffle.",
+            render_card_filter(filters[0]), render_card_filter(filters[1]), render_card_filter(filters[2])
+        ),
         Instr::SearchDeckPairToHand { first, second } => format!(
             "Search your deck for up to one {} and up to one {}. Reveal your selections together, add them to hand, and shuffle.", render_card_filter(first), render_card_filter(second)
         ),
@@ -576,6 +617,9 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
                 HostLockKind::CantUseAttackSlot => "This creature cannot use this attack".to_string(),
                 HostLockKind::CantRetreatOppActive => "The opposing Active cannot retreat".to_string(),
                 HostLockKind::OppOutgoingDamagePenalty(amt) => format!("The opposing Active deals {amt} less attack damage"),
+                HostLockKind::NoWeakness => "Ignore weakness".into(),
+                HostLockKind::IncreaseDamageTaken(amount) => format!("Increase incoming attack damage by {amount}"),
+                HostLockKind::PreventDamageAndEffectsFromFilter(filter) => format!("Prevent damage and effects from matching attackers ({filter:?})"),
                 HostLockKind::PreventDamageFromBasic => "Prevent damage to this creature from Basic attackers".into(),
                 HostLockKind::PreventDamageFromEvolution => "Prevent damage to this creature from Evolution attackers".into(),
                 HostLockKind::ReduceDamageTaken(amt) => format!("This creature takes {amt} less damage from attacks"),
@@ -667,7 +711,7 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
             EffectKind::ExtraPrizeOnActiveKoIfTera => {
                 "This turn, if opponent's Active creature is Knocked Out by damage from an attack by your creature with the bench damage shield trait, take 1 more Prize card.".to_string()
             }
-            EffectKind::CantRetreat | EffectKind::CantAttack | EffectKind::TurnDamageBoost | EffectKind::CantUseAttackSlot | EffectKind::PreventDamageAndEffectsHost | EffectKind::ReduceDamageTakenHost | EffectKind::OutgoingDamagePenalty | EffectKind::PreventDamageFromBasic | EffectKind::PreventDamageFromEvolution => "Invalid seat lock.".into(),
+            EffectKind::CantRetreat | EffectKind::CantAttack | EffectKind::TurnDamageBoost | EffectKind::CantUseAttackSlot | EffectKind::PreventDamageAndEffectsHost | EffectKind::ReduceDamageTakenHost | EffectKind::OutgoingDamagePenalty | EffectKind::PreventDamageFromBasic | EffectKind::PreventDamageFromEvolution | EffectKind::AttackHistory | EffectKind::NoWeakness | EffectKind::IncreaseDamageTaken | EffectKind::PreventDamageAndEffectsFromFilter => "Invalid seat lock.".into(),
             EffectKind::None => "Apply no seat lock.".to_string(),
         },
         Instr::HealActive { amount } => {
@@ -880,6 +924,10 @@ fn render_pick_from_zone(
             format!("then shuffle your deck and put {pronoun} on top of it in any order")
         }
         PickDest::ActorTopDeckOrdered => format!("and put {pronoun} on top of your deck in any order"),
+        PickDest::RevealInHand => format!("and reveal {pronoun} in your hand"),
+        PickDest::AttachAllToOneChosenSlot(_) => format!("and attach {pronoun} to one matching host"),
+        PickDest::ActorBenchAnyStage => format!("and put {pronoun} onto your Bench at its printed stage"),
+        PickDest::ZoneOwnerBench => format!("and put {pronoun} onto its owner's Bench"),
         PickDest::ZoneOwnerDeckBottom => format!("and put {pronoun} on the bottom of that player's deck"),
         PickDest::ZoneOwnerDiscard => format!("and discard {pronoun} from that player's zone"),
         PickDest::AttachToSelectedSlot => format!("and attach {pronoun} to the chosen creature"),

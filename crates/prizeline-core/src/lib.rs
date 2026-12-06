@@ -5,6 +5,7 @@
 
 pub mod bytecode;
 pub mod engine;
+pub mod predicates;
 pub mod puzzle;
 pub mod replay;
 pub mod rng;

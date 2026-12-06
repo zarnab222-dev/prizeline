@@ -1179,6 +1179,9 @@ mod tests {
     fn creature(id: u16, hp: u16, retreat: u8, atk: Option<AttackDef>) -> CardDef {
         CardDef {
             hand_bench_condition: None,
+            setup_place_active: false,
+            enter_only_via_effect: false,
+            evolution_alias: None,
             allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: CardDefId(id),
@@ -1207,12 +1210,15 @@ mod tests {
             trainer_effect: None,
             trainer_program: None,
             trigger: None,
+            passive_when: None,
+            second_passive: None,
             passive: PassiveEffect::None,
         }
     }
 
     fn attack(cost: u8, damage: u16, effect: AttackEffect) -> Option<AttackDef> {
         Some(AttackDef {
+            usable_turn_one_going_first: false,
             cost: EnergyCost::colorless(cost),
             base_damage: damage,
             effect,
@@ -1223,6 +1229,9 @@ mod tests {
     fn item(id: u16, effect: SimpleEffect) -> CardDef {
         CardDef {
             hand_bench_condition: None,
+            setup_place_active: false,
+            enter_only_via_effect: false,
+            evolution_alias: None,
             allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             supertype: Supertype::Trainer,

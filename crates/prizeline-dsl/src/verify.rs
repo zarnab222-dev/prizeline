@@ -66,6 +66,7 @@ impl fmt::Display for HiddenReadSite {
 /// Static admission failure returned by `verify_program` or `verify_ruling_ref`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VerifyError {
+    InvalidPredicate(&'static str),
     EmptyProgram,
     ProgramTooLarge {
         len: usize,
@@ -141,6 +142,7 @@ pub enum VerifyError {
 impl fmt::Display for VerifyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidPredicate(reason) => write!(f,"invalid predicate: {reason}"),
             Self::EmptyProgram => write!(f, "program instruction stream must not be empty"),
             Self::ProgramTooLarge { len } => {
                 write!(f, "program length {len} exceeds maximum addressable u16::MAX")
@@ -234,6 +236,16 @@ pub fn verify_ruling_ref(ruling: &RulingRef) -> Result<(), VerifyError> {
 }
 
 /// Statically verify a compiled bytecode program prior to admission into a `MatchSpec`.
+pub fn verify_program_with_predicates(
+    prog: &CompiledProgram,
+    predicates: &prizeline_core::predicates::Predicates,
+) -> Result<(), VerifyError> {
+    verify_program(prog)?;
+    predicates
+        .program(prog)
+        .map_err(VerifyError::InvalidPredicate)
+}
+
 pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
     let len = prog.instrs.len();
     if len == 0 {
@@ -336,6 +348,8 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                     ),
                 ..
             }
+            | Instr::DrawUntilScaledHandSize {scale: DamageScale::ZoneCount(RelSeat::Opponent, zone @ (PickZone::Deck | PickZone::Hand), _), ..}
+            | Instr::TargetedHits(prizeline_core::bytecode::TargetedHits {scale: DamageScale::ZoneCount(RelSeat::Opponent, zone @ (PickZone::Deck | PickZone::Hand), _), ..})
             | Instr::DealScaledDamageOpts {
                 scale:
                     DamageScale::ZoneCount(
@@ -366,7 +380,7 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                     PickDest::AttachToHost | PickDest::AttachToChosenActorSlots => {
                         if !matches!(
                             filter,
-                            CardFilter::AnyEnergy
+                            CardFilter::Pred(_) | CardFilter::AnyEnergy
                                 | CardFilter::BasicEnergy
                                 | CardFilter::BasicEnergyOfElement(_)
                                 | CardFilter::SpecialEnergy
@@ -382,7 +396,7 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                 if max == 0 || min > max {
                     return Err(VerifyError::InvalidPickBounds { pc, min, max });
                 }
-                if !matches!(filter, CardFilter::AnyEnergy | CardFilter::BasicEnergy |
+                if !matches!(filter, CardFilter::Pred(_) | CardFilter::AnyEnergy | CardFilter::BasicEnergy |
                     CardFilter::BasicEnergyOfElement(_) | CardFilter::SpecialEnergy | CardFilter::EnergyProviding(_)) {
                     return Err(VerifyError::IncompatibleFilterForDest { pc, filter, dest: PickDest::AttachToHost });
                 }
@@ -402,7 +416,7 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                 }
                 if !matches!(
                     filter,
-                    CardFilter::AnyEnergy
+                    CardFilter::Pred(_) | CardFilter::AnyEnergy
                         | CardFilter::BasicEnergy
                         | CardFilter::BasicEnergyOfElement(_)
                         | CardFilter::SpecialEnergy
@@ -437,7 +451,7 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                 }
                 if !matches!(
                     card_filter,
-                    CardFilter::AnyEnergy
+                    CardFilter::Pred(_) | CardFilter::AnyEnergy
                         | CardFilter::BasicEnergy
                         | CardFilter::BasicEnergyOfElement(_)
                         | CardFilter::SpecialEnergy
@@ -450,7 +464,7 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                     });
                 }
             }
-            Instr::DiscardTopDeck { count: 0, .. } => {
+            Instr::MoveEnergyBetween { max: 0, .. } | Instr::BounceSlots { count: 0, .. } | Instr::DiscardTopDeck { count: 0, .. } | Instr::DiscardTopDeckCountMatching { count: 0, .. } | Instr::DiscardHandExactly { count: 0, .. } => {
                 return Err(VerifyError::NonPositiveCount {
                     pc,
                     op: "DiscardTopDeck",
@@ -464,6 +478,7 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
             }
             Instr::BenchSnipeFiltered { max_targets: 0, .. }
             | Instr::BenchSnipeFiltered { damage: 0, .. }
+            | Instr::TargetedHits(prizeline_core::bytecode::TargetedHits { picks: 0, all_matching: false, .. })
             | Instr::AllocateOppDamage { picks: 0, .. }
             | Instr::AllocateOppDamage { damage_per_pick: 0, .. } => {
                 return Err(VerifyError::NonPositiveCount { pc, op: "targeted damage" });
@@ -542,6 +557,9 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                 if max == 0 || min > max {
                     return Err(VerifyError::InvalidPickBounds { pc, min, max });
                 }
+                if matches!(dest, PickDest::RevealInHand) && (zone_owner != RelSeat::Actor || src != PickZone::Hand)
+                    || matches!(dest, PickDest::AttachAllToOneChosenSlot(_)) && (zone_owner != RelSeat::Actor || src != PickZone::Deck)
+                { return Err(VerifyError::IncompatibleFilterForDest { pc, filter, dest }); }
                 if dest == PickDest::ActorTopDeckOrdered
                     && !reveal_public
                     && (filter != CardFilter::Any || distinct_elements || src == PickZone::Discard)
@@ -656,6 +674,8 @@ fn hidden_zone_read_by_condition(cond: Condition) -> Option<PickZone> {
         | Condition::OppAttackDamageKoLastTurnWithTrait(_)
         | Condition::OppKoLastTurnWithTrait(_)
         | Condition::AllOwnBoardMatch(_)
+        | Condition::ActiveMatches { .. } | Condition::HostMatches(_) | Condition::HostRemainingHpAtMost(_)
+        | Condition::SupporterPlayedThisTurn { .. } | Condition::AttackUsedLastOwnTurn {..} | Condition::AttackUnusedLastOwnTurn {..} | Condition::HostMovedToActiveThisTurn | Condition::HandSizesEqual | Condition::HandSize { .. }
         | Condition::OwnActiveMatches(_)
         | Condition::HostDamageCountersAtLeast(_)
         | Condition::HandSizeExactExcludingSelf(_)
@@ -695,9 +715,11 @@ fn hidden_zone_read_by_condition(cond: Condition) -> Option<PickZone> {
 /// True iff every card `filter` can match is a card `dest` can legally receive.
 fn filter_fits_dest(filter: CardFilter, dest: PickDest) -> bool {
     match dest {
-        PickDest::ActorBench => matches!(
+        PickDest::ActorBenchAnyStage => matches!(filter, CardFilter::Pred(_) | CardFilter::AnyCreature | CardFilter::StageCreature { .. }
+            | CardFilter::EvolutionCreature | CardFilter::HasSpecies(_) | CardFilter::SameSpeciesAsSource),
+        PickDest::ActorBench | PickDest::ZoneOwnerBench => matches!(
             filter,
-            CardFilter::BasicCreature { .. }
+            CardFilter::Pred(_) | CardFilter::BasicCreature { .. }
                 | CardFilter::BasicCreatureOfElement { .. }
                 | CardFilter::BasicCreatureWithTrait(_)
                 | CardFilter::BasicCreatureMaxHpOfElement { .. }
@@ -706,14 +728,14 @@ fn filter_fits_dest(filter: CardFilter, dest: PickDest) -> bool {
                 }
                 | CardFilter::SameSpeciesAsSource
         ),
-        PickDest::AttachToMatchingActorSlots(_)
+        PickDest::AttachAllToOneChosenSlot(_) | PickDest::AttachToMatchingActorSlots(_)
         | PickDest::AttachToChosenActorSlots
         | PickDest::AttachToSelectedSlot
         | PickDest::AttachToHost
         | PickDest::SplitHandAndAttach => {
-            matches!(filter, CardFilter::BasicEnergy | CardFilter::AnyEnergy | CardFilter::BasicEnergyOfElement(_))
+            matches!(filter, CardFilter::BasicEnergy | CardFilter::Pred(_) | CardFilter::AnyEnergy | CardFilter::BasicEnergyOfElement(_))
         }
-        PickDest::ActorHand
+        PickDest::RevealInHand | PickDest::ActorHand
         | PickDest::ActorDeck
         | PickDest::ActorDiscard
         | PickDest::ZoneOwnerDeckBottom
@@ -783,7 +805,7 @@ fn verify_reveal_dataflow(instrs: &[Instr]) -> Result<(), VerifyError> {
                 }
                 reachable[pc + 1] |= STATE_CLOSED;
             }
-            Instr::CopyBenchAttack { .. } | Instr::CopyOppActiveAttackIfTera => {
+            Instr::CopyLastDiscardedAttack { .. } | Instr::CopyOppAttack { .. } | Instr::CopyBenchAttack { .. } | Instr::CopyOppActiveAttackIfTera => {
                 if (state & STATE_OPEN) != 0 {
                     return Err(VerifyError::UnbalancedRevealOppHand {
                         pc,

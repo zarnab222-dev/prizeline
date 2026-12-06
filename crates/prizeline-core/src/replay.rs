@@ -39,10 +39,12 @@ pub struct ReplayHeader {
 
 fn spec_fingerprint(spec: &MatchSpec) -> u64 {
     let mut h = FnvHasher::new();
+    spec.predicates.hash(&mut h);
     spec.format.hash(&mut h);
     spec.card_defs.hash(&mut h);
     spec.card_to_def[..spec.card_count as usize].hash(&mut h);
     for program in spec.programs() {
+        program.any_preconditions.hash(&mut h);
         program.preconditions.hash(&mut h);
         program.instrs.hash(&mut h);
         program.max_fuel.hash(&mut h);
@@ -474,6 +476,7 @@ pub struct LineNode {
     state_hash: u64,
     snapshot: MatchState,
     path_reveals: usize,
+    private_search_decision: bool,
     /// True when this line was branched with hindsight: at creation its parent
     /// excluded a reveal elsewhere in the tree, or was itself flagged.
     pub crossed_reveal_boundary: bool,
@@ -538,6 +541,7 @@ impl LineTree {
                 event: None,
                 state_hash: root.canonical_hash(spec, true),
                 path_reveals: 0,
+                private_search_decision: false,
                 snapshot: root,
                 crossed_reveal_boundary: false,
                 reveals_hidden_info: false,
@@ -638,14 +642,14 @@ impl LineTree {
                 let event = node.event?;
                 let parent = &self.nodes[node.parent?];
                 let concealed = parent.snapshot.chooser() != seat
-                    && matches!(
+                    && (node.private_search_decision || matches!(
                         event,
                         ReplayEvent::Action(
                             Action::SetupPlaceActive { .. }
                                 | Action::SetupPlaceBench { .. }
                                 | Action::ChooseCardDef { .. }
                         )
-                    );
+                    ));
                 Some(if concealed {
                     ProjectedEvent::ConcealedDecision
                 } else {
@@ -833,6 +837,7 @@ impl LineTree {
                 transition_reveals(spec, &self.nodes[parent_id].snapshot, &state);
             self.total_reveals += usize::from(reveals_hidden_info);
             self.nodes.push(LineNode {
+                private_search_decision: self.nodes[parent_id].snapshot.is_private_group_pick() || self.nodes[parent_id].snapshot.pending_pair_search(spec, self.nodes[parent_id].snapshot.chooser()),
                 path_reveals: self.nodes[parent_id].path_reveals + usize::from(reveals_hidden_info),
                 id,
                 parent: Some(parent_id),
@@ -905,6 +910,7 @@ mod tests {
 
     fn attack(base_damage: u16, effect: AttackEffect) -> Option<AttackDef> {
         Some(AttackDef {
+            usable_turn_one_going_first: false,
             cost: EnergyCost::FREE,
             base_damage,
             effect,
@@ -915,6 +921,9 @@ mod tests {
     fn creature(id: CardDefId, hp: u16, attacks: [Option<AttackDef>; 2]) -> CardDef {
         CardDef {
             hand_bench_condition: None,
+            setup_place_active: false,
+            enter_only_via_effect: false,
+            evolution_alias: None,
             allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id,
@@ -943,6 +952,8 @@ mod tests {
             trainer_effect: None,
             trainer_program: None,
             trigger: None,
+            passive_when: None,
+            second_passive: None,
             passive: PassiveEffect::None,
         }
     }
@@ -950,6 +961,9 @@ mod tests {
     fn trainer(id: CardDefId, kind: TrainerKind, effect: SimpleEffect) -> CardDef {
         CardDef {
             hand_bench_condition: None,
+            setup_place_active: false,
+            enter_only_via_effect: false,
+            evolution_alias: None,
             allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             supertype: Supertype::Trainer,
@@ -2015,12 +2029,10 @@ mod tests {
             corpus.write_u64(*full);
             corpus.write_u64(*strategic);
         }
-        // M7b adds the cause and trait of a KO to the canonical state encoding;
-        // both seats' public turn/group usage and KO history also enter the infoset
-        // hash used by this policy. Seed and outcome replays agree at both thread counts.
+        // Public bench-to-active history changes infoset hashes used by the replay policy.
         assert_eq!(
             corpus.finish(),
-            17_976_681_196_500_578_460u64,
+            616_691_119_896_112_030u64,
             "pinned 32-episode replay digest"
         );
 

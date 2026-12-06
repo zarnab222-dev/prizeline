@@ -209,6 +209,7 @@ impl Driver {
         let cards = CardPool {
             format: spec.format,
             programs: spec.programs().to_vec(),
+            predicates: spec.predicates,
             card_defs: spec.card_defs,
         };
         let schema = SchemaDescriptor::reference_v4();

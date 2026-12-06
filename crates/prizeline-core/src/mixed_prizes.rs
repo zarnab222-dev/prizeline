@@ -215,7 +215,7 @@ impl MatchState {
                 }
                 let eligible = held.is_some_and(|(_, f, elem)| {
                     let def = spec.def_of(card);
-                    def.matches_filter(f)
+                    def.matches_in(spec, f, None)
                         && elem.is_none_or(|e| def.element == e)
                         && self.held_energy_has_destination(spec, def)
                 });

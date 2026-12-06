@@ -24,6 +24,9 @@ const FORMAT: FormatConfig = FormatConfig {
 fn defs() -> Vec<CardDef> {
     let creature = CardDef {
         hand_bench_condition: None,
+        setup_place_active: false,
+        enter_only_via_effect: false,
+        evolution_alias: None,
         allow_turn_one_first_supporter: false,
         is_combined_stadium: false,
         id: CREATURE,
@@ -48,6 +51,7 @@ fn defs() -> Vec<CardDef> {
         energy_provision: prizeline_core::spec::EnergyProvision::Standard,
         attacks: [
             Some(AttackDef {
+                usable_turn_one_going_first: false,
                 cost: EnergyCost::colorless(1),
                 base_damage: 20,
                 effect: AttackEffect::CoinFlipBonusDamage { bonus_damage: 20 },
@@ -60,6 +64,8 @@ fn defs() -> Vec<CardDef> {
         trainer_effect: None,
         trainer_program: None,
         trigger: None,
+        passive_when: None,
+        second_passive: None,
         passive: PassiveEffect::None,
     };
     let item = CardDef {
@@ -386,6 +392,8 @@ fn hp_spec() -> MatchSpec {
         species_id: 3,
         trainer_kind: Some(TrainerKind::Tool),
         trainer_effect: None,
+        passive_when: None,
+        second_passive: None,
         passive: PassiveEffect::MaxHpBonus { amount: 30 },
         ..item
     });
@@ -396,6 +404,8 @@ fn hp_spec() -> MatchSpec {
         species_id: 5,
         trainer_kind: Some(TrainerKind::Stadium),
         trainer_effect: None,
+        passive_when: None,
+        second_passive: None,
         passive: PassiveEffect::Stage2HpModifierStadium { delta: -30 },
         ..item
     });

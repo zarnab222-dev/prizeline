@@ -574,10 +574,11 @@ fn execute(opts: &Options) -> Result<String, String> {
         }
     }
     for (a, b) in pairs {
-        let spec = MatchSpec::with_programs(
+        let spec = MatchSpec::with_predicates(
             FormatConfig::STANDARD_2026_02,
             pool.card_defs.clone(),
             pool.programs.clone(),
+            pool.predicates.clone(),
             &decks[a],
             &decks[b],
         )

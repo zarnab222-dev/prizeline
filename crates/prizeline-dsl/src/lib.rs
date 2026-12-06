@@ -13,11 +13,10 @@ use prizeline_core::Visibility;
 
 pub use builder::{BuildError, EffectStmt, Label, ProgramBuilder, compile_program};
 pub use registry::{OpSaturationBucket, OpSaturationReport, ProgramRegistry};
-pub use render::{
-    render_board_filter, render_card_filter, render_condition, render_program_text,
-};
+pub use render::{render_board_filter, render_card_filter, render_condition, render_program_text};
 pub use verify::{
-    HiddenReadSite, RevealBalanceError, VerifyError, verify_program, verify_ruling_ref,
+    HiddenReadSite, RevealBalanceError, VerifyError, verify_program,
+    verify_program_with_predicates, verify_ruling_ref,
 };
 
 /// Provenance citation required for every admitted mechanic or card definition.

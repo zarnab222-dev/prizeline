@@ -19,37 +19,82 @@ pub const MAX_INLINE_ACTIONS: usize = 256;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Action {
     /// Setup: choose a Basic creature from hand as starting Active (placed face down).
-    SetupPlaceActive { def_id: CardDefId },
+    SetupPlaceActive {
+        def_id: CardDefId,
+    },
     /// Setup: place an additional Basic creature from hand onto Bench (placed face down).
-    SetupPlaceBench { def_id: CardDefId },
+    SetupPlaceBench {
+        def_id: CardDefId,
+    },
     /// Setup / multi-pick: finish optional selection (or fail-to-find in filtered deck search).
     Done,
     /// Main: play a Basic creature from hand onto the first open Bench slot.
-    PlayBasicToBench { def_id: CardDefId },
+    PlayBasicToBench {
+        def_id: CardDefId,
+    },
     /// Main: evolve occupied board `slot` using evolution `def_id` from hand.
-    Evolve { def_id: CardDefId, slot: u8 },
+    Evolve {
+        def_id: CardDefId,
+        slot: u8,
+    },
     /// Main: attach Energy `def_id` from hand to occupied board `slot`.
-    AttachEnergy { def_id: CardDefId, slot: u8 },
+    AttachEnergy {
+        def_id: CardDefId,
+        slot: u8,
+    },
     /// Main: attach Tool `def_id` from hand to occupied board `slot`.
-    AttachTool { def_id: CardDefId, slot: u8 },
+    AttachTool {
+        def_id: CardDefId,
+        slot: u8,
+    },
     /// Main: play Item, Supporter, or Stadium `def_id` from hand.
-    PlayTrainer { def_id: CardDefId },
+    PlayTrainer {
+        def_id: CardDefId,
+    },
     /// Main: activate Ability on occupied board `slot`.
-    UseAbility { slot: u8 },
+    UseAbility {
+        slot: u8,
+    },
     /// Main: retreat own Active by promoting occupied own Bench `bench_slot`.
-    Retreat { bench_slot: u8 },
+    Retreat {
+        bench_slot: u8,
+    },
     /// Main: declare attack `attack_idx` (`0` or `1`) of own Active creature.
-    Attack { attack_idx: u8 },
+    Attack {
+        attack_idx: u8,
+    },
     /// Main: pass turn without attacking.
     EndTurn,
     /// Prompt: choose a board slot (promote after KO, switch target, snipe/counter target, energy discard host).
-    ChooseSlot { slot: u8 },
+    ChooseSlot {
+        slot: u8,
+    },
     /// Prompt: choose a `CardDefId` (deck search, top-deck peek, retreat energy payment, opponent energy discard).
-    ChooseCardDef { def_id: CardDefId },
+    ChooseCardDef {
+        def_id: CardDefId,
+    },
     /// Prompt: choose an optional count (e.g., bonus mulligan draws `0..=max`).
-    ChooseCount { count: u8 },
+    ChooseCount {
+        count: u8,
+    },
     /// Prompt: choose an observable prize pile position (`0..prizes_len`).
-    ChoosePrizeIndex { index: u8 },
+    ChoosePrizeIndex {
+        index: u8,
+    },
+    GuessHp {
+        hp: u16,
+    },
+    Mulligan,
+    ResolveTrigger {
+        slot: u8,
+        def_id: CardDefId,
+        subject_slot: u8,
+    },
+    ResolveEndEffect {
+        slot: u8,
+        def_id: CardDefId,
+        discard: bool,
+    },
 }
 
 /// Inline-buffered legal-action list: zero heap allocations up to 256 actions,
@@ -171,6 +216,7 @@ pub struct BoardSlotView {
     pub turn_entered: u16,
     pub ability_used_mask: u8,
     pub pending_effect_ko: bool,
+    pub moved_to_active_this_turn: bool,
     pub cant_evolve_this_turn: bool,
 }
 
@@ -208,12 +254,19 @@ pub struct PlayerView {
     pub ko_history: crate::SettledMainHistory,
     pub pending_attachment_hosts: Option<[u8; 9]>,
     pub pending_damage_allocation: Option<([u8; 9], u8)>,
+    pub pending_hit: Option<(crate::state::ChanceKind,u8,u8)>,
+    pub pending_end_effects: Vec<Action>,
+    pub slot_locks_and_attack_history: Vec<crate::SettledEffect>,
     pub second_attack_only: bool,
     pub stadium: Option<(CardDefId, Seat)>,
     /// Second half of a combined 2-card Stadium in play, if any.
     pub stadium_partner: Option<CardDefId>,
     /// First private pick during a paired deck search.
     pub own_selected_search_card: Option<CardDefId>,
+    pub group_selection: Vec<CardDefId>,
+    pub group_rounds_left: Option<u8>,
+    pub announced_species: Option<u16>,
+    pub own_guess_card: Option<CardDefId>,
     /// Known face-down prize positions, indexed by absolute owner seat.
     pub known_prizes: [Vec<(u8, CardDefId)>; 2],
     pub mixed_prize_groups: [Vec<MixedPrizeGroup<CardDefId>>; 2],
@@ -292,6 +345,9 @@ impl PlayerView {
                 h.write_bytes(&self.ko_history.ko_attack_traits[i].to_le_bytes());
             }
         }
+        if self.ko_history.played_supporter_traits != 0 {
+            h.write_bytes(&self.ko_history.played_supporter_traits.to_le_bytes());
+        }
         if let Some(ranks) = self.pending_attachment_hosts {
             h.write_u8(0xD8);
             h.write_bytes(&ranks);
@@ -300,6 +356,42 @@ impl PlayerView {
             h.write_u8(0xD7);
             h.write_bytes(&counts);
             h.write_u8(remaining);
+        }
+        if let Some((kind, source, target)) = self.pending_hit {
+            h.write_bytes(&[0xC1, kind as u8, source, target]);
+        }
+        for e in &self.slot_locks_and_attack_history {
+            h.write_bytes(&[
+                0xC3,
+                e.kind as u8,
+                e.subject_seat as u8,
+                e.subject_slot.unwrap_or(NONE_U8),
+                e.expiry_phase as u8,
+                e.source_slot.unwrap_or(NONE_U8),
+            ]);
+            h.write_u16(e.expiry_turn);
+            h.write_u16(e.param);
+            h.write_u16(e.extra);
+        }
+        for action in &self.pending_end_effects {
+            if let Action::ResolveTrigger {
+                slot,
+                def_id,
+                subject_slot,
+            } = *action
+            {
+                h.write_bytes(&[0xC4, slot, subject_slot]);
+                h.write_u16(def_id.0);
+            }
+            if let Action::ResolveEndEffect {
+                slot,
+                def_id,
+                discard,
+            } = *action
+            {
+                h.write_bytes(&[0xC2, slot, u8::from(discard)]);
+                h.write_u16(def_id.0);
+            }
         }
         if self.second_attack_only {
             h.write_u8(0xB4);
@@ -355,6 +447,7 @@ impl PlayerView {
                     if b.pending_effect_ko {
                         h.write_u8(0xD9);
                     }
+                    if b.moved_to_active_this_turn { h.write_u8(0xBB); }
                     if b.cant_evolve_this_turn {
                         h.write_u8(0xB5);
                     }
@@ -390,6 +483,22 @@ impl PlayerView {
         }
         if let Some(d) = self.own_selected_search_card {
             h.write_u8(0xAD);
+            h.write_u16(d.0);
+        }
+        if let Some(species) = self.announced_species {
+            h.write_u8(0xB6);
+            h.write_u16(species);
+        }
+        if self.group_rounds_left.is_some() || !self.group_selection.is_empty() {
+            h.write_u8(0xBE);
+            h.write_u8(self.group_rounds_left.unwrap_or(0));
+            h.write_u8(self.group_selection.len() as u8);
+            for id in &self.group_selection {
+                h.write_u16(id.0);
+            }
+        }
+        if let Some(d) = self.own_guess_card {
+            h.write_u8(0xB7);
             h.write_u16(d.0);
         }
         for (owner, prizes) in self.known_prizes.iter().enumerate().filter(|(_, p)| !p.is_empty()) {
@@ -488,7 +597,7 @@ impl MatchState {
         let own_revealed = if let Some(deck_owner) = self.active_deck_search_owner(spec, viewer) {
             self.pile_defs_sorted(spec, deck_pile(deck_owner))
         } else {
-            self.pile_defs_sorted(spec, reveal_pile(viewer))
+            self.pile_defs_sorted(spec, reveal_pile(self.public_look_owner(spec).unwrap_or(viewer)))
         };
 
         // Opponent hand: only expose cards explicitly revealed to viewer/public.
@@ -531,6 +640,7 @@ impl MatchState {
                         turn_entered: 0,
                         ability_used_mask: 0,
                         pending_effect_ko: false,
+                        moved_to_active_this_turn: false,
                         cant_evolve_this_turn: false,
                     });
                     continue;
@@ -568,6 +678,7 @@ impl MatchState {
                     turn_entered: s.turn_entered,
                     ability_used_mask: s.ability_used_mask,
                     pending_effect_ko: s.flags & crate::state::SLOT_EFFECT_KO != 0,
+                    moved_to_active_this_turn: s.flags & crate::state::SLOT_MOVED_TO_ACTIVE != 0,
                     cant_evolve_this_turn: (s.flags & crate::state::SLOT_CANT_EVOLVE_THIS_TURN) != 0,
                 });
             }
@@ -628,10 +739,21 @@ impl MatchState {
             ko_history: self.settled_main_history(),
             pending_attachment_hosts: self.pending_attachment_hosts(spec),
             pending_damage_allocation: self.pending_damage_allocation(spec),
+            pending_hit:self.pending_hit(spec),
+            slot_locks_and_attack_history: self.effect_descriptors().filter(|e| matches!(e.kind, crate::state::EffectKind::AttackHistory | crate::state::EffectKind::NoWeakness | crate::state::EffectKind::IncreaseDamageTaken | crate::state::EffectKind::PreventDamageAndEffectsFromFilter)).collect(),
+            pending_end_effects: if matches!(self.prompt_kind(),PromptKind::ChooseEndEffect | PromptKind::ChooseTrigger) {self.legal_actions(spec).as_slice().to_vec()} else {vec![]},
             second_attack_only: self.scratch[crate::state::SECOND_ATTACK_STATE] == 1,
             stadium,
             stadium_partner,
             own_selected_search_card: self.held_pair_card(spec, viewer).map(|c| spec.def_id_of(c)),
+            group_rounds_left: self.is_private_group_pick().then(|| { let f=self.top_frame().unwrap(); f.flags[6]-f.flags[5] }),
+            group_selection: {
+                let mut cards:Vec<_>=self.group_cards(viewer).map(|c| spec.def_id_of(c)).collect();
+                cards.sort_unstable();
+                cards
+            },
+            announced_species: self.announced_species(spec),
+            own_guess_card: self.pending_guess_card(spec).filter(|_| self.chooser() != viewer).map(|c| spec.def_id_of(c)),
             mixed_prize_groups: [Seat::P0, Seat::P1].map(|seat|
                 self.mixed_prize_groups(seat, viewer, |c| spec.def_id_of(c))),
             known_prize_groups: [Seat::P0, Seat::P1].map(|seat|
@@ -902,6 +1024,7 @@ pub struct VisibleBoardSlotRefs {
     pub turn_entered: u16,
     pub ability_used_mask: u8,
     pub pending_effect_ko: bool,
+    pub moved_to_active_this_turn: bool,
     pub cant_evolve_this_turn: bool,
 }
 
@@ -910,6 +1033,9 @@ pub struct VisibleBoardSlotRefs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VisibleCardRefs {
     pub own_selected_search_card: Option<VisibleCardRef>,
+    pub own_guess_card: Option<VisibleCardRef>,
+    pub group_selection: Vec<VisibleCardRef>,
+    pub group_rounds_left: Option<u8>,
     pub known_prizes: [Vec<(u8, VisibleCardRef)>; 2],
     pub mixed_prize_groups: [Vec<MixedPrizeGroup<VisibleCardRef>>; 2],
     pub known_prize_groups: [Vec<KnownCardGroup<VisibleCardRef>>; 2],
@@ -979,7 +1105,7 @@ impl MatchState {
         let revealed_deck_owner = self.active_deck_search_owner(spec, viewer);
         let own_revealed = match revealed_deck_owner {
             Some(deck_owner) => pile_refs(deck_pile(deck_owner), false),
-            None => pile_refs(reveal_pile(viewer), false),
+            None => pile_refs(reveal_pile(self.public_look_owner(spec).unwrap_or(viewer)), false),
         };
         let prompt_effect_source = self
             .prompt_effect_source()
@@ -1006,7 +1132,8 @@ impl MatchState {
                     turn_entered: 0,
                     ability_used_mask: 0,
                     pending_effect_ko: false,
-                    cant_evolve_this_turn: false,
+                    moved_to_active_this_turn: false,
+                        cant_evolve_this_turn: false,
                 });
                 continue;
             }
@@ -1042,7 +1169,8 @@ impl MatchState {
                 turn_entered: s.turn_entered,
                 ability_used_mask: s.ability_used_mask,
                 pending_effect_ko: s.flags & crate::state::SLOT_EFFECT_KO != 0,
-                cant_evolve_this_turn: (s.flags & crate::state::SLOT_CANT_EVOLVE_THIS_TURN) != 0,
+                moved_to_active_this_turn: s.flags & crate::state::SLOT_MOVED_TO_ACTIVE != 0,
+                    cant_evolve_this_turn: (s.flags & crate::state::SLOT_CANT_EVOLVE_THIS_TURN) != 0,
             });
         }
 
@@ -1058,7 +1186,14 @@ impl MatchState {
             .map(card_ref);
 
         VisibleCardRefs {
+            own_guess_card:self.pending_guess_card(spec).filter(|_|self.chooser()!=viewer).map(|c|card_ref(c.0)),
             own_selected_search_card: self.held_pair_card(spec, viewer).map(|c| card_ref(c.0)),
+            group_rounds_left: self.is_private_group_pick().then(|| { let f=self.top_frame().unwrap(); f.flags[6]-f.flags[5] }),
+            group_selection: {
+                let mut cards:Vec<_>=self.group_cards(viewer).map(|c| card_ref(c.0)).collect();
+                cards.sort_unstable();
+                cards
+            },
             mixed_prize_groups: [Seat::P0, Seat::P1].map(|seat|
                 self.mixed_prize_groups(seat, viewer, |c| card_ref(c.0))),
             known_prize_groups: [Seat::P0, Seat::P1].map(|seat|
@@ -1075,7 +1210,7 @@ impl MatchState {
             board,
             stadium,
             stadium_partner,
-            revealed_deck_owner,
+            revealed_deck_owner: revealed_deck_owner.or_else(||self.public_look_owner(spec)),
             prompt_effect_source,
             own_deck_len: self.piles[deck_pile(viewer)].len,
             own_prizes_len: self.piles[prize_pile(viewer)].len,

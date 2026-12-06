@@ -54,11 +54,18 @@ pub enum PickDest {
     AttachToHost = 10,
     /// Place the chosen hand card on the bottom of its zone owner's deck.
     ZoneOwnerDeckBottom = 11,
+    ZoneOwnerBench = 12,
+    ActorBenchAnyStage = 13,
+    /// Reveal the entire chosen group together, keeping the cards in hand.
+    RevealInHand = 14,
+    /// Commit the search, then choose a single legal host for every selected energy.
+    AttachAllToOneChosenSlot(BoardFilter) = 15,
 }
 
 /// Predicate over in-play board slots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BoardFilter {
+    Pred(u16),
     Any,
     ActiveOnly,
     BenchOnly,
@@ -104,6 +111,13 @@ pub enum BoardFilter {
     BasicWithTrait(u32),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Comparison {
+    Lt,
+    Eq,
+    Gt,
+}
+
 /// Pure boolean predicate checked both at legality time (`preconditions`) and runtime (`JumpIf`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Condition {
@@ -113,6 +127,30 @@ pub enum Condition {
     OwnActiveHasAbilityWithTrait(u32),
     AllOwnBoardMatch(BoardFilter),
     OwnActiveMatches(BoardFilter),
+    ActiveMatches {
+        seat: RelSeat,
+        filter: BoardFilter,
+    },
+    HostMatches(BoardFilter),
+    HostRemainingHpAtMost(u16),
+    HandSize {
+        seat: RelSeat,
+        cmp: Comparison,
+        n: u8,
+    },
+    HandSizesEqual,
+    SupporterPlayedThisTurn {
+        trait_mask: u32,
+    },
+    HostMovedToActiveThisTurn,
+    AttackUsedLastOwnTurn {
+        def: crate::CardDefId,
+        slot: u8,
+    },
+    AttackUnusedLastOwnTurn {
+        def: crate::CardDefId,
+        slot: u8,
+    },
     HostDamageCountersAtLeast(u8),
     HandSizeExactExcludingSelf(u8),
     /// The acting player's first turn (global turn one or two).
@@ -191,6 +229,10 @@ pub enum TriggerKind {
     /// Tool trigger: fires when host is Active and damaged by opponent's attack (even if KO'd).
     OnActiveDamagedByOppAttack = 4,
     OnMoveBenchToActive = 5,
+    OnMoveActiveToBench = 6,
+    OnOwnerAttachEnergyFromHand = 7,
+    OnHostKnockedOutByOppAttack = 8,
+    OnOwnerEndOfTurn = 9,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -208,6 +250,12 @@ pub enum DamageScale {
     OppActiveDamageCounters,
     BoardDamageCounters(RelSeat, BoardFilter),
     HandSize(RelSeat),
+    BoardEnergy {
+        seat: RelSeat,
+        filter: BoardFilter,
+        element: Option<Element>,
+    },
+    OppActiveRetreatCost,
     None,
     BoardCount(RelSeat, BoardFilter),
     ZoneCount(RelSeat, PickZone, CardFilter),
@@ -248,6 +296,55 @@ pub enum HostLockKind {
     OppOutgoingDamagePenalty(u16),
     PreventDamageFromBasic,
     PreventDamageFromEvolution,
+    PreventDamageAndEffectsFromFilter(BoardFilter),
+    NoWeakness,
+    IncreaseDamageTaken(u16),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AttackerAction {
+    KnockOut,
+    PlaceCounters(u8),
+    ApplyCondition(u8),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SlotTarget {
+    Host,
+    Selected,
+    OppActive,
+    TriggerSubject,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SlotAction {
+    Heal(u16),
+    ClearConditions,
+    DiscardTool,
+    DiscardEnergy { special_only: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HitKind {
+    Damage {
+        apply_wr: bool,
+        ignore_effects: bool,
+    },
+    Counters,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TargetedHits {
+    pub seat: RelSeat,
+    pub filter: BoardFilter,
+    pub picks: u8,
+    pub distinct: bool,
+    pub all_matching: bool,
+    pub per_slot_coin: bool,
+    pub base: u16,
+    pub per_unit: u16,
+    pub scale: DamageScale,
+    pub kind: HitKind,
 }
 
 /// Capability-checked flat bytecode instructions (zero heap allocation in execution).
@@ -290,6 +387,11 @@ pub enum Instr {
         reveal_public: bool,
         dest: PickDest,
     },
+    DiscardHandExactly { seat: RelSeat, count: u8 },
+    DiscardTopDeckCountMatching { seat: RelSeat, count: u8, filter: CardFilter },
+    RevealTopToBench { seat: RelSeat, look: u8, max: u8, filter: CardFilter },
+    DrawUntilScaledHandSize { base: u8, scale: DamageScale },
+    DrawUntilBoardCount { seat: RelSeat, filter: BoardFilter },
     DiscardHandDownTo {
         seat: RelSeat,
         target_size: u8,
@@ -318,6 +420,18 @@ pub enum Instr {
     /// Search the actor's deck for one evolution of its current host and evolve it immediately.
     SearchAndEvolveHostFromDeck,
     ClearHostConditions,
+    SwapHostWithDeckCard { filter: CardFilter },
+    GuessHiddenStat,
+    CopyOppAttack {filter:BoardFilter},
+    CopyLastDiscardedAttack {filter:CardFilter},
+    ApplySlotLock { target: SlotTarget, kind: HostLockKind, turns_ahead: u8 },
+    TargetedHits(TargetedHits),
+    SearchEvolution { target: BoardFilter, card: CardFilter, ignore_timing: bool, chain_stage2: bool },
+    MoveEnergyBetween { src: BoardFilter, dst: BoardFilter, energy: CardFilter, max: u8 },
+    SlotOp { target: SlotTarget, action: SlotAction },
+    BounceSlots { seat: RelSeat, filter: BoardFilter, count: u8, all_except_chosen: bool, to_deck: bool },
+    ActOnAttacker { action: AttackerAction },
+    SearchDeckTripleToHand { filters: [CardFilter; 3] },
     SearchDeckPairToHand {
         first: CardFilter,
         second: CardFilter,
@@ -603,7 +717,7 @@ pub enum Instr {
 
 impl Instr {
     /// Number of distinct opcodes; every `opcode_id()` is `< OPCODE_COUNT`.
-    pub const OPCODE_COUNT: u8 = 83;
+    pub const OPCODE_COUNT: u8 = 100;
 
     /// Dense opcode index (`0..OPCODE_COUNT`) for op-saturation tracking.
     pub const fn opcode_id(&self) -> u8 {
@@ -683,6 +797,23 @@ impl Instr {
             Self::HealBoardFiltered { .. } => 72,
             Self::SearchAndEvolveFromDeck => 73,
             Self::SearchDeckPairToHand { .. } => 74,
+            Self::SearchDeckTripleToHand { .. } => 83,
+            Self::SwapHostWithDeckCard { .. } => 88,
+            Self::GuessHiddenStat => 87,
+            Self::CopyOppAttack {..} => 96,
+            Self::CopyLastDiscardedAttack {..} => 97,
+            Self::ApplySlotLock { .. } => 95,
+            Self::TargetedHits(_) => 94,
+            Self::SearchEvolution { .. } => 92,
+            Self::MoveEnergyBetween { .. } => 93,
+            Self::SlotOp { .. } => 90,
+            Self::BounceSlots { .. } => 91,
+            Self::ActOnAttacker { .. } => 89,
+            Self::DiscardHandExactly { .. } => 84,
+            Self::DiscardTopDeckCountMatching { .. } => 85,
+            Self::RevealTopToBench { .. } => 98,
+            Self::DrawUntilScaledHandSize { .. } => 99,
+            Self::DrawUntilBoardCount { .. } => 86,
             Self::CopyOppActiveAttackIfTera => 75,
             Self::EndTurnAfterEffect => 76,
             Self::HealActivePerDiscardedCopy { .. } => 77,
@@ -698,9 +829,15 @@ impl Instr {
     pub const fn visibility(&self) -> Visibility {
         match self {
             Self::SearchAndEvolveFromDeck
+            | Self::SearchEvolution { .. }
             | Self::SearchAndEvolveHostFromDeck
             | Self::SearchAttachToChosenBoard { .. }
+            | Self::SwapHostWithDeckCard { .. }
+            | Self::GuessHiddenStat
+            | Self::SearchDeckTripleToHand { .. }
             | Self::SearchDeckPairToHand { .. }
+            | Self::DiscardHandExactly { .. }
+            | Self::DrawUntilBoardCount { .. } | Self::DrawUntilScaledHandSize { .. } | Self::RevealTopToBench { .. }
             | Self::DiscardHandDownTo { .. }
             | Self::TopDeckPick { .. }
             | Self::ReplacePrizesFromDeck
@@ -709,8 +846,10 @@ impl Instr {
             | Self::Draw { .. }
             | Self::DrawUntilHandSize { .. }
             | Self::TopDeckSplit { .. } => Visibility::Hidden,
+            Self::TargetedHits(TargetedHits { scale: DamageScale::ZoneCount(_, PickZone::Deck | PickZone::Hand, _), .. }) |
             Self::DealScaledDamageOpts { scale: DamageScale::ZoneCount(_, PickZone::Deck | PickZone::Hand, _), .. } |
             Self::DealScaledDamage { scale: DamageScale::ZoneCount(_, PickZone::Deck | PickZone::Hand, _), .. } => Visibility::Hidden,
+            Self::PickFromZone { dest: PickDest::RevealInHand | PickDest::AttachAllToOneChosenSlot(_), .. } => Visibility::Hidden,
             Self::PickFromZone {
                 src: PickZone::Deck,
                 reveal_public: false,
