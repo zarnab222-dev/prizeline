@@ -2013,12 +2013,12 @@ mod tests {
             corpus.write_u64(*full);
             corpus.write_u64(*strategic);
         }
-        // Re-pinned after `infoset_hash` covered viewer-known deck tops and legacy
-        // `SearchDeckToHand`/`SearchDeckToBench` `own_deck_known_multiset` (the test
-        // policy keys on `infoset_hash`); micro-oracle differential parity remains 100%.
+        // Re-pinned after `infoset_hash` covered viewer-known deck bottom groups/singletons
+        // and 1-card deck shuffles preserved exact visibility (the test policy keys on
+        // `infoset_hash`); micro-oracle differential parity remains 100%.
         assert_eq!(
             corpus.finish(),
-            12_278_947_095_535_817_536u64,
+            1_436_493_131_832_768_339u64,
             "pinned 32-episode replay digest"
         );
 

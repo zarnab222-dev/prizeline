@@ -1073,14 +1073,20 @@ impl MatchState {
                 }
                 Instr::ShuffleHandToBottomDeck { seat } => {
                     let target = resolve_seat(actor, seat);
-                    let is_singleton = self.piles[hand_pile(target)].len == 1;
+                    let hand = hand_pile(target);
+                    let opp_known = REVEAL_PUBLIC | reveal_bit_for(target.opponent());
+                    let mut all_known_to_opp = self.piles[hand].len > 0;
+                    let mut scan = self.piles[hand].head;
+                    while scan != NONE_U8 {
+                        if (self.cards[scan as usize].reveal_mask & opp_known) == 0 {
+                            all_known_to_opp = false;
+                            break;
+                        }
+                        scan = self.cards[scan as usize].next;
+                    }
+                    let pub_bit = if all_known_to_opp { REVEAL_PUBLIC } else { 0 };
                     let mut moved = 0u8;
-                    while let Some(cid) = self.pop_pile_front(hand_pile(target)) {
-                        let pub_bit = if is_singleton {
-                            self.cards[cid.0 as usize].reveal_mask & REVEAL_PUBLIC
-                        } else {
-                            0
-                        };
+                    while let Some(cid) = self.pop_pile_front(hand) {
                         self.push_pile_back(
                             shuffle_buf_pile(target),
                             cid,
@@ -1507,20 +1513,22 @@ impl MatchState {
                             break;
                         };
                         // Keep the held cards in their original deck order so the
-                        // unpicked rest returns to the bottom unchanged.
+                        // unpicked rest returns to the bottom unchanged. Preserve public
+                        // visibility on cards that were already publicly known on deck.
+                        let cur_pub = self.cards[card.0 as usize].reveal_mask & REVEAL_PUBLIC;
                         if from_bottom {
                             self.push_pile_front(
                                 reveal_pile(actor),
                                 card,
                                 Zone::TempReveal,
-                                reveal_bit_for(actor),
+                                reveal_bit_for(actor) | cur_pub,
                             );
                         } else {
                             self.push_pile_back(
                                 reveal_pile(actor),
                                 card,
                                 Zone::TempReveal,
-                                reveal_bit_for(actor),
+                                reveal_bit_for(actor) | cur_pub,
                             );
                         }
                     }
@@ -3598,11 +3606,26 @@ impl MatchState {
                 let target = Seat::from_u8(frame_copy.flags[4]);
                 let buf = shuffle_buf_pile(target);
                 let buf_len = self.piles[buf].len;
+                let opp_known = REVEAL_PUBLIC | reveal_bit_for(target.opponent());
+                let mut all_known_to_opp = buf_len > 0;
+                let mut scan = self.piles[buf].head;
+                while scan != NONE_U8 {
+                    if (self.cards[scan as usize].reveal_mask & opp_known) == 0 {
+                        all_known_to_opp = false;
+                        break;
+                    }
+                    scan = self.cards[scan as usize].next;
+                }
                 if buf_len > 1 {
                     self.shuffle_pile(buf, Zone::TempReveal, RngDomain::DeckShuffle);
                 }
                 let next_group = if buf_len > 1 {
-                    self.next_deck_bottom_group_id(target)
+                    let id = self.next_deck_bottom_group_id(target);
+                    if all_known_to_opp {
+                        id | crate::state::BOTTOM_GROUP_PUBLIC
+                    } else {
+                        id
+                    }
                 } else {
                     0
                 };
@@ -3610,7 +3633,10 @@ impl MatchState {
                     let cur_mask = self.cards[cid.0 as usize].reveal_mask;
                     let mut out_mask = crate::state::REVEAL_OWNER_KNOWN_NOT_PRIZE;
                     if buf_len == 1 {
-                        out_mask |= reveal_bit_for(target) | (cur_mask & REVEAL_PUBLIC);
+                        out_mask |= reveal_bit_for(target);
+                        if all_known_to_opp || (cur_mask & REVEAL_PUBLIC) != 0 {
+                            out_mask |= REVEAL_PUBLIC;
+                        }
                     }
                     self.cards[cid.0 as usize].flags = next_group;
                     self.push_pile_back(deck_pile(target), cid, Zone::Deck, out_mask);
@@ -3695,11 +3721,12 @@ impl MatchState {
                     moved_to_buf = moved_to_buf.saturating_add(1);
                 }
                 TopDeckRest::Bottom | TopDeckRest::ShuffleIntoDeck => {
+                    let cur_pub = self.cards[card.0 as usize].reveal_mask & REVEAL_PUBLIC;
                     self.push_pile_back(
                         deck_pile(actor),
                         card,
                         Zone::Deck,
-                        reveal_bit_for(actor),
+                        reveal_bit_for(actor) | cur_pub,
                     );
                 }
             }
@@ -10217,6 +10244,121 @@ mod tests {
             let g_hand = &order[n - 2..n];
             assert!(g2.contains(&c2) && g2.contains(&c3), "removing separator must not merge bottom groups");
             assert!(g_hand.contains(&h1) && g_hand.contains(&h2), "later hand bottom group stays distinct");
+        }
+        // Verify Astra's 5 v5 synthetic probes:
+        // (1) TopDeckPick(look=1) preserves REVEAL_PUBLIC on declined bottomed top card.
+        let mut st_pub_top = st_two.snapshot();
+        let top_c = st_pub_top.piles[deck_pile(Seat::P0)].head;
+        st_pub_top.cards[top_c as usize].reveal_mask |= REVEAL_PUBLIC;
+        let spec_look1 = expansion_spec(vec![Instr::TopDeckPick {
+            look: 1,
+            min: 0,
+            max: 1,
+            filter: CardFilter::BasicEnergy,
+            reveal_public: false,
+            rest_dest: TopDeckRest::ShuffleToBottom,
+            dest: PickDest::ActorHand,
+        }]);
+        run_main_program(&mut st_pub_top, &spec_look1);
+        st_pub_top.apply_action(&spec_look1, Action::Done).unwrap();
+        for seed in 0..=5u64 {
+            let res = st_pub_top.clone_with_permuted_hidden(&spec_look1, Seat::P1, seed);
+            assert_eq!(res.piles[deck_pile(Seat::P0)].tail, top_c, "publicly known top card stays fixed for opp after look=1 decline");
+        }
+        // (2) Singleton revealed via RevealOppHand (seat bit, not REVEAL_PUBLIC) stays fixed for opp after bottoming.
+        let mut st_rev_hand = st_two.snapshot();
+        while let Some(c) = st_rev_hand.pop_pile_front(hand_pile(Seat::P1)) {
+            st_rev_hand.push_pile_back(discard_pile(Seat::P1), c, Zone::Discard, REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1);
+        }
+        let p1_sole = st_rev_hand.pop_pile_front(deck_pile(Seat::P1)).unwrap();
+        st_rev_hand.push_pile_back(hand_pile(Seat::P1), p1_sole, Zone::Hand, reveal_bit_for(Seat::P1));
+        let spec_rev_sh = expansion_spec(vec![
+            Instr::RevealOppHand { active: true },
+            Instr::ShuffleHandToBottomDeck { seat: RelSeat::Opponent },
+            Instr::RevealOppHand { active: false },
+        ]);
+        run_main_program(&mut st_rev_hand, &spec_rev_sh);
+        st_rev_hand.apply_chance(&spec_rev_sh, 0).unwrap();
+        for seed in 0..=5u64 {
+            let res = st_rev_hand.clone_with_permuted_hidden(&spec_rev_sh, Seat::P0, seed);
+            assert_eq!(res.piles[deck_pile(Seat::P1)].tail, p1_sole.0, "RevealOppHand singleton stays fixed for opp");
+        }
+        // (3) Publicly revealed 2-card hand shuffled to bottom stays as a known bottom pair for opp too.
+        let mut st_pub2 = st_two.snapshot();
+        while let Some(c) = st_pub2.pop_pile_front(hand_pile(Seat::P0)) {
+            st_pub2.push_pile_back(discard_pile(Seat::P0), c, Zone::Discard, REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1);
+        }
+        let pa = st_pub2.pop_pile_front(deck_pile(Seat::P0)).unwrap();
+        let pb = st_pub2.pop_pile_front(deck_pile(Seat::P0)).unwrap();
+        st_pub2.push_pile_back(hand_pile(Seat::P0), pa, Zone::Hand, REVEAL_PUBLIC | reveal_bit_for(Seat::P0));
+        st_pub2.push_pile_back(hand_pile(Seat::P0), pb, Zone::Hand, REVEAL_PUBLIC | reveal_bit_for(Seat::P0));
+        run_main_program(&mut st_pub2, &spec_sh);
+        st_pub2.apply_chance(&spec_sh, 0).unwrap();
+        for seed in 0..=8u64 {
+            let res = st_pub2.clone_with_permuted_hidden(&spec_sh, Seat::P1, seed);
+            let mut order = [CardId(0); MAX_CARDS];
+            let n = res.collect_pile(deck_pile(Seat::P0), &mut order);
+            let bot = &order[n - 2..n];
+            assert!(bot.contains(&pa) && bot.contains(&pb), "public 2-card hand stays as opp-known bottom pair");
+        }
+        // (4) Distinct owner-known bottom groups produce distinct owner infoset_hash, while internal order is hidden.
+        let mut st_info_a = st_two.snapshot();
+        let mut st_info_b = st_two.snapshot();
+        let n_cur = st_info_a.piles[deck_pile(Seat::P0)].len;
+        assert!(n_cur >= 4);
+        // Flip the last two cards (same bottom group) on st_info_a -> identical owner infoset_hash!
+        let last1 = st_info_a.pop_pile_back(deck_pile(Seat::P0)).unwrap();
+        let last2 = st_info_a.pop_pile_back(deck_pile(Seat::P0)).unwrap();
+        let gflag = st_info_a.cards[last1.0 as usize].flags;
+        let m1 = st_info_a.cards[last1.0 as usize].reveal_mask;
+        let m2 = st_info_a.cards[last2.0 as usize].reveal_mask;
+        st_info_a.cards[last1.0 as usize].flags = gflag;
+        st_info_a.cards[last2.0 as usize].flags = gflag;
+        st_info_a.push_pile_back(deck_pile(Seat::P0), last1, Zone::Deck, m1);
+        st_info_a.push_pile_back(deck_pile(Seat::P0), last2, Zone::Deck, m2);
+        assert_eq!(
+            st_info_a.player_view(&spec_s, Seat::P0).infoset_hash(),
+            st_info_b.player_view(&spec_s, Seat::P0).infoset_hash(),
+            "internal order within a bottom group must not leak into infoset_hash"
+        );
+        // Swap one card of the bottom group with an upper-deck card of different CardDefId -> distinct infoset_hash!
+        let mut diff_upper = None;
+        let mut cur = st_info_b.piles[deck_pile(Seat::P0)].head;
+        let bot_def = spec_s.def_id_of(last1);
+        while cur != NONE_U8 {
+            if st_info_b.cards[cur as usize].flags == 0 && spec_s.def_id_of(CardId(cur)) != bot_def {
+                diff_upper = Some(CardId(cur));
+                break;
+            }
+            cur = st_info_b.cards[cur as usize].next;
+        }
+        if let Some(u_card) = diff_upper {
+            let b_card = st_info_b.pop_pile_back(deck_pile(Seat::P0)).unwrap();
+            let bf = st_info_b.cards[b_card.0 as usize].flags;
+            let bm = st_info_b.cards[b_card.0 as usize].reveal_mask;
+            st_info_b.remove_from_pile(deck_pile(Seat::P0), u_card);
+            st_info_b.cards[b_card.0 as usize].flags = 0;
+            st_info_b.push_pile_front(deck_pile(Seat::P0), b_card, Zone::Deck, 0);
+            st_info_b.cards[u_card.0 as usize].flags = bf;
+            st_info_b.push_pile_back(deck_pile(Seat::P0), u_card, Zone::Deck, bm);
+            assert_ne!(
+                st_info_a.player_view(&spec_s, Seat::P0).infoset_hash(),
+                st_info_b.player_view(&spec_s, Seat::P0).infoset_hash(),
+                "distinct owner-known bottom group multisets must have distinct owner infoset_hash"
+            );
+        }
+        // (5) Full shuffle of a 1-card deck preserves exact public visibility.
+        let mut st_one = st_two.snapshot();
+        while st_one.piles[deck_pile(Seat::P0)].len > 1 {
+            let c = st_one.pop_pile_front(deck_pile(Seat::P0)).unwrap();
+            st_one.push_pile_back(discard_pile(Seat::P0), c, Zone::Discard, REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1);
+        }
+        let sole_deck_card = CardId(st_one.piles[deck_pile(Seat::P0)].head);
+        st_one.cards[sole_deck_card.0 as usize].reveal_mask |= REVEAL_PUBLIC;
+        st_one.shuffle_pile(deck_pile(Seat::P0), Zone::Deck, RngDomain::DeckShuffle);
+        for seed in 0..=5u64 {
+            let res = st_one.clone_with_permuted_hidden(&spec_s, Seat::P1, seed);
+            assert_eq!(res.piles[deck_pile(Seat::P0)].head, sole_deck_card.0, "1-card deck shuffle preserves exact visibility");
         }
         assert_opp_noninterference(&st_two, &spec_s, Seat::P1);
         st_two.verify_invariants().unwrap();

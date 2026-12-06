@@ -75,6 +75,12 @@ pub const REVEAL_KNOWN_NOT_PRIZE: u8 = 1 << 4;
 /// or enforced when resampling from opponent's perspective.
 pub const REVEAL_OWNER_KNOWN_NOT_PRIZE: u8 = 1 << 5;
 
+/// Bits `0..=5` of `CardRow8::flags` hold a per-deck nonzero bottom-shuffle group ID (`1..=63`)
+/// while the card sits in `Zone::Deck`; bit `7` marks groups whose full multiset is also known
+/// to the opponent (e.g. a publicly revealed hand shuffled to the bottom). Always `0` outside `Deck`.
+pub(crate) const BOTTOM_GROUP_ID_MASK: u8 = 0x3F;
+pub(crate) const BOTTOM_GROUP_PUBLIC: u8 = 1 << 7;
+
 /// Public event kinds stored in `MatchState::events`.
 pub const PUB_EVENT_SEARCH_REVEAL: u8 = 1;
 pub const PUB_EVENT_MULLIGAN_REVEAL: u8 = 2;
@@ -795,16 +801,16 @@ impl MatchState {
         n
     }
 
-    /// Allocate a fresh nonzero owner-private bottom-group ID unused in `deck_pile(seat)`.
-    /// Because a deck holds at most 60 cards, `1..=255` always has an unused ID.
+    /// Allocate a fresh nonzero bottom-group ID (`1..=63`) unused in `deck_pile(seat)`.
+    /// Because a deck holds at most 60 cards, at most 30 multi-card groups can coexist.
     pub(crate) fn next_deck_bottom_group_id(&self, seat: Seat) -> u8 {
-        let mut used = [false; 256];
+        let mut used = [false; 64];
         let mut cur = self.piles[deck_pile(seat)].head;
         while cur != NONE_U8 {
-            used[self.cards[cur as usize].flags as usize] = true;
+            used[(self.cards[cur as usize].flags & BOTTOM_GROUP_ID_MASK) as usize] = true;
             cur = self.cards[cur as usize].next;
         }
-        (1u8..=u8::MAX)
+        (1u8..=BOTTOM_GROUP_ID_MASK)
             .find(|&id| !used[id as usize])
             .expect("deck has at most 60 cards")
     }
@@ -814,10 +820,19 @@ impl MatchState {
         let len = self.piles[pile_idx].len as usize;
         if len <= 1 {
             if let Some(cid) = self.pop_pile_front(pile_idx) {
-                if zone == Zone::Deck {
+                let keep_mask = if zone == Zone::Deck {
                     self.cards[cid.0 as usize].flags = 0;
-                }
-                self.push_pile_back(pile_idx, cid, zone, 0);
+                    // Shuffling a 1-card deck has a unique ordering; preserve exact visibility.
+                    self.cards[cid.0 as usize].reveal_mask
+                        & (REVEAL_PUBLIC
+                            | REVEAL_P0
+                            | REVEAL_P1
+                            | REVEAL_KNOWN_NOT_PRIZE
+                            | REVEAL_OWNER_KNOWN_NOT_PRIZE)
+                } else {
+                    0
+                };
+                self.push_pile_back(pile_idx, cid, zone, keep_mask);
             }
             return;
         }
@@ -854,6 +869,12 @@ impl MatchState {
                 let was_public = (row.reveal_mask & REVEAL_PUBLIC) != 0;
                 row.reveal_mask &= !(REVEAL_PUBLIC | opp_bit);
                 if was_public && self.header.turn > 0 {
+                    row.reveal_mask |= REVEAL_KNOWN_NOT_PRIZE;
+                }
+            }
+            if (row.flags & BOTTOM_GROUP_PUBLIC) != 0 {
+                row.flags &= !BOTTOM_GROUP_PUBLIC;
+                if self.header.turn > 0 {
                     row.reveal_mask |= REVEAL_KNOWN_NOT_PRIZE;
                 }
             }
@@ -2304,12 +2325,13 @@ impl MatchState {
                 positions[n] = (card, mask, btag);
                 n += 1;
                 if mask & known_mask == 0 {
-                    if zone == Zone::Deck
-                        && self.cards[card.0 as usize].owner == viewer as u8
-                        && btag != 0
-                    {
+                    let is_known_bottom = zone == Zone::Deck
+                        && (btag & BOTTOM_GROUP_ID_MASK) != 0
+                        && (self.cards[card.0 as usize].owner == viewer as u8
+                            || (btag & BOTTOM_GROUP_PUBLIC) != 0);
+                    if is_known_bottom {
                         bottom_hidden[n_bottom] = card;
-                        bottom_tags[n_bottom] = btag;
+                        bottom_tags[n_bottom] = btag & BOTTOM_GROUP_ID_MASK;
                         bottom_pos[n_bottom] = n - 1;
                         n_bottom += 1;
                     } else {
@@ -2578,10 +2600,11 @@ impl MatchState {
         for (i, &(pile, zone)) in piles.iter().enumerate() {
             for &(original, mask, bgroup) in &positions[start..ends[i]] {
                 let (card, out_mask, out_group) = if mask & known_mask == 0 {
-                    let is_own_bottom = zone == Zone::Deck
-                        && self.cards[original.0 as usize].owner == viewer as u8
-                        && bgroup != 0;
-                    if is_own_bottom {
+                    let is_known_bottom = zone == Zone::Deck
+                        && (bgroup & BOTTOM_GROUP_ID_MASK) != 0
+                        && (self.cards[original.0 as usize].owner == viewer as u8
+                            || (bgroup & BOTTOM_GROUP_PUBLIC) != 0);
+                    if is_known_bottom {
                         let c = *bottom_replacements
                             .next()
                             .expect("one replacement per known-bottom position");

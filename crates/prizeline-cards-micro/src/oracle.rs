@@ -211,7 +211,9 @@ impl ReferenceOracle {
             expected, got,
             "oracle deck multiset mismatch after shuffle for {seat:?}"
         );
-        self.deck_known[seat as usize] = vec![false; new_order.len()];
+        if new_order.len() > 1 {
+            self.deck_known[seat as usize] = vec![false; new_order.len()];
+        }
         self.deck[seat as usize] = new_order;
     }
 
@@ -230,6 +232,23 @@ impl ReferenceOracle {
             .zip(&self.deck_known[owner as usize])
             .take_while(|(_, known)| **known)
             .map(|(&d, _)| d)
+            .collect()
+    }
+
+    fn deck_known_bottom_groups(&self, owner: Seat, viewer: Seat) -> Vec<(u8, Vec<CardDefId>)> {
+        if owner != viewer {
+            return Vec::new();
+        }
+        let prefix = self.deck_known[owner as usize]
+            .iter()
+            .take_while(|&&known| known)
+            .count();
+        self.deck[owner as usize]
+            .iter()
+            .zip(&self.deck_known[owner as usize])
+            .enumerate()
+            .skip(prefix)
+            .filter_map(|(pos, (&d, &known))| known.then_some((pos as u8, vec![d])))
             .collect()
     }
 
@@ -697,6 +716,7 @@ impl ReferenceOracle {
                 Vec::new()
             },
             own_pending_top: Vec::new(),
+            own_deck_known_bottom_groups: self.deck_known_bottom_groups(viewer, viewer),
             own_prizes_len: self.prizes[viewer as usize].len() as u8,
             own_discard,
             own_lost,
@@ -705,6 +725,7 @@ impl ReferenceOracle {
             opp_revealed_hand,
             opp_deck_len: self.deck[opp as usize].len() as u8,
             opp_deck_known_top: self.deck_known_top(opp, viewer),
+            opp_deck_known_bottom_groups: self.deck_known_bottom_groups(opp, viewer),
             opp_prizes_len: self.prizes[opp as usize].len() as u8,
             opp_discard,
             opp_lost,
