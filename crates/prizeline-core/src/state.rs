@@ -82,6 +82,9 @@ pub const REVEAL_OWNER_KNOWN_NOT_PRIZE: u8 = 1 << 5;
 pub(crate) const BOTTOM_GROUP_ID_MASK: u8 = 0x3F;
 pub(crate) const BOTTOM_GROUP_MEMBER_PUBLIC: u8 = 1 << 6;
 pub(crate) const BOTTOM_GROUP_PUBLIC: u8 = 1 << 7;
+/// Temporary marker on `Zone::Hand` / `Zone::TempReveal` during a partial-public
+/// `TopDeckPick`/`BottomDeckPick` prompt (`gid == 0`, disjoint from any deck bottom group).
+pub(crate) const SPLIT_PARTIAL_PUBLIC: u8 = BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC;
 
 /// Public event kinds stored in `MatchState::events`.
 pub const PUB_EVENT_SEARCH_REVEAL: u8 = 1;
@@ -895,53 +898,89 @@ impl MatchState {
         }
     }
 
-    /// Consume one matching `BOTTOM_GROUP_MEMBER_PUBLIC` mark when a non-marked duplicate
-    /// from the same partial bottom group is publicly discarded from deck, so physical copy
-    /// order never leaks into `opp_deck_known_bottom_groups` or prize-exclusion support.
+    /// Consume one matching `BOTTOM_GROUP_MEMBER_PUBLIC` or `REVEAL_KNOWN_NOT_PRIZE` mark
+    /// when a non-marked duplicate leaves `deck_pile(seat)` into a public zone, so physical
+    /// copy order never leaks into `opp_deck_known_bottom_groups` or prize-exclusion support.
     pub(crate) fn on_public_deck_pop(&mut self, spec: &MatchSpec, seat: Seat, cid: CardId) {
         let flags = self.cards[cid.0 as usize].flags;
+        let popped_mask = self.cards[cid.0 as usize].reveal_mask;
         let gid = flags & BOTTOM_GROUP_ID_MASK;
-        if gid == 0 || (flags & (BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC)) != 0 {
-            return;
-        }
-        let popped_np = self.cards[cid.0 as usize].reveal_mask & REVEAL_KNOWN_NOT_PRIZE;
+        let popped_np = popped_mask & REVEAL_KNOWN_NOT_PRIZE;
         let target_def = spec.def_id_of(cid);
-        let mut cur = self.piles[deck_pile(seat)].head;
-        while cur != NONE_U8 {
-            let row = &mut self.cards[cur as usize];
-            if (row.flags & BOTTOM_GROUP_ID_MASK) == gid
-                && (row.flags & BOTTOM_GROUP_MEMBER_PUBLIC) != 0
-                && spec.def_id_of(CardId(cur)) == target_def
-            {
-                row.flags &= !BOTTOM_GROUP_MEMBER_PUBLIC;
-                row.reveal_mask = (row.reveal_mask & !REVEAL_KNOWN_NOT_PRIZE) | popped_np;
-                break;
+        if gid != 0 && (flags & (BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC)) == 0 {
+            let mut cur = self.piles[deck_pile(seat)].head;
+            while cur != NONE_U8 {
+                let row = &mut self.cards[cur as usize];
+                if (row.flags & BOTTOM_GROUP_ID_MASK) == gid
+                    && (row.flags & BOTTOM_GROUP_MEMBER_PUBLIC) != 0
+                    && spec.def_id_of(CardId(cur)) == target_def
+                {
+                    row.flags &= !BOTTOM_GROUP_MEMBER_PUBLIC;
+                    row.reveal_mask = (row.reveal_mask & !REVEAL_KNOWN_NOT_PRIZE) | popped_np;
+                    return;
+                }
+                cur = row.next;
             }
-            cur = row.next;
+        }
+        let opp_bit = reveal_bit_for(seat.opponent());
+        let pub_bits = REVEAL_PUBLIC | opp_bit;
+        if (flags & (BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC)) == 0
+            && (popped_mask & pub_bits) == 0
+            && popped_np == 0
+        {
+            let mut cur = self.piles[deck_pile(seat)].head;
+            while cur != NONE_U8 {
+                let row = &mut self.cards[cur as usize];
+                if (row.flags & (BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC)) == 0
+                    && (row.reveal_mask & pub_bits) == 0
+                    && (row.reveal_mask & REVEAL_KNOWN_NOT_PRIZE) != 0
+                    && spec.def_id_of(CardId(cur)) == target_def
+                {
+                    row.reveal_mask &= !REVEAL_KNOWN_NOT_PRIZE;
+                    break;
+                }
+                cur = row.next;
+            }
         }
     }
 
-    /// Consume one matching `REVEAL_PUBLIC` mark from another copy of the same `def_id`
-    /// in `hand_pile(seat)` when an unrevealed duplicate leaves hand into a public zone,
-    /// so physical hand order never leaks into `opp_revealed_hand` or prize support.
+    /// Consume one matching opponent-visible or `REVEAL_KNOWN_NOT_PRIZE` mark from another
+    /// copy of the same `def_id` in `hand_pile(seat)` when an unrevealed duplicate leaves hand
+    /// into a public zone, so physical hand order never leaks into `opp_revealed_hand` or
+    /// prize support.
     pub(crate) fn on_public_hand_pop(&mut self, spec: &MatchSpec, seat: Seat, cid: CardId) {
         let popped_mask = self.cards[cid.0 as usize].reveal_mask;
-        if (popped_mask & REVEAL_PUBLIC) != 0 {
-            return;
-        }
+        let opp_bit = reveal_bit_for(seat.opponent());
+        let pub_bits = REVEAL_PUBLIC | opp_bit;
         let popped_np = popped_mask & REVEAL_KNOWN_NOT_PRIZE;
         let target_def = spec.def_id_of(cid);
-        let mut cur = self.piles[hand_pile(seat)].head;
-        while cur != NONE_U8 {
-            let row = &mut self.cards[cur as usize];
-            if (row.reveal_mask & REVEAL_PUBLIC) != 0
-                && spec.def_id_of(CardId(cur)) == target_def
-            {
-                row.reveal_mask &= !REVEAL_PUBLIC;
-                row.reveal_mask = (row.reveal_mask & !REVEAL_KNOWN_NOT_PRIZE) | popped_np;
-                break;
+        if (popped_mask & pub_bits) == 0 {
+            let mut cur = self.piles[hand_pile(seat)].head;
+            while cur != NONE_U8 {
+                let row = &mut self.cards[cur as usize];
+                if (row.reveal_mask & pub_bits) != 0
+                    && spec.def_id_of(CardId(cur)) == target_def
+                {
+                    row.reveal_mask &= !pub_bits;
+                    row.reveal_mask = (row.reveal_mask & !REVEAL_KNOWN_NOT_PRIZE) | popped_np;
+                    return;
+                }
+                cur = row.next;
             }
-            cur = row.next;
+            if popped_np == 0 {
+                let mut cur = self.piles[hand_pile(seat)].head;
+                while cur != NONE_U8 {
+                    let row = &mut self.cards[cur as usize];
+                    if (row.reveal_mask & pub_bits) == 0
+                        && (row.reveal_mask & REVEAL_KNOWN_NOT_PRIZE) != 0
+                        && spec.def_id_of(CardId(cur)) == target_def
+                    {
+                        row.reveal_mask &= !REVEAL_KNOWN_NOT_PRIZE;
+                        break;
+                    }
+                    cur = row.next;
+                }
+            }
         }
     }
 
@@ -2428,6 +2467,7 @@ impl MatchState {
         let mut bottom_pos = [0usize; MAX_CARDS];
         let mut n_bottom = 0usize;
         let mut split_hidden = [CardId(0); MAX_CARDS];
+        let mut split_is_hand = [false; MAX_CARDS];
         let mut n_split = 0usize;
         let mut positions = [(CardId(0), 0u8, 0u8); MAX_CARDS];
         let mut ends = [0; MAX_PILES];
@@ -2455,6 +2495,7 @@ impl MatchState {
                         n_bottom += 1;
                     } else if is_public_split {
                         split_hidden[n_split] = card;
+                        split_is_hand[n_split] = zone == Zone::Hand;
                         n_split += 1;
                     } else if zone == Zone::Deck
                         && self.cards[card.0 as usize].owner != viewer as u8
@@ -2474,13 +2515,68 @@ impl MatchState {
         }
         if n_split > 1 {
             split_hidden[..n_split].sort_unstable_by_key(|&c| (spec.def_id_of(c), c.0));
-            deterministic_shuffle(
-                &mut split_hidden[..n_split],
-                perm_seed.wrapping_add(11),
-                0xDEAD_BEEF,
-                RngDomain::DeckShuffle,
-                ctr,
-            );
+            let n_hand_slots = split_is_hand[..n_split].iter().filter(|&&h| h).count();
+            if n_hand_slots > 0
+                && let Some((filter, source_species)) =
+                    self.active_top_deck_pick_filter(spec, viewer.opponent())
+                && filter != crate::CardFilter::Any
+            {
+                let mut elig = [CardId(0); MAX_CARDS];
+                let mut inelig = [CardId(0); MAX_CARDS];
+                let (mut ne, mut ni) = (0usize, 0usize);
+                for &c in &split_hidden[..n_split] {
+                    if spec.def_of(c).matches_filter_from(filter, source_species) {
+                        elig[ne] = c;
+                        ne += 1;
+                    } else {
+                        inelig[ni] = c;
+                        ni += 1;
+                    }
+                }
+                debug_assert!(ne >= n_hand_slots);
+                deterministic_shuffle(
+                    &mut elig[..ne],
+                    perm_seed.wrapping_add(11),
+                    0xDEAD_BEEF,
+                    RngDomain::DeckShuffle,
+                    ctr,
+                );
+                let mut rest = [CardId(0); MAX_CARDS];
+                let mut nr = 0usize;
+                for &c in &elig[n_hand_slots..ne] {
+                    rest[nr] = c;
+                    nr += 1;
+                }
+                for &c in &inelig[..ni] {
+                    rest[nr] = c;
+                    nr += 1;
+                }
+                deterministic_shuffle(
+                    &mut rest[..nr],
+                    perm_seed.wrapping_add(17),
+                    0xDEAD_BEEF,
+                    RngDomain::DeckShuffle,
+                    ctr,
+                );
+                let (mut hi, mut ri) = (0usize, 0usize);
+                for k in 0..n_split {
+                    if split_is_hand[k] {
+                        split_hidden[k] = elig[hi];
+                        hi += 1;
+                    } else {
+                        split_hidden[k] = rest[ri];
+                        ri += 1;
+                    }
+                }
+            } else {
+                deterministic_shuffle(
+                    &mut split_hidden[..n_split],
+                    perm_seed.wrapping_add(11),
+                    0xDEAD_BEEF,
+                    RngDomain::DeckShuffle,
+                    ctr,
+                );
+            }
         }
         // Shuffle each physically contiguous bottom-group run strictly within its own boundaries.
         let mut run_start = 0usize;
@@ -2832,8 +2928,10 @@ impl MatchState {
                         let strip_bits = REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_KNOWN_NOT_PRIZE;
                         let keep_not_prize = self.cards[c.0 as usize].reveal_mask
                             & (REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_KNOWN_NOT_PRIZE);
-                        let c_flags = if matches!(zone, Zone::Hand | Zone::TempReveal) {
-                            self.cards[c.0 as usize].flags
+                        let c_flags = if matches!(zone, Zone::Hand | Zone::TempReveal)
+                            && self.cards[c.0 as usize].flags == SPLIT_PARTIAL_PUBLIC
+                        {
+                            SPLIT_PARTIAL_PUBLIC
                         } else {
                             0
                         };
