@@ -700,7 +700,7 @@ impl MatchState {
             while cur != NONE_U8 {
                 let r = self.cards[cur as usize];
                 if (r.reveal_mask & crate::state::REVEAL_MIXED_GROUP) != 0
-                    && (r.reveal_mask & crate::state::REVEAL_DECK_SHUFFLED_POOL) == 0
+                    && (r.flags & crate::state::FLAG_SHUFFLED_MIXED_POOL) == 0
                     && (r.flags & (crate::state::BOTTOM_GROUP_PUBLIC | crate::state::BOTTOM_GROUP_MEMBER_PUBLIC)) == 0
                 {
                     return Vec::new();

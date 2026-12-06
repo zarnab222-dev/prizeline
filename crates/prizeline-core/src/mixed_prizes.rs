@@ -193,7 +193,9 @@ impl MatchState {
                 if row.reveal_mask & visible != 0 {
                     continue;
                 }
-                let grouped = matches!(zone, Zone::Deck | Zone::Prizes)
+                let grouped = (matches!(zone, Zone::Deck | Zone::Prizes)
+                    || (matches!(zone, Zone::Hand | Zone::TempReveal)
+                        && (row.reveal_mask & REVEAL_MIXED_GROUP) != 0))
                     && row.flags & BOTTOM_GROUP_ID_MASK != 0;
                 if grouped && knowledge.full(row.flags) {
                     continue;

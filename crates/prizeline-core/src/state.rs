@@ -79,10 +79,6 @@ pub const REVEAL_P1: u8 = 1 << 1;
 pub const REVEAL_PUBLIC: u8 = 1 << 2;
 /// Temporary opponent-hand reveal cleared when `RevealOppHand { active: false }` runs.
 pub const REVEAL_TEMPORARY: u8 = 1 << 3;
-/// Deck-only tag (disjoint from `REVEAL_TEMPORARY`, which is Hand-only): marks deck cards
-/// that participated in a deck shuffle while a mixed prize group was active, so cards placed
-/// onto the top or bottom of deck after the shuffle are not resampled into the mixed pool.
-pub(crate) const REVEAL_DECK_SHUFFLED_POOL: u8 = 1 << 3;
 /// Public fact: this card is known not to be in its owner's face-down Prizes pile
 /// (e.g., it was previously publicly known in deck/hand before a private deck search
 /// or shuffle concealed its exact location). Never exposed directly in `PlayerView`,
@@ -106,11 +102,13 @@ pub(crate) fn group_member_known(owner_view: bool, mask: u8, flags: u8) -> bool 
     }
 }
 
-/// Bits `0..=5` of `CardRow8::flags` hold a per-deck nonzero bottom-shuffle group ID (`1..=63`)
-/// while the card sits in `Zone::Deck`; bit `6` marks an individual card whose membership in
-/// that group is known to the opponent (partial public hand bottomed); bit `7` marks groups whose
-/// entire multiset is known to the opponent. Always `0` outside `Deck`.
-pub(crate) const BOTTOM_GROUP_ID_MASK: u8 = 0x3F;
+/// Bits `0..=4` of `CardRow8::flags` hold a per-deck nonzero bottom-shuffle group ID (`1..=31`,
+/// sufficient since a 60-card deck holds at most 30 groups of size >= 2); bit `5` (`0x20`) marks
+/// cards belonging to an active shuffled-deck mixed pool across Deck/Hand/TempReveal/Prizes;
+/// bit `6` marks an individual card whose membership is known to the opponent; bit `7` marks
+/// groups whose entire multiset is known to the opponent.
+pub(crate) const BOTTOM_GROUP_ID_MASK: u8 = 0x1F;
+pub(crate) const FLAG_SHUFFLED_MIXED_POOL: u8 = 1 << 5;
 pub(crate) const BOTTOM_GROUP_MEMBER_PUBLIC: u8 = 1 << 6;
 pub(crate) const BOTTOM_GROUP_PUBLIC: u8 = 1 << 7;
 /// Temporary marker on `Zone::Hand` / `Zone::TempReveal` during a partial-public
@@ -756,14 +754,31 @@ impl MatchState {
         let old_tail = self.piles[pile_idx].tail;
         let turn = self.header.turn;
         let row = &mut self.cards[id as usize];
-        let effective = Self::effective_pile_reveal_mask(turn, row.reveal_mask, zone, reveal_mask);
+        let old_mask = row.reveal_mask;
+        let old_flags = row.flags;
+        let mut effective = Self::effective_pile_reveal_mask(turn, old_mask, zone, reveal_mask);
+        let keep_mixed = matches!(zone, Zone::Deck | Zone::Hand | Zone::TempReveal)
+            && (old_mask & REVEAL_MIXED_GROUP) != 0;
+        if keep_mixed {
+            effective |= old_mask & (REVEAL_MIXED_GROUP | REVEAL_OWNER_GROUP_UNKNOWN);
+        }
+        let keep_shuffled = matches!(zone, Zone::Deck | Zone::Hand | Zone::TempReveal)
+            && (old_flags & FLAG_SHUFFLED_MIXED_POOL) != 0;
         row.zone = zone as u8;
         row.host = NONE_U8;
         row.prev = old_tail;
         row.next = NONE_U8;
         row.reveal_mask = effective;
         if zone != Zone::Deck {
-            row.flags = 0;
+            row.flags = if keep_mixed {
+                old_flags
+            } else if keep_shuffled {
+                FLAG_SHUFFLED_MIXED_POOL
+            } else {
+                0
+            };
+        } else if keep_shuffled {
+            row.flags |= FLAG_SHUFFLED_MIXED_POOL;
         }
         if old_tail != NONE_U8 {
             self.cards[old_tail as usize].next = id;
@@ -788,14 +803,31 @@ impl MatchState {
         let old_head = self.piles[pile_idx].head;
         let turn = self.header.turn;
         let row = &mut self.cards[id as usize];
-        let effective = Self::effective_pile_reveal_mask(turn, row.reveal_mask, zone, reveal_mask);
+        let old_mask = row.reveal_mask;
+        let old_flags = row.flags;
+        let mut effective = Self::effective_pile_reveal_mask(turn, old_mask, zone, reveal_mask);
+        let keep_mixed = matches!(zone, Zone::Deck | Zone::Hand | Zone::TempReveal)
+            && (old_mask & REVEAL_MIXED_GROUP) != 0;
+        if keep_mixed {
+            effective |= old_mask & (REVEAL_MIXED_GROUP | REVEAL_OWNER_GROUP_UNKNOWN);
+        }
+        let keep_shuffled = matches!(zone, Zone::Deck | Zone::Hand | Zone::TempReveal)
+            && (old_flags & FLAG_SHUFFLED_MIXED_POOL) != 0;
         row.zone = zone as u8;
         row.host = NONE_U8;
         row.prev = NONE_U8;
         row.next = old_head;
         row.reveal_mask = effective;
         if zone != Zone::Deck {
-            row.flags = 0;
+            row.flags = if keep_mixed {
+                old_flags
+            } else if keep_shuffled {
+                FLAG_SHUFFLED_MIXED_POOL
+            } else {
+                0
+            };
+        } else if keep_shuffled {
+            row.flags |= FLAG_SHUFFLED_MIXED_POOL;
         }
         if old_head != NONE_U8 {
             self.cards[old_head as usize].prev = id;
@@ -905,9 +937,7 @@ impl MatchState {
             let mut cur = self.piles[pile].head;
             while cur != NONE_U8 {
                 let row = &mut self.cards[cur as usize];
-                if pile == deck_pile(seat) {
-                    row.reveal_mask &= !REVEAL_DECK_SHUFFLED_POOL;
-                }
+                row.flags &= !FLAG_SHUFFLED_MIXED_POOL;
                 if row.reveal_mask & REVEAL_MIXED_GROUP != 0 {
                     row.flags = 0;
                     row.reveal_mask &= !(REVEAL_MIXED_GROUP | REVEAL_OWNER_GROUP_UNKNOWN);
@@ -1092,14 +1122,29 @@ impl MatchState {
         let mut preserve_mixed_gid: Option<u8> = None;
         if zone == Zone::Deck && head != NONE_U8 {
             let seat = if pile_idx == deck_pile(Seat::P0) { Seat::P0 } else { Seat::P1 };
-            let mut pcur = self.piles[prize_pile(seat)].head;
-            while pcur != NONE_U8 {
-                let prow = self.cards[pcur as usize];
-                if prow.reveal_mask & REVEAL_MIXED_GROUP != 0 {
-                    preserve_mixed_gid = Some(prow.flags & BOTTOM_GROUP_ID_MASK);
+            let mut any_mixed_in_gbot = false;
+            let mut dcur = head;
+            while dcur != NONE_U8 {
+                let drow = self.cards[dcur as usize];
+                if (drow.reveal_mask & REVEAL_MIXED_GROUP) != 0
+                    && (drow.flags & FLAG_SHUFFLED_MIXED_POOL) == 0
+                    && (drow.flags & (BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC)) == 0
+                {
+                    any_mixed_in_gbot = true;
                     break;
                 }
-                pcur = prow.next;
+                dcur = drow.next;
+            }
+            if !any_mixed_in_gbot {
+                let mut pcur = self.piles[prize_pile(seat)].head;
+                while pcur != NONE_U8 {
+                    let prow = self.cards[pcur as usize];
+                    if prow.reveal_mask & REVEAL_MIXED_GROUP != 0 {
+                        preserve_mixed_gid = Some(prow.flags & BOTTOM_GROUP_ID_MASK);
+                        break;
+                    }
+                    pcur = prow.next;
+                }
             }
             if preserve_mixed_gid.is_none() {
                 self.clear_mixed_groups(seat);
@@ -1154,6 +1199,7 @@ impl MatchState {
                 let row = &mut self.cards[cid.0 as usize];
                 saved[cid.0 as usize] = (row.reveal_mask, row.flags);
                 row.flags = 0;
+                row.reveal_mask &= !(REVEAL_MIXED_GROUP | REVEAL_OWNER_GROUP_UNKNOWN);
             }
             buf[n] = cid;
             n += 1;
@@ -1174,10 +1220,9 @@ impl MatchState {
                 if (old_mask & REVEAL_MIXED_GROUP) != 0
                     && (old_flags & BOTTOM_GROUP_ID_MASK) == mgid
                 {
-                    let keep_m = (old_mask & (REVEAL_MIXED_GROUP | REVEAL_OWNER_GROUP_UNKNOWN))
-                        | REVEAL_DECK_SHUFFLED_POOL;
+                    let keep_m = old_mask & (REVEAL_MIXED_GROUP | REVEAL_OWNER_GROUP_UNKNOWN);
                     self.push_pile_back(pile_idx, cid, zone, keep_m);
-                    self.cards[cid.0 as usize].flags = old_flags;
+                    self.cards[cid.0 as usize].flags = old_flags | FLAG_SHUFFLED_MIXED_POOL;
                 } else {
                     let was_pub = (old_mask & (REVEAL_PUBLIC | opp_bit)) != 0
                         || (old_flags & (BOTTOM_GROUP_PUBLIC | BOTTOM_GROUP_MEMBER_PUBLIC)) != 0;
@@ -1185,8 +1230,8 @@ impl MatchState {
                     if was_pub && self.header.turn > 0 {
                         np |= REVEAL_KNOWN_NOT_PRIZE;
                     }
-                    self.push_pile_back(pile_idx, cid, zone, np | REVEAL_DECK_SHUFFLED_POOL);
-                    self.cards[cid.0 as usize].flags = 0;
+                    self.push_pile_back(pile_idx, cid, zone, np);
+                    self.cards[cid.0 as usize].flags = FLAG_SHUFFLED_MIXED_POOL;
                 }
             }
         } else {
@@ -1230,13 +1275,13 @@ impl MatchState {
             let row = &mut self.cards[cur as usize];
             if (row.reveal_mask & REVEAL_MIXED_GROUP) != 0 {
                 if has_full_mixed_in_deck {
-                    row.reveal_mask |= REVEAL_DECK_SHUFFLED_POOL;
+                    row.flags |= FLAG_SHUFFLED_MIXED_POOL;
                 }
                 cur = row.next;
                 continue;
             }
             if has_full_mixed_in_deck {
-                row.reveal_mask |= REVEAL_DECK_SHUFFLED_POOL;
+                row.flags |= FLAG_SHUFFLED_MIXED_POOL;
             }
             if row.reveal_mask & (REVEAL_PUBLIC | opp_bit) != 0 {
                 let was_public = (row.reveal_mask & REVEAL_PUBLIC) != 0;
@@ -1334,7 +1379,8 @@ impl MatchState {
         }
         let d_idx = dup?;
         let d_had_star = (self.cards[d_idx as usize].reveal_mask & REVEAL_KNOWN_NOT_PRIZE) != 0;
-        self.cards[d_idx as usize].flags = flags;
+        let d_shuf = self.cards[d_idx as usize].flags & FLAG_SHUFFLED_MIXED_POOL;
+        self.cards[d_idx as usize].flags = (flags & !FLAG_SHUFFLED_MIXED_POOL) | d_shuf;
         self.cards[d_idx as usize].reveal_mask = (self.cards[d_idx as usize].reveal_mask
             & !(REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_GROUP_UNKNOWN))
             | (popped_mask & (REVEAL_MIXED_GROUP | REVEAL_OWNER_GROUP_UNKNOWN));
@@ -1496,15 +1542,13 @@ impl MatchState {
             }
         }
         self.cards[popped.0 as usize].reveal_mask &=
-            !(REVEAL_MIXED_GROUP | REVEAL_OWNER_GROUP_UNKNOWN | REVEAL_DECK_SHUFFLED_POOL);
+            !(REVEAL_MIXED_GROUP | REVEAL_OWNER_GROUP_UNKNOWN);
         self.cards[popped.0 as usize].flags = 0;
         if spans.contains(&0) {
             self.set_mixed_deck_shuffled(seat, false);
             for row in &mut self.cards[..self.header.card_count as usize] {
                 if row.owner == seat as u8 {
-                    if row.zone == Zone::Deck as u8 {
-                        row.reveal_mask &= !REVEAL_DECK_SHUFFLED_POOL;
-                    }
+                    row.flags &= !FLAG_SHUFFLED_MIXED_POOL;
                     if row.flags & BOTTOM_GROUP_ID_MASK == gid {
                         row.reveal_mask &= !REVEAL_MIXED_GROUP;
                     }
@@ -3254,9 +3298,12 @@ impl MatchState {
         let mut n_hidden = 0;
         for (i, &(pile, zone)) in piles.iter().enumerate() {
             while let Some(site) = self.pop_pile_front(pile) {
+                let site_shuffled_flag = self.cards[site.0 as usize].flags & FLAG_SHUFFLED_MIXED_POOL;
                 let card = mapping.as_ref().map_or(site, |m| m[site.0 as usize]);
                 let mask = self.cards[card.0 as usize].reveal_mask;
-                let btag = self.cards[card.0 as usize].flags;
+                let btag =
+                    (self.cards[card.0 as usize].flags & !FLAG_SHUFFLED_MIXED_POOL) | site_shuffled_flag;
+                let base_btag = btag & !FLAG_SHUFFLED_MIXED_POOL;
                 positions[n] = (card, mask, btag);
                 n += 1;
                 if mask & known_mask == 0 {
@@ -3274,11 +3321,13 @@ impl MatchState {
                     let is_partial_split_pub = matches!(zone, Zone::Hand | Zone::TempReveal)
                         && (mask & REVEAL_MIXED_GROUP) == 0
                         && self.cards[card.0 as usize].owner != viewer as u8
-                        && (btag == SPLIT_PARTIAL_PUBLIC || btag == SPLIT_PARTIAL_PUBLIC_GROUP);
+                        && (base_btag == SPLIT_PARTIAL_PUBLIC
+                            || base_btag == SPLIT_PARTIAL_PUBLIC_GROUP);
                     let is_partial_split_hid = matches!(zone, Zone::Hand | Zone::TempReveal)
                         && (mask & REVEAL_MIXED_GROUP) == 0
                         && self.cards[card.0 as usize].owner != viewer as u8
-                        && (btag == SPLIT_PARTIAL_HIDDEN || btag == SPLIT_PARTIAL_HIDDEN_GROUP);
+                        && (base_btag == SPLIT_PARTIAL_HIDDEN
+                            || base_btag == SPLIT_PARTIAL_HIDDEN_GROUP);
                     if is_known_bottom {
                         bottom_hidden[n_bottom] = card;
                         bottom_tags[n_bottom] = if mask & REVEAL_MIXED_GROUP != 0 {
@@ -3916,13 +3965,14 @@ impl MatchState {
                         && gid != 0
                         && (bgroup & BOTTOM_GROUP_PUBLIC) != 0
                         && (bgroup & BOTTOM_GROUP_MEMBER_PUBLIC) == 0;
+                    let base_bgroup = bgroup & !FLAG_SHUFFLED_MIXED_POOL;
                     let is_partial_split = matches!(zone, Zone::Hand | Zone::TempReveal)
                         && (mask & REVEAL_MIXED_GROUP) == 0
                         && self.cards[original.0 as usize].owner != viewer as u8
-                        && (bgroup == SPLIT_PARTIAL_PUBLIC
-                            || bgroup == SPLIT_PARTIAL_PUBLIC_GROUP
-                            || bgroup == SPLIT_PARTIAL_HIDDEN
-                            || bgroup == SPLIT_PARTIAL_HIDDEN_GROUP);
+                        && (base_bgroup == SPLIT_PARTIAL_PUBLIC
+                            || base_bgroup == SPLIT_PARTIAL_PUBLIC_GROUP
+                            || base_bgroup == SPLIT_PARTIAL_HIDDEN
+                            || base_bgroup == SPLIT_PARTIAL_HIDDEN_GROUP);
                     if mask & REVEAL_MIXED_GROUP != 0
                         && group_knowledge.member(mask, bgroup)
                         && !is_known_bottom
@@ -3947,7 +3997,9 @@ impl MatchState {
                         let c_flags = self.cards[c.0 as usize].flags;
                         (c, c_mask, c_flags)
                     } else if is_partial_split {
-                        if bgroup == SPLIT_PARTIAL_HIDDEN || bgroup == SPLIT_PARTIAL_HIDDEN_GROUP {
+                        if base_bgroup == SPLIT_PARTIAL_HIDDEN
+                            || base_bgroup == SPLIT_PARTIAL_HIDDEN_GROUP
+                        {
                             let _ = replacements.next();
                         }
                         *partial_replacements
@@ -3960,17 +4012,26 @@ impl MatchState {
                         let strip_bits = REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_KNOWN_NOT_PRIZE;
                         let keep_not_prize = self.cards[c.0 as usize].reveal_mask
                             & (REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_KNOWN_NOT_PRIZE);
-                        let group = if mask & REVEAL_MIXED_GROUP != 0 { gid } else { 0 };
+                        let shuf_bit = bgroup & FLAG_SHUFFLED_MIXED_POOL;
+                        let group = if mask & REVEAL_MIXED_GROUP != 0 {
+                            gid | shuf_bit
+                        } else {
+                            shuf_bit
+                        };
                         (c, (mask & !strip_bits) | keep_not_prize, group)
                     }
                 } else {
                     (original, mask, bgroup)
                 };
-                let mask = if out_group == 0 {
+                let mask = if (out_group & !FLAG_SHUFFLED_MIXED_POOL) == 0 {
                     out_mask & !(REVEAL_MIXED_GROUP | REVEAL_OWNER_GROUP_UNKNOWN)
                 } else {
                     out_mask
                 };
+                // Clear transient flags before push so `push_pile_back` does not inherit stale card state.
+                self.cards[card.0 as usize].flags = 0;
+                self.cards[card.0 as usize].reveal_mask &=
+                    !(REVEAL_MIXED_GROUP | REVEAL_OWNER_GROUP_UNKNOWN);
                 self.push_pile_back(pile, card, zone, mask);
                 self.cards[card.0 as usize].flags =
                     if matches!(zone, Zone::Deck | Zone::Prizes | Zone::Hand | Zone::TempReveal) {
@@ -3983,7 +4044,7 @@ impl MatchState {
             start = end;
         }
         // Uniformly permute cards that belong to an active shuffled-deck mixed pool across
-        // all `REVEAL_DECK_SHUFFLED_POOL` slots (deck, plus new prizes after a second redeal).
+        // all `FLAG_SHUFFLED_MIXED_POOL` slots (Deck, Hand, TempReveal, and new Prizes after redeal).
         let owner = if group_knowledge.owns {
             viewer
         } else {
@@ -3992,14 +4053,16 @@ impl MatchState {
         if self.mixed_deck_shuffled(owner) {
             let mut pool_cards = [(CardId(0), 0u8, 0u8); MAX_CARDS];
             let mut n_pool = 0usize;
-            let mut pile_bufs = [[(CardId(0), 0u8, 0u8); MAX_CARDS]; 2];
-            let mut pile_lens = [0usize; 2];
-            let mut slot_marks = [[false; MAX_CARDS]; 2];
+            let mut pile_bufs = [[(CardId(0), 0u8, 0u8); MAX_CARDS]; 4];
+            let mut pile_lens = [0usize; 4];
+            let mut slot_marks = [[false; MAX_CARDS]; 4];
             let target_piles = [
                 (deck_pile(owner), Zone::Deck),
+                (hand_pile(owner), Zone::Hand),
+                (reveal_pile(owner), Zone::TempReveal),
                 (prize_pile(owner), Zone::Prizes),
             ];
-            let mut present = [false; 2];
+            let mut present = [false; 4];
             for (pi, &(tp, _)) in target_piles.iter().enumerate() {
                 if !piles.iter().any(|&(p, _)| p == tp) {
                     continue;
@@ -4011,7 +4074,7 @@ impl MatchState {
                     let pos = pile_lens[pi];
                     pile_bufs[pi][pos] = entry;
                     if (r.reveal_mask & known_mask) == 0
-                        && (r.reveal_mask & REVEAL_DECK_SHUFFLED_POOL) != 0
+                        && (r.flags & FLAG_SHUFFLED_MIXED_POOL) != 0
                     {
                         slot_marks[pi][pos] = true;
                         pool_cards[n_pool] = entry;
@@ -4032,7 +4095,7 @@ impl MatchState {
                     ctr,
                 );
                 let mut pk = 0usize;
-                for pi in 0..2 {
+                for pi in 0..4 {
                     if !present[pi] {
                         continue;
                     }
@@ -4044,12 +4107,24 @@ impl MatchState {
                     }
                 }
             }
+            let owner_bit = reveal_bit_for(owner);
             for (pi, &(tp, tz)) in target_piles.iter().enumerate() {
                 if !present[pi] {
                     continue;
                 }
                 for &(c, m, f) in &pile_bufs[pi][..pile_lens[pi]] {
-                    self.push_pile_back(tp, c, tz, m);
+                    let out_m = match tz {
+                        Zone::Hand | Zone::TempReveal => m | owner_bit,
+                        Zone::Deck => m & !owner_bit,
+                        Zone::Prizes => {
+                            m & !(owner_bit | REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_KNOWN_NOT_PRIZE)
+                        }
+                        _ => m,
+                    };
+                    self.cards[c.0 as usize].flags = 0;
+                    self.cards[c.0 as usize].reveal_mask &=
+                        !(REVEAL_MIXED_GROUP | REVEAL_OWNER_GROUP_UNKNOWN);
+                    self.push_pile_back(tp, c, tz, out_m);
                     self.cards[c.0 as usize].flags = f;
                 }
             }
