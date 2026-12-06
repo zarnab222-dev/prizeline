@@ -618,6 +618,25 @@ impl MatchState {
 
     // --- Ordered-zone doubly-linked list primitives ---
 
+    /// Monotonic public non-prize exclusion: once Setup finishes (`turn > 0`), any card
+    /// that was publicly revealed or already marked `REVEAL_KNOWN_NOT_PRIZE` keeps
+    /// `REVEAL_KNOWN_NOT_PRIZE` whenever it enters a concealed non-prize pile (`Deck`,
+    /// `Hand`, `TempReveal`), so no subsequent draw, peek, split, or shuffle can lose it.
+    #[inline]
+    fn effective_pile_reveal_mask(turn: u16, old_mask: u8, zone: Zone, reveal_mask: u8) -> u8 {
+        match zone {
+            Zone::Deck | Zone::Hand | Zone::TempReveal => {
+                if turn > 0 && (old_mask & (REVEAL_PUBLIC | REVEAL_KNOWN_NOT_PRIZE) != 0) {
+                    reveal_mask | REVEAL_KNOWN_NOT_PRIZE
+                } else {
+                    reveal_mask
+                }
+            }
+            Zone::Prizes => reveal_mask & !REVEAL_KNOWN_NOT_PRIZE,
+            _ => reveal_mask,
+        }
+    }
+
     pub(crate) fn push_pile_back(
         &mut self,
         pile_idx: usize,
@@ -627,12 +646,14 @@ impl MatchState {
     ) {
         let id = card.0;
         let old_tail = self.piles[pile_idx].tail;
+        let turn = self.header.turn;
         let row = &mut self.cards[id as usize];
+        let effective = Self::effective_pile_reveal_mask(turn, row.reveal_mask, zone, reveal_mask);
         row.zone = zone as u8;
         row.host = NONE_U8;
         row.prev = old_tail;
         row.next = NONE_U8;
-        row.reveal_mask = reveal_mask;
+        row.reveal_mask = effective;
         if old_tail != NONE_U8 {
             self.cards[old_tail as usize].next = id;
         } else {
@@ -654,12 +675,14 @@ impl MatchState {
     ) {
         let id = card.0;
         let old_head = self.piles[pile_idx].head;
+        let turn = self.header.turn;
         let row = &mut self.cards[id as usize];
+        let effective = Self::effective_pile_reveal_mask(turn, row.reveal_mask, zone, reveal_mask);
         row.zone = zone as u8;
         row.host = NONE_U8;
         row.prev = NONE_U8;
         row.next = old_head;
-        row.reveal_mask = reveal_mask;
+        row.reveal_mask = effective;
         if old_head != NONE_U8 {
             self.cards[old_head as usize].prev = id;
         } else {
@@ -750,15 +773,7 @@ impl MatchState {
             &mut self.header.rng_counter,
         );
         for &cid in &buf[..n] {
-            let old = self.cards[cid.0 as usize].reveal_mask;
-            let keep = if (old & REVEAL_KNOWN_NOT_PRIZE) != 0
-                || (zone == Zone::Deck && self.header.turn > 0 && (old & REVEAL_PUBLIC) != 0)
-            {
-                REVEAL_KNOWN_NOT_PRIZE
-            } else {
-                0
-            };
-            self.push_pile_back(pile_idx, cid, zone, keep);
+            self.push_pile_back(pile_idx, cid, zone, 0);
         }
     }
 
@@ -771,8 +786,11 @@ impl MatchState {
         while cur != NONE_U8 {
             let row = &mut self.cards[cur as usize];
             if row.reveal_mask & (REVEAL_PUBLIC | opp_bit) != 0 {
+                let was_public = (row.reveal_mask & REVEAL_PUBLIC) != 0;
                 row.reveal_mask &= !(REVEAL_PUBLIC | opp_bit);
-                row.reveal_mask |= REVEAL_KNOWN_NOT_PRIZE;
+                if was_public && self.header.turn > 0 {
+                    row.reveal_mask |= REVEAL_KNOWN_NOT_PRIZE;
+                }
             }
             cur = row.next;
         }

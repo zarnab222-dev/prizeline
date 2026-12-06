@@ -13,8 +13,8 @@ use crate::rng::RngDomain;
 use crate::spec::{CardDef, CardDefId, CardFilter, Element, MatchSpec, Stage, Supertype};
 use crate::state::{
     ChanceKind, Effect16, Frame32, LIMIT_TRIGGERS, LIMIT_VM_STEPS, MatchState, NONE_U8,
-    PUB_EVENT_SEARCH_REVEAL, Phase, PromptKind, REVEAL_KNOWN_NOT_PRIZE, REVEAL_P0, REVEAL_P1,
-    REVEAL_PUBLIC, REVEAL_TEMPORARY,
+    PUB_EVENT_SEARCH_REVEAL, Phase, PromptKind, REVEAL_P0, REVEAL_P1, REVEAL_PUBLIC,
+    REVEAL_TEMPORARY,
     SEAT_FLAG_KO_DURING_OPP_LAST_TURN, Zone, active_slot, bench_slot, deck_pile, discard_pile,
     hand_pile, is_active_slot, prize_pile, reveal_bit_for, reveal_pile, seat_slot_range,
     shuffle_buf_pile, slot_owner,
@@ -936,8 +936,7 @@ impl MatchState {
                     let target = resolve_seat(actor, seat);
                     let mut moved = 0u8;
                     while let Some(cid) = self.pop_pile_front(hand_pile(target)) {
-                        let keep = self.cards[cid.0 as usize].reveal_mask & REVEAL_KNOWN_NOT_PRIZE;
-                        self.push_pile_back(deck_pile(target), cid, Zone::Deck, keep);
+                        self.push_pile_back(deck_pile(target), cid, Zone::Deck, 0);
                         moved = moved.saturating_add(1);
                     }
                     let top = self.top_frame_mut().expect("vm frame");
@@ -954,8 +953,7 @@ impl MatchState {
                     let target = resolve_seat(actor, seat);
                     let mut moved = 0u8;
                     while let Some(cid) = self.pop_pile_front(hand_pile(target)) {
-                        let keep = self.cards[cid.0 as usize].reveal_mask & REVEAL_KNOWN_NOT_PRIZE;
-                        self.push_pile_back(shuffle_buf_pile(target), cid, Zone::TempReveal, keep);
+                        self.push_pile_back(shuffle_buf_pile(target), cid, Zone::TempReveal, 0);
                         moved = moved.saturating_add(1);
                     }
                     let top = self.top_frame_mut().expect("vm frame");
@@ -2582,8 +2580,7 @@ impl MatchState {
                 let buf = shuffle_buf_pile(target);
                 self.shuffle_pile(buf, Zone::TempReveal, RngDomain::DeckShuffle);
                 while let Some(cid) = self.pop_pile_front(buf) {
-                    let keep = self.cards[cid.0 as usize].reveal_mask & REVEAL_KNOWN_NOT_PRIZE;
-                    self.push_pile_back(deck_pile(target), cid, Zone::Deck, keep);
+                    self.push_pile_back(deck_pile(target), cid, Zone::Deck, 0);
                 }
                 self.advance_vm_pc();
                 self.run_vm_loop(spec);
@@ -2620,17 +2617,6 @@ impl MatchState {
                     self.complete_pick(spec, actor, src, dest, picked);
                     return;
                 };
-                let opp_bit = reveal_bit_for(actor.opponent());
-                let cid_not_prize = if src == PickZone::Deck
-                    && !reveal_public
-                    && self.cards[cid.0 as usize].reveal_mask
-                        & (REVEAL_PUBLIC | opp_bit | REVEAL_KNOWN_NOT_PRIZE)
-                        != 0
-                {
-                    REVEAL_KNOWN_NOT_PRIZE
-                } else {
-                    0
-                };
                 self.remove_from_pile(src_pile, cid);
                 if src == PickZone::Deck && !reveal_public {
                     self.conceal_opp_deck_positions_preserving_non_prize(src_seat);
@@ -2644,8 +2630,7 @@ impl MatchState {
                     top.regs[0] |= elem_bit;
                 }
 
-                let visible = reveal_bit_for(actor)
-                    | if reveal_public { REVEAL_PUBLIC } else { cid_not_prize };
+                let visible = reveal_bit_for(actor) | if reveal_public { REVEAL_PUBLIC } else { 0 };
                 match dest {
                     PickDest::ActorHand => {
                         self.push_pile_back(hand_pile(actor), cid, Zone::Hand, visible);
@@ -2662,7 +2647,7 @@ impl MatchState {
                             deck_pile(actor),
                             cid,
                             Zone::Deck,
-                            if reveal_public { REVEAL_PUBLIC } else { cid_not_prize },
+                            if reveal_public { REVEAL_PUBLIC } else { 0 },
                         );
                     }
                     PickDest::ActorTopDeckOrdered => {
@@ -7292,9 +7277,9 @@ mod tests {
         assert_eq!(views[0], views[1]);
         assert_eq!(views[0], views[2]);
 
-        // 2. Stage-2 attachment prompt (`AttachToChosenActorSlots`): private energy pick into
-        // `VmChooseSlot` hides deck top and preserves non-prize exclusion alongside held_attachment.
-        let spec_att = expansion_spec(vec![
+        // 2. Stage-2 attachment prompt (`AttachToChosenActorSlots`): private energy pick of A, B,
+        // or unrevealed C into `VmChooseSlot` hides deck top and preserves non-prize exclusion.
+        let mut spec_att = expansion_spec(vec![
             Instr::PickFromZone {
                 zone_owner: RelSeat::Actor,
                 src: PickZone::Deck,
@@ -7306,6 +7291,8 @@ mod tests {
                 reveal_public: false,
             },
         ]);
+        // Turn def 5 into a third distinct Energy so we can pick unrevealed C (5) vs stacked A (2) / B (4).
+        spec_att.card_defs[5] = CardDef::basic_energy(CardDefId(5), 16, Element::Water);
         let mut st_att = ready_main_state(&spec_att, 3);
         let e2 = take_from_deck(&mut st_att, &spec_att, Seat::P0, 2);
         let e4 = take_from_deck(&mut st_att, &spec_att, Seat::P0, 4);
@@ -7313,7 +7300,7 @@ mod tests {
         st_att.push_pile_front(deck_pile(Seat::P0), e2, Zone::Deck, REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1);
         run_main_program(&mut st_att, &spec_att);
         let mut att_views = Vec::new();
-        for pick_def in [2u16, 4] {
+        for pick_def in [2u16, 4, 5] {
             let mut s = st_att.snapshot();
             s.apply_action(&spec_att, Action::ChooseCardDef { def_id: CardDefId(pick_def) })
                 .unwrap();
@@ -7324,6 +7311,7 @@ mod tests {
             att_views.push(v);
         }
         assert_eq!(att_views[0], att_views[1]);
+        assert_eq!(att_views[0], att_views[2]);
 
         // 3. Legacy `SearchDeckToHand` awaiting shuffle (`Phase::AwaitChance`) and after shuffle.
         let mut spec_leg = expansion_spec(vec![]);
@@ -7366,6 +7354,59 @@ mod tests {
         assert_eq!(leg_pre_views[0], leg_pre_views[2]);
         assert_eq!(leg_post_views[0], leg_post_views[1]);
         assert_eq!(leg_post_views[0], leg_post_views[2]);
+
+        // 4. Subsequent `TopDeckSplit` after a private non-shuffle pick must preserve non-prize
+        // exclusion on A/B through TempReveal into Hand and bottom of Deck.
+        let spec_split = expansion_spec(vec![
+            Instr::PickFromZone {
+                zone_owner: RelSeat::Actor,
+                src: PickZone::Deck,
+                filter: CardFilter::Any,
+                min: 0,
+                max: 1,
+                distinct_elements: false,
+                dest: PickDest::ActorHand,
+                reveal_public: false,
+            },
+            Instr::TopDeckSplit { look: 2 },
+        ]);
+        let mut st_split = ready_main_state(&spec_split, 3);
+        let s5 = take_from_deck(&mut st_split, &spec_split, Seat::P0, 5);
+        let s6 = take_from_deck(&mut st_split, &spec_split, Seat::P0, 6);
+        st_split.push_pile_front(deck_pile(Seat::P0), s6, Zone::Deck, REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1);
+        st_split.push_pile_front(deck_pile(Seat::P0), s5, Zone::Deck, REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1);
+        run_main_program(&mut st_split, &spec_split);
+        st_split.apply_action(&spec_split, Action::ChooseCardDef { def_id: CardDefId(1) }).unwrap();
+        assert_eq!(st_split.prompt_kind(), PromptKind::VmChooseCardDef);
+        assert_never_in_prizes(&st_split, &spec_split, &[s5, s6]);
+        st_split.apply_action(&spec_split, Action::ChooseCardDef { def_id: CardDefId(5) }).unwrap();
+        assert_eq!(st_split.phase(), Phase::Main);
+        assert_never_in_prizes(&st_split, &spec_split, &[s5, s6]);
+
+        // 5. Public deck search -> hand shuffle (`ShuffleHandIntoDeck` and legacy `ShuffleHandAndDraw`)
+        // preserves non-prize exclusion for the publicly revealed card.
+        let spec_shuf = expansion_spec(vec![
+            Instr::PickFromZone {
+                zone_owner: RelSeat::Actor,
+                src: PickZone::Deck,
+                filter: CardFilter::Any,
+                min: 1,
+                max: 1,
+                distinct_elements: false,
+                dest: PickDest::ActorHand,
+                reveal_public: true,
+            },
+            Instr::ShuffleHandIntoDeck { seat: RelSeat::Actor },
+        ]);
+        let mut st_shuf = ready_main_state(&spec_shuf, 3);
+        let pub5 = st_shuf.find_first_in_pile_by_def(&spec_shuf, deck_pile(Seat::P0), CardDefId(5)).unwrap();
+        run_main_program(&mut st_shuf, &spec_shuf);
+        st_shuf.apply_action(&spec_shuf, Action::ChooseCardDef { def_id: CardDefId(5) }).unwrap();
+        assert_eq!(st_shuf.phase(), Phase::AwaitChance);
+        assert_never_in_prizes(&st_shuf, &spec_shuf, &[pub5]);
+        st_shuf.apply_chance(&spec_shuf, 0).unwrap();
+        assert_eq!(st_shuf.phase(), Phase::Main);
+        assert_never_in_prizes(&st_shuf, &spec_shuf, &[pub5]);
     }
 
     #[test]
