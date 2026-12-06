@@ -11276,8 +11276,8 @@ mod tests {
             assert!(st.player_view(&spec, Seat::P0).own_pending_bottom.is_empty());
         }
 
-        // 8. Audit-Wave4h Academy at Night P1 & P2: private hand-to-top-deck never leaks
-        // which card moved (len>1) and preserves opp_deck_known_top when forced (len==1).
+        // 8. Private hand-to-top-deck P1 & P2: moving 1 card privately from hand to top of
+        // deck never leaks which card moved (len>1) and preserves opp_deck_known_top when forced (len==1).
         {
             let spec = expansion_spec(vec![Instr::PickFromZone {
                 zone_owner: RelSeat::Actor,
