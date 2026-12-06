@@ -476,7 +476,7 @@ impl MatchState {
             stadium,
             own_hand,
             own_deck_len: self.piles[deck_pile(viewer)].len,
-            own_deck_known_top: self.known_deck_top(viewer, viewer).map(|c| spec.def_id_of(c)).collect(),
+            own_deck_known_top: self.known_deck_top(spec, viewer, viewer).map(|c| spec.def_id_of(c)).collect(),
             own_deck_known_multiset: if self.deck_multiset_known(viewer) {
                 self.pile_defs_sorted(spec, deck_pile(viewer))
             } else {
@@ -490,7 +490,7 @@ impl MatchState {
             opp_hand_len: self.piles[hand_pile(opp)].len,
             opp_revealed_hand,
             opp_deck_len: self.piles[deck_pile(opp)].len,
-            opp_deck_known_top: self.known_deck_top(opp, viewer).map(|c| spec.def_id_of(c)).collect(),
+            opp_deck_known_top: self.known_deck_top(spec, opp, viewer).map(|c| spec.def_id_of(c)).collect(),
             opp_prizes_len: self.piles[prize_pile(opp)].len,
             opp_discard,
             opp_lost,
@@ -518,9 +518,20 @@ impl MatchState {
     }
 
     /// Maximal prefix of `owner`'s deck known to `viewer`, top first, in deck order.
-    fn known_deck_top(&self, owner: Seat, viewer: Seat) -> impl Iterator<Item = CardId> + '_ {
+    /// Hidden from the opponent while `owner` has a private deck search in progress.
+    fn known_deck_top(
+        &self,
+        spec: &MatchSpec,
+        owner: Seat,
+        viewer: Seat,
+    ) -> impl Iterator<Item = CardId> + '_ {
+        let suppress = owner != viewer && self.is_private_deck_search_in_progress(spec, owner);
         let known = REVEAL_PUBLIC | reveal_bit_for(viewer);
-        let mut cur = self.piles[deck_pile(owner)].head;
+        let mut cur = if suppress {
+            NONE_U8
+        } else {
+            self.piles[deck_pile(owner)].head
+        };
         std::iter::from_fn(move || {
             if cur == NONE_U8 || self.cards[cur as usize].reveal_mask & known == 0 {
                 return None;
@@ -727,8 +738,8 @@ impl MatchState {
             opp_hand_len: self.piles[hand_pile(opp)].len,
             opp_deck_len: self.piles[deck_pile(opp)].len,
             opp_prizes_len: self.piles[prize_pile(opp)].len,
-            own_deck_known_top: self.known_deck_top(viewer, viewer).map(|c| card_ref(c.0)).collect(),
-            opp_deck_known_top: self.known_deck_top(opp, viewer).map(|c| card_ref(c.0)).collect(),
+            own_deck_known_top: self.known_deck_top(spec, viewer, viewer).map(|c| card_ref(c.0)).collect(),
+            opp_deck_known_top: self.known_deck_top(spec, opp, viewer).map(|c| card_ref(c.0)).collect(),
             own_pending_top: self.pending_top(spec, viewer).map(|c| card_ref(c.0)).collect(),
             own_deck_known_multiset: if self.deck_multiset_known(viewer) {
                 pile_refs(deck_pile(viewer), false)

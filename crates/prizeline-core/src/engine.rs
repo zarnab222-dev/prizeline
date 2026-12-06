@@ -1251,8 +1251,9 @@ impl MatchState {
                 .expect("attached energy must exist");
             let amt = self.energy_units(spec, act, e_cid).1;
             self.detach_card_from_slot(act, e_cid);
+            let e_owner = Seat::from_u8(self.cards[e_cid.0 as usize].owner);
             self.push_pile_back(
-                discard_pile(seat),
+                discard_pile(e_owner),
                 e_cid,
                 Zone::Discard,
                 REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
@@ -1311,7 +1312,7 @@ impl MatchState {
                 frame.regs[2] = (param >> 16) as u16;
                 frame.source_card = source.0;
                 self.push_frame(frame);
-                self.conceal_searched_deck_positions(seat);
+                self.mark_deck_multiset_known(seat);
                 self.header.chooser = seat as u8;
                 self.header.prompt_kind = PromptKind::ChooseDeckSearchCard as u8;
                 self.header.phase = Phase::AwaitPrompt as u8;
@@ -1335,7 +1336,7 @@ impl MatchState {
                 frame.regs[2] = (param >> 16) as u16;
                 frame.source_card = source.0;
                 self.push_frame(frame);
-                self.conceal_searched_deck_positions(seat);
+                self.mark_deck_multiset_known(seat);
                 self.header.chooser = seat as u8;
                 self.header.prompt_kind = PromptKind::ChooseDeckSearchCard as u8;
                 self.header.phase = Phase::AwaitPrompt as u8;
@@ -1826,8 +1827,9 @@ impl MatchState {
                 {
                     let amt = self.energy_units(spec, act, e_cid).1;
                     self.detach_card_from_slot(act, e_cid);
+                    let e_owner = Seat::from_u8(self.cards[e_cid.0 as usize].owner);
                     self.push_pile_back(
-                        discard_pile(chooser),
+                        discard_pile(e_owner),
                         e_cid,
                         Zone::Discard,
                         REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,

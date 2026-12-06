@@ -497,15 +497,28 @@ fn option_rows<'a>(
         (z.deck, 1, vis.opp_deck_len.saturating_sub(vis.opp_deck_known_top.len() as u8)),
         (z.prizes, 1, vis.opp_prizes_len),
     ];
-    let known_top: Vec<KnownTop> = [(&vis.own_deck_known_top, 0), (&vis.opp_deck_known_top, 1)]
-        .into_iter()
-        .flat_map(|(top, owner)| {
-            top.iter().enumerate().map(move |(i, r)| KnownTop {
-                ext_id: r.ext_id,
-                owner,
-                position: (i + 1).min(usize::from(u8::MAX)) as u8,
-            })
+    let pending_len = vis.own_pending_top.len();
+    let known_top: Vec<KnownTop> = vis
+        .own_pending_top
+        .iter()
+        .enumerate()
+        .map(|(i, r)| KnownTop {
+            ext_id: r.ext_id,
+            owner: 0,
+            position: (i + 1).min(usize::from(u8::MAX)) as u8,
         })
+        .chain(
+            [(&vis.own_deck_known_top, 0i32), (&vis.opp_deck_known_top, 1i32)]
+                .into_iter()
+                .flat_map(|(top, owner)| {
+                    let offset = if owner == 0 { pending_len } else { 0 };
+                    top.iter().enumerate().map(move |(i, r)| KnownTop {
+                        ext_id: r.ext_id,
+                        owner,
+                        position: (offset + i + 1).min(usize::from(u8::MAX)) as u8,
+                    })
+                }),
+        )
         .collect();
     // ---- F4 options.
     let own_act = active_slot(viewer);

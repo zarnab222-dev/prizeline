@@ -971,17 +971,26 @@ impl MatchState {
             ..InPlay16::default()
         };
 
+        let owner_pile = |card_owner: Seat| match dest_zone {
+            Zone::Discard => discard_pile(card_owner),
+            Zone::Hand => hand_pile(card_owner),
+            Zone::Deck => deck_pile(card_owner),
+            _ => dest_pile,
+        };
+
         self.cards[root as usize].prev = NONE_U8;
         self.cards[root as usize].next = NONE_U8;
         self.cards[root as usize].host = NONE_U8;
-        self.push_pile_back(dest_pile, CardId(root), dest_zone, reveal);
+        let root_dest = owner_pile(Seat::from_u8(self.cards[root as usize].owner));
+        self.push_pile_back(root_dest, CardId(root), dest_zone, reveal);
 
         while evo != NONE_U8 {
             let next = self.cards[evo as usize].next;
             self.cards[evo as usize].prev = NONE_U8;
             self.cards[evo as usize].next = NONE_U8;
             self.cards[evo as usize].host = NONE_U8;
-            self.push_pile_back(dest_pile, CardId(evo), dest_zone, reveal);
+            let evo_dest = owner_pile(Seat::from_u8(self.cards[evo as usize].owner));
+            self.push_pile_back(evo_dest, CardId(evo), dest_zone, reveal);
             evo = next;
         }
 
@@ -990,7 +999,8 @@ impl MatchState {
             self.cards[att as usize].prev = NONE_U8;
             self.cards[att as usize].next = NONE_U8;
             self.cards[att as usize].host = NONE_U8;
-            self.push_pile_back(dest_pile, CardId(att), dest_zone, reveal);
+            let att_dest = owner_pile(Seat::from_u8(self.cards[att as usize].owner));
+            self.push_pile_back(att_dest, CardId(att), dest_zone, reveal);
             att = next;
         }
     }
@@ -1198,16 +1208,6 @@ impl MatchState {
 
     pub(crate) fn mark_deck_multiset_known(&mut self, seat: Seat) {
         self.scratch[DECK_MULTISET_KNOWN] |= 1 << seat as u8;
-    }
-
-    /// A searched deck is shuffled afterwards, so public (and opponent) knowledge of its
-    /// card positions is void from the moment the search opens: keep only the owner's.
-    pub(crate) fn conceal_searched_deck_positions(&mut self, owner: Seat) {
-        let mut cur = self.piles[deck_pile(owner)].head;
-        while cur != NONE_U8 {
-            self.cards[cur as usize].reveal_mask &= reveal_bit_for(owner);
-            cur = self.cards[cur as usize].next;
-        }
     }
 
     /// Effective maximum HP of the occupied `slot` (printed HP plus Tool / Stadium modifiers).

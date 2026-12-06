@@ -1060,9 +1060,11 @@ impl MatchState {
                         continue;
                     }
                     if src == PickZone::Deck {
-                        // Searching one's own deck: positions known to others are void (it is
-                        // shuffled afterwards) and the searcher now knows its multiset.
-                        self.conceal_searched_deck_positions(src_seat);
+                        // Searching one's own deck: the searcher now knows its multiset.
+                        // Public/opponent known-top positions stay intact on the cards (preserving
+                        // deck-vs-prize constraints in resampling and surviving a declined search
+                        // with no shuffle), while `known_deck_top` suppresses opponent projection
+                        // during a private search and `ShuffleDeck` clears positions on shuffle.
                         self.mark_deck_multiset_known(src_seat);
                     }
                     let shuffles_after = dest == PickDest::ActorTopDeckOrdered && src == PickZone::Deck;
@@ -1633,8 +1635,50 @@ impl MatchState {
         }
     }
 
+    /// True while `deck_owner` has an active private search (or pending private ordered
+    /// top-of-deck placement) on their own deck, during which opponent must not observe
+    /// whether a previously stacked public top card has been picked.
+    pub(crate) fn is_private_deck_search_in_progress(
+        &self,
+        spec: &MatchSpec,
+        deck_owner: Seat,
+    ) -> bool {
+        if self.pending_ordered_top_actor(spec) == Some(deck_owner) {
+            return true;
+        }
+        if self.phase() != Phase::AwaitPrompt || self.chooser() != deck_owner {
+            return false;
+        }
+        match PromptKind::from_u8(self.header.prompt_kind) {
+            PromptKind::ChooseDeckSearchCard => self
+                .top_frame()
+                .is_some_and(|f| f.flags[3] == 0),
+            PromptKind::VmChooseCardDef => {
+                let Some(frame) = self.top_frame() else {
+                    return false;
+                };
+                if ResumeTag::from_u8(frame.resume_tag) != ResumeTag::VmExec || frame.stage != 1 {
+                    return false;
+                }
+                matches!(
+                    spec.program(ProgramId(frame.program_id))
+                        .instrs
+                        .get(frame.pc as usize),
+                    Some(Instr::PickFromZone {
+                        zone_owner,
+                        src: PickZone::Deck,
+                        reveal_public: false,
+                        ..
+                    }) if resolve_seat(Seat::from_u8(frame.actor_seat), *zone_owner) == deck_owner
+                )
+            }
+            _ => false,
+        }
+    }
+
     /// One iteration of a repeated loop finished: continue at stage 1 or complete the op.
     fn continue_vm_loop(&mut self, spec: &MatchSpec, ins: Instr, actor: Seat, max: u8) {
+        self.clear_stale_ko_markers(spec);
         let done = {
             let top = self.top_frame_mut().expect("vm frame");
             top.flags[4] = top.flags[4].saturating_add(1);
@@ -1651,6 +1695,7 @@ impl MatchState {
 
     /// `Done` ends a repeated loop early, recording the completed iterations.
     fn continue_vm_loop_done(&mut self, spec: &MatchSpec) {
+        self.clear_stale_ko_markers(spec);
         let top = self.top_frame_mut().expect("vm frame");
         top.flags[2] = top.flags[4];
         self.advance_vm_pc();
@@ -7156,5 +7201,159 @@ mod tests {
                 assert_eq!(st.player_view(&spec, actor), copy.player_view(&spec, actor));
             }
         }
+    }
+
+    #[test]
+    fn final_r1_private_search_preserves_public_stack_on_opp_resample_and_decline() {
+        let mut spec = expansion_spec(vec![
+            Instr::PickFromZone {
+                zone_owner: RelSeat::Actor,
+                src: PickZone::Deck,
+                filter: CardFilter::Any,
+                min: 0,
+                max: 1,
+                distinct_elements: false,
+                dest: PickDest::ActorHand,
+                reveal_public: false,
+            },
+        ]);
+        spec.card_defs[2].trainer_kind = Some(TrainerKind::Item);
+        spec.card_defs[2].trainer_effect = None;
+        spec.card_defs[2].trainer_program = Some(ProgramId(0));
+        let mut st = ready_main_state(&spec, 3);
+        let c5 = take_from_deck(&mut st, &spec, Seat::P0, 5);
+        let c6 = take_from_deck(&mut st, &spec, Seat::P0, 6);
+        st.push_pile_front(deck_pile(Seat::P0), c6, Zone::Deck, REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1);
+        st.push_pile_front(deck_pile(Seat::P0), c5, Zone::Deck, REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1);
+        assert_eq!(
+            st.player_view(&spec, Seat::P1).opp_deck_known_top,
+            [CardDefId(5), CardDefId(6)]
+        );
+        // Open private deck search (before any pick): opp resampling must keep c5/c6 out of prizes.
+        run_main_program(&mut st, &spec);
+        assert_eq!(st.phase(), Phase::AwaitPrompt);
+        assert!(st.player_view(&spec, Seat::P1).opp_deck_known_top.is_empty());
+        for seed in 0..64u64 {
+            let perm = st.clone_with_permuted_hidden(&spec, Seat::P1, seed);
+            let mut in_prizes = false;
+            let mut cur = perm.piles[prize_pile(Seat::P0)].head;
+            while cur != NONE_U8 {
+                if CardId(cur) == c5 || CardId(cur) == c6 {
+                    in_prizes = true;
+                }
+                cur = perm.cards[cur as usize].next;
+            }
+            assert!(!in_prizes, "seed {seed} moved publicly stacked deck card into prizes");
+        }
+        // Declining the search with no shuffle preserves the physical and opponent-known top.
+        st.apply_action(&spec, Action::Done).unwrap();
+        assert_eq!(
+            st.player_view(&spec, Seat::P1).opp_deck_known_top,
+            [CardDefId(5), CardDefId(6)]
+        );
+        st.verify_invariants().unwrap();
+    }
+
+    #[test]
+    fn final_r2_legacy_deck_search_keeps_actor_prizes_fixed_on_resample() {
+        let mut spec = expansion_spec(vec![]);
+        spec.card_defs[2] = trainer_card(2, 13, TrainerKind::Item, None);
+        spec.card_defs[2].trainer_effect = Some(crate::spec::SimpleEffect::SearchDeckToHand {
+            filter: CardFilter::Any,
+            min_count: 0,
+            max_count: 1,
+            reveal_public: false,
+        });
+        let mut st = ready_main_state(&spec, 3);
+        let item = take_from_deck(&mut st, &spec, Seat::P0, 2);
+        st.push_pile_back(hand_pile(Seat::P0), item, Zone::Hand, REVEAL_P0);
+        st.apply_action(&spec, Action::PlayTrainer { def_id: CardDefId(2) }).unwrap();
+        assert_eq!(st.prompt_kind(), PromptKind::ChooseDeckSearchCard);
+        st.apply_action(&spec, Action::Done).unwrap();
+        assert_eq!(st.phase(), Phase::AwaitChance);
+        st.apply_chance(&spec, 0).unwrap();
+        assert_eq!(st.phase(), Phase::Main);
+        let base_prizes = sorted_pile_defs(&st, &spec, prize_pile(Seat::P0));
+        for seed in 0..64u64 {
+            let perm = st.clone_with_permuted_hidden(&spec, Seat::P0, seed);
+            assert_eq!(
+                sorted_pile_defs(&perm, &spec, prize_pile(Seat::P0)),
+                base_prizes,
+                "seed {seed} altered actor prizes after legacy deck search"
+            );
+        }
+        st.verify_invariants().unwrap();
+    }
+
+    #[test]
+    fn final_r4_foreign_energy_returns_to_owner_discard_on_retreat_and_ko() {
+        let mut spec = expansion_spec(vec![]);
+        spec.card_defs[0].retreat_cost = 1;
+        // Retreat path: P0's energy attached to P1's Active returns to P0's discard on P1 retreat.
+        let mut st_retreat = ready_main_state(&spec, 3);
+        let b = take_from_deck(&mut st_retreat, &spec, Seat::P1, 0);
+        let bslot = st_retreat.first_empty_bench_slot(Seat::P1).unwrap();
+        st_retreat.place_basic_on_slot(bslot, b, false);
+        st_retreat.apply_action(&spec, Action::EndTurn).unwrap();
+        assert_eq!(st_retreat.active_seat(), Seat::P1);
+        assert_eq!(st_retreat.phase(), Phase::Main);
+        attach_from_deck(&mut st_retreat, &spec, Seat::P0, 4, 9);
+        let p0_disc = st_retreat.piles[discard_pile(Seat::P0)].len;
+        let p1_disc = st_retreat.piles[discard_pile(Seat::P1)].len;
+        st_retreat
+            .apply_action(&spec, Action::Retreat { bench_slot: bslot as u8 })
+            .unwrap();
+        assert_eq!(st_retreat.piles[discard_pile(Seat::P0)].len, p0_disc + 1);
+        assert_eq!(st_retreat.piles[discard_pile(Seat::P1)].len, p1_disc);
+        st_retreat.verify_invariants().unwrap();
+
+        // KO path: P0's energy attached to P1's Active returns to P0's discard on KO.
+        let mut st_ko = ready_main_state(&spec, 3);
+        attach_from_deck(&mut st_ko, &spec, Seat::P0, 4, 9);
+        let p0_disc = st_ko.piles[discard_pile(Seat::P0)].len;
+        let p1_disc = st_ko.piles[discard_pile(Seat::P1)].len;
+        st_ko.board[9].damage = st_ko.effective_hp(&spec, 9) - 10;
+        st_ko.apply_action(&spec, Action::Attack { attack_idx: 0 }).unwrap();
+        assert_eq!(st_ko.piles[discard_pile(Seat::P0)].len, p0_disc + 1);
+        assert_eq!(st_ko.piles[discard_pile(Seat::P1)].len, p1_disc + 1);
+        st_ko.verify_invariants().unwrap();
+    }
+
+    #[test]
+    fn final_r5_loop_choice_restoring_hp_clears_stale_attack_ko_marker() {
+        let mut spec = expansion_spec(vec![
+            Instr::BenchSnipeDamage { damage: 20 },
+            Instr::MoveOppDamageCounters { max_counters: 2 },
+        ]);
+        spec.card_defs[0].attacks[0].as_mut().unwrap().program = Some(ProgramId(0));
+        spec.card_defs[5].passive = PassiveEffect::ReducePrizeTakenByOneForTrait { trait_mask: 1 << 27 };
+        spec.card_defs[6].hp = 200;
+        spec.card_defs[6].prize_value = 2;
+        spec.card_defs[6].trait_mask = 1 << 27;
+        let mut st = ready_main_state(&spec, 3);
+        let def6 = take_from_deck(&mut st, &spec, Seat::P1, 6);
+        let b10 = st.first_empty_bench_slot(Seat::P1).unwrap();
+        st.place_basic_on_slot(b10, def6, false);
+        attach_from_deck(&mut st, &spec, Seat::P1, 5, b10);
+        st.board[b10].damage = 180;
+        // Snipe b10 for 20 -> 200/200 with attack-KO marker, then MoveOppDamageCounters (max 2).
+        st.apply_action(&spec, Action::Attack { attack_idx: 0 }).unwrap();
+        st.apply_action(&spec, Action::ChooseSlot { slot: b10 as u8 }).unwrap();
+        assert_ne!(st.board[b10].flags & crate::state::SLOT_KO_BY_ATTACK_DAMAGE, 0);
+        // Iteration 1: move 1 counter OFF b10 -> slot 9 (b10 drops to 190 < 200).
+        st.apply_action(&spec, Action::ChooseSlot { slot: b10 as u8 }).unwrap();
+        st.apply_action(&spec, Action::ChooseSlot { slot: 9 }).unwrap();
+        // `continue_vm_loop` MUST clear the stale attack-KO marker on b10.
+        assert_eq!(
+            st.board[b10].flags & crate::state::SLOT_KO_BY_ATTACK_DAMAGE,
+            0,
+            "continue_vm_loop must clear stale attack-KO marker when b10 drops below lethal"
+        );
+        // Iteration 2: move 1 counter FROM slot 9 BACK ONTO b10 (b10 returns to 200 by effect).
+        st.apply_action(&spec, Action::ChooseSlot { slot: 9 }).unwrap();
+        st.apply_action(&spec, Action::ChooseSlot { slot: b10 as u8 }).unwrap();
+        assert_eq!(st.piles[prize_pile(Seat::P0)].len, 0, "full 2 Prizes awarded");
+        assert_eq!(st.outcome(), Some(MatchOutcome::Winner(Seat::P0)));
+        st.verify_invariants().unwrap();
     }
 }

@@ -142,6 +142,8 @@ pub struct ReferenceOracle {
     /// Parallel to `deck`: whether the owner knows the card at that position (cards put
     /// back on the bottom after a top-deck peek). Cleared by every shuffle.
     pub deck_known: [Vec<bool>; 2],
+    /// Whether `seat` has searched its own deck and therefore knows its exact multiset.
+    pub deck_multiset_known: [bool; 2],
     pub hand: [Vec<CardDefId>; 2],
     pub hand_revealed: [Vec<CardDefId>; 2],
     pub discard: [Vec<CardDefId>; 2],
@@ -183,6 +185,7 @@ impl ReferenceOracle {
             checkup_stage: 0,
             stadium: None,
             deck_known: [vec![false; p0_deck.len()], vec![false; p1_deck.len()]],
+            deck_multiset_known: [false, false],
             deck: [p0_deck, p1_deck],
             hand: [p0_hand, p1_hand],
             hand_revealed: [Vec::new(), Vec::new()],
@@ -677,8 +680,13 @@ impl ReferenceOracle {
             own_hand,
             own_deck_len: self.deck[viewer as usize].len() as u8,
             own_deck_known_top: self.deck_known_top(viewer, viewer),
-            // The micro pool has no VM deck searches or ordered top-of-deck picks.
-            own_deck_known_multiset: Vec::new(),
+            own_deck_known_multiset: if self.deck_multiset_known[viewer as usize] {
+                let mut m = self.deck[viewer as usize].clone();
+                m.sort_unstable();
+                m
+            } else {
+                Vec::new()
+            },
             own_pending_top: Vec::new(),
             own_prizes_len: self.prizes[viewer as usize].len() as u8,
             own_discard,
@@ -1220,6 +1228,7 @@ impl ReferenceOracle {
                 max_count,
                 reveal_public,
             } => {
+                self.deck_multiset_known[seat as usize] = true;
                 self.pending = OraclePending::DeckSearch {
                     seat,
                     filter,
@@ -1238,6 +1247,7 @@ impl ReferenceOracle {
                 min_count,
                 max_count,
             } => {
+                self.deck_multiset_known[seat as usize] = true;
                 self.pending = OraclePending::DeckSearch {
                     seat,
                     filter,

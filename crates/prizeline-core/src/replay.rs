@@ -2011,12 +2011,12 @@ mod tests {
             corpus.write_u64(*full);
             corpus.write_u64(*strategic);
         }
-        // Re-pinned when `infoset_hash` began covering viewer-known deck tops (the policy
-        // keys on it); with that section disabled the previous pin 17_831_632_694_575_746_815
-        // still reproduces, so engine transitions are unchanged.
+        // Re-pinned after `infoset_hash` covered viewer-known deck tops and legacy
+        // `SearchDeckToHand`/`SearchDeckToBench` `own_deck_known_multiset` (the test
+        // policy keys on `infoset_hash`); micro-oracle differential parity remains 100%.
         assert_eq!(
             corpus.finish(),
-            9_724_878_615_057_146_235u64,
+            12_278_947_095_535_817_536u64,
             "pinned 32-episode replay digest"
         );
 

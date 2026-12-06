@@ -6,10 +6,10 @@ mod common;
 
 use common::{Game, card};
 use prizeline_core::{
-    AbilityDef, Action, AttackEffect, CardDefId, CompiledProgram, Condition, Instr,
-    MAX_BOARD_SLOTS, MAX_CARDS, MatchSpec, MatchState, PassiveEffect, Phase, ProgramId, PromptKind,
-    RelSeat, Seat, SettledBoardSlot, SettledMainSnapshot, SimpleEffect, StepOutcome, TriggerDef,
-    TriggerKind,
+    AbilityDef, Action, AttackEffect, CardDefId, CardFilter, CompiledProgram, Condition, Instr,
+    MAX_BOARD_SLOTS, MAX_CARDS, MatchSpec, MatchState, PassiveEffect, Phase, PickDest, PickZone,
+    ProgramId, PromptKind, RelSeat, Seat, SettledBoardSlot, SettledMainSnapshot, SimpleEffect,
+    StepOutcome, TriggerDef, TriggerKind,
 };
 use prizeline_env::fixtures::{
     FX_BASIC_DRAWER, FX_BASIC_FIRE, FX_BASIC_WATER, FX_FIRE_ENERGY, FX_ITEM_COIN_DISCARD,
@@ -540,4 +540,87 @@ fn f1a_counts_exclude_emitted_cards_and_looking_rows_carry_owner() {
         "no publicly revealed opponent hand card exercised"
     );
     assert!(known_top_seen > 0, "no known top-of-deck card exercised");
+}
+
+#[test]
+fn final_r6_env_obs_distinguishes_pending_ordered_top_picks_in_both_modes() {
+    let mut pool = synthetic_card_pool();
+    let prog_id = ProgramId(pool.programs.len() as u16);
+    pool.programs.push(CompiledProgram::from_instrs(
+        vec![Condition::DeckNonEmpty(RelSeat::Actor)],
+        vec![
+            Instr::PickFromZone {
+                zone_owner: RelSeat::Actor,
+                src: PickZone::Deck,
+                filter: CardFilter::Any,
+                min: 0,
+                max: 3,
+                distinct_elements: false,
+                dest: PickDest::ActorTopDeckOrdered,
+                reveal_public: false,
+            },
+            Instr::Halt,
+        ],
+    ));
+    pool.card_defs[FX_ITEM_COIN_DISCARD.0 as usize].trainer_effect = None;
+    pool.card_defs[FX_ITEM_COIN_DISCARD.0 as usize].trainer_program = Some(prog_id);
+
+    let layout = Layout {
+        slots: vec![
+            (0, FX_BASIC_FIRE, vec![], vec![], 0),
+            (9, FX_BASIC_WATER, vec![], vec![], 0),
+        ],
+        stadium: None,
+        hand0: vec![FX_ITEM_COIN_DISCARD],
+    };
+    let (spec, base_st, ext) = world(&pool, &layout);
+
+    let mut opened = base_st.snapshot();
+    let out = opened
+        .apply_action(&spec, Action::PlayTrainer { def_id: FX_ITEM_COIN_DISCARD })
+        .unwrap();
+    settle(&spec, &mut opened, out);
+    let avail: Vec<CardDefId> = opened
+        .legal_actions(&spec)
+        .as_slice()
+        .iter()
+        .filter_map(|a| match *a {
+            Action::ChooseCardDef { def_id } => Some(def_id),
+            _ => None,
+        })
+        .collect();
+    assert!(avail.len() >= 2, "need at least two distinct card defs in deck");
+    let (da, db) = (avail[0], avail[1]);
+
+    let run = |picks: [CardDefId; 2]| {
+        let mut st = opened.snapshot();
+        for d in picks {
+            let out = st
+                .apply_action(&spec, Action::ChooseCardDef { def_id: d })
+                .unwrap();
+            settle(&spec, &mut st, out);
+        }
+        assert_eq!(st.phase(), Phase::AwaitPrompt);
+        st
+    };
+
+    let st_ab = run([da, db]);
+    let st_ba = run([db, da]);
+    for mode in [
+        ObsMode::NativePlayerView,
+        ObsMode::ServedLiveMasked(LiveMaskConfig::default()),
+    ] {
+        let p = packer(&pool, mode);
+        let oa = encode(&p, &spec, &st_ab, &ext);
+        let ob = encode(&p, &spec, &st_ba, &ext);
+        let ids = |o: &EncodedObs| -> Vec<f64> {
+            let n = o.counts[Family::F1a as usize] as usize;
+            (0..n).map(|r| cell(&p, o, S::F1aCardId, r)).collect()
+        };
+        assert_ne!(
+            ids(&oa),
+            ids(&ob),
+            "actor F1a card order must distinguish [A, B] vs [B, A] in {mode:?}"
+        );
+    }
 }
