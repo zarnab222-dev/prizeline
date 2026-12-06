@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/prizeline-core",
+    "crates/prizeline-dsl",
+    "crates/prizeline-cards-micro",
+    "crates/prizeline-cards-standard",
+    "crates/prizeline-cli",
+]
+
+[workspace.package]
+version = "0.1.0-dev"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/zarnab222-dev/prizeline"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+
+[profile.bench]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = true

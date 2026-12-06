@@ -1,0 +1,12 @@
+[package]
+name = "prizeline-cards-micro"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+prizeline-dsl = { path = "../prizeline-dsl" }
+
+[lints]
+workspace = true

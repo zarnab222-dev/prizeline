@@ -1,0 +1,12 @@
+[package]
+name = "prizeline-dsl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+prizeline-core = { path = "../prizeline-core" }
+
+[lints]
+workspace = true
