@@ -54,6 +54,14 @@ pub const SEAT_FLAG_KO_BY_OPP_THIS_TURN: u8 = 1 << 5;
 pub const REVEAL_P0: u8 = 1 << 0;
 pub const REVEAL_P1: u8 = 1 << 1;
 pub const REVEAL_PUBLIC: u8 = 1 << 2;
+/// Temporary opponent-hand reveal cleared when `RevealOppHand { active: false }` runs.
+pub const REVEAL_TEMPORARY: u8 = 1 << 3;
+/// Public fact: this card is known not to be in its owner's face-down Prizes pile
+/// (e.g., it was previously publicly known in deck/hand before a private deck search
+/// or shuffle concealed its exact location). Never exposed directly in `PlayerView`,
+/// but enforced by `clone_with_permuted_hidden` so opponent resampling cannot swap it
+/// into Prizes.
+pub const REVEAL_KNOWN_NOT_PRIZE: u8 = 1 << 4;
 
 /// Public event kinds stored in `MatchState::events`.
 pub const PUB_EVENT_SEARCH_REVEAL: u8 = 1;
@@ -742,7 +750,31 @@ impl MatchState {
             &mut self.header.rng_counter,
         );
         for &cid in &buf[..n] {
-            self.push_pile_back(pile_idx, cid, zone, 0);
+            let old = self.cards[cid.0 as usize].reveal_mask;
+            let keep = if (old & REVEAL_KNOWN_NOT_PRIZE) != 0
+                || (zone == Zone::Deck && self.header.turn > 0 && (old & REVEAL_PUBLIC) != 0)
+            {
+                REVEAL_KNOWN_NOT_PRIZE
+            } else {
+                0
+            };
+            self.push_pile_back(pile_idx, cid, zone, keep);
+        }
+    }
+
+    /// When `deck_owner` privately removes a card from their deck, opponent no longer
+    /// knows the top positions of previously publicly stacked deck cards, but still
+    /// knows those cards are not in `deck_owner`'s face-down Prizes.
+    pub(crate) fn conceal_opp_deck_positions_preserving_non_prize(&mut self, deck_owner: Seat) {
+        let opp_bit = reveal_bit_for(deck_owner.opponent());
+        let mut cur = self.piles[deck_pile(deck_owner)].head;
+        while cur != NONE_U8 {
+            let row = &mut self.cards[cur as usize];
+            if row.reveal_mask & (REVEAL_PUBLIC | opp_bit) != 0 {
+                row.reveal_mask &= !(REVEAL_PUBLIC | opp_bit);
+                row.reveal_mask |= REVEAL_KNOWN_NOT_PRIZE;
+            }
+            cur = row.next;
         }
     }
 
@@ -2042,17 +2074,19 @@ impl MatchState {
         let held_attachment = self.hidden_attachment_constraint(spec, viewer);
         let known_mask = REVEAL_PUBLIC | reveal_bit_for(viewer);
         let mut hidden = [CardId(0); MAX_CARDS];
+        let mut is_prize_pos = [false; MAX_CARDS];
         let mut positions = [(CardId(0), 0u8); MAX_CARDS];
         let mut ends = [0; MAX_PILES];
         let mut n = 0;
         let mut n_hidden = 0;
-        for (i, &(pile, _)) in piles.iter().enumerate() {
+        for (i, &(pile, zone)) in piles.iter().enumerate() {
             while let Some(card) = self.pop_pile_front(pile) {
                 let mask = self.cards[card.0 as usize].reveal_mask;
                 positions[n] = (card, mask);
                 n += 1;
                 if mask & known_mask == 0 {
                     hidden[n_hidden] = card;
+                    is_prize_pos[n_hidden] = zone == Zone::Prizes;
                     n_hidden += 1;
                 }
             }
@@ -2116,7 +2150,113 @@ impl MatchState {
             row.reveal_mask = reveal_bit_for(opp);
         }
         let pool = &mut hidden[..n_hidden];
-        if let Some((_, filter, element)) = held_attachment
+        let n_p = is_prize_pos[..n_hidden].iter().filter(|&&p| p).count();
+        let n_s_init = pool
+            .iter()
+            .filter(|&&c| self.cards[c.0 as usize].reveal_mask & REVEAL_KNOWN_NOT_PRIZE != 0)
+            .count();
+        if n_p > 0 && n_s_init > 0 {
+            // Exact uniform resampling over valid bijections where `REVEAL_KNOWN_NOT_PRIZE`
+            // cards never enter `Zone::Prizes` (and `held_attachment`, if active, is satisfied).
+            let mut starred = [CardId(0); MAX_CARDS];
+            let mut unstarred = [CardId(0); MAX_CARDS];
+            let (mut n_s, mut n_u) = (0usize, 0usize);
+            for &c in pool.iter() {
+                if self.cards[c.0 as usize].reveal_mask & REVEAL_KNOWN_NOT_PRIZE != 0 {
+                    starred[n_s] = c;
+                    n_s += 1;
+                } else {
+                    unstarred[n_u] = c;
+                    n_u += 1;
+                }
+            }
+            debug_assert!(n_u >= n_p);
+            let mut chosen_held: Option<(usize, CardId)> = None;
+            if let Some((_, filter, element)) = held_attachment
+                && let Some(hpos) = held_pos
+            {
+                debug_assert!(!is_prize_pos[hpos]);
+                let eligible = |card: CardId| {
+                    let def = spec.def_of(card);
+                    def.matches_filter(filter) && element.is_none_or(|e| def.element == e)
+                };
+                let elig_s = starred[..n_s].iter().copied().filter(|&c| eligible(c)).count();
+                let elig_u = unstarred[..n_u].iter().copied().filter(|&c| eligible(c)).count();
+                let w_s = n_u as u64;
+                let w_u = (n_u - n_p) as u64;
+                let total_w = (elig_s as u64) * w_s + (elig_u as u64) * w_u;
+                let pick = keyed_bounded(
+                    perm_seed,
+                    0xDEAD_BEEF,
+                    RngDomain::DeckShuffle,
+                    ctr,
+                    total_w,
+                );
+                if pick < (elig_s as u64) * w_s {
+                    let nth = (pick / w_s) as usize;
+                    let (pos, &card) = starred[..n_s]
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, c)| eligible(**c))
+                        .nth(nth)
+                        .expect("eligible starred card");
+                    starred.copy_within(pos + 1..n_s, pos);
+                    n_s -= 1;
+                    chosen_held = Some((hpos, card));
+                } else {
+                    let nth = ((pick - (elig_s as u64) * w_s) / w_u) as usize;
+                    let (pos, &card) = unstarred[..n_u]
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, c)| eligible(**c))
+                        .nth(nth)
+                        .expect("eligible unstarred card");
+                    unstarred.copy_within(pos + 1..n_u, pos);
+                    n_u -= 1;
+                    chosen_held = Some((hpos, card));
+                }
+            }
+            deterministic_shuffle(
+                &mut unstarred[..n_u],
+                perm_seed,
+                0xDEAD_BEEF,
+                RngDomain::DeckShuffle,
+                ctr,
+            );
+            let mut non_prize = [CardId(0); MAX_CARDS];
+            let mut n_np = 0usize;
+            for &c in &unstarred[n_p..n_u] {
+                non_prize[n_np] = c;
+                n_np += 1;
+            }
+            for &c in &starred[..n_s] {
+                non_prize[n_np] = c;
+                n_np += 1;
+            }
+            deterministic_shuffle(
+                &mut non_prize[..n_np],
+                perm_seed,
+                0xDEAD_BEEF,
+                RngDomain::DeckShuffle,
+                ctr,
+            );
+            let (mut p_idx, mut np_idx) = (0usize, 0usize);
+            for h in 0..n_hidden {
+                if let Some((hpos, card)) = chosen_held
+                    && h == hpos
+                {
+                    pool[h] = card;
+                } else if is_prize_pos[h] {
+                    pool[h] = unstarred[p_idx];
+                    p_idx += 1;
+                } else {
+                    pool[h] = non_prize[np_idx];
+                    np_idx += 1;
+                }
+            }
+            debug_assert_eq!(p_idx, n_p);
+            debug_assert_eq!(np_idx, n_np);
+        } else if let Some((_, filter, element)) = held_attachment
             && let Some(index) = held_pos
         {
             // Sample the constrained position first; uniformly permute everything else.
@@ -2180,14 +2320,16 @@ impl MatchState {
         let mut start = 0;
         for (i, &(pile, zone)) in piles.iter().enumerate() {
             for &(original, mask) in &positions[start..ends[i]] {
-                let card = if mask & known_mask == 0 {
-                    *replacements
+                let (card, out_mask) = if mask & known_mask == 0 {
+                    let c = *replacements
                         .next()
-                        .expect("one replacement per hidden position")
+                        .expect("one replacement per hidden position");
+                    let keep_not_prize = self.cards[c.0 as usize].reveal_mask & REVEAL_KNOWN_NOT_PRIZE;
+                    (c, (mask & !REVEAL_KNOWN_NOT_PRIZE) | keep_not_prize)
                 } else {
-                    original
+                    (original, mask)
                 };
-                self.push_pile_back(pile, card, zone, mask);
+                self.push_pile_back(pile, card, zone, out_mask);
             }
             start = ends[i];
         }

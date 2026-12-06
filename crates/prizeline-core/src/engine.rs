@@ -13,7 +13,8 @@ use crate::spec::{
 use crate::state::{
     COND_ASLEEP, COND_BURNED, COND_CONFUSED, COND_PARALYZED, COND_POISONED, ChanceKind, Effect16,
     EffectKind, Frame32, MatchState, NONE_U8, PUB_EVENT_MULLIGAN_REVEAL, PUB_EVENT_SEARCH_REVEAL,
-    Phase, PromptKind, REVEAL_P0, REVEAL_P1, REVEAL_PUBLIC, SEAT_FLAG_ENERGY_ATTACHED,
+    Phase, PromptKind, REVEAL_KNOWN_NOT_PRIZE, REVEAL_P0, REVEAL_P1, REVEAL_PUBLIC,
+    SEAT_FLAG_ENERGY_ATTACHED,
     SEAT_FLAG_KO_BY_OPP_THIS_TURN, SEAT_FLAG_KO_DURING_OPP_LAST_TURN, SEAT_FLAG_RETREATED,
     SEAT_FLAG_STADIUM_PLAYED, SEAT_FLAG_SUPPORTER_PLAYED, Zone, active_slot, bench_slot, deck_pile,
     discard_pile, hand_pile, is_active_slot, prize_pile, reveal_bit_for, reveal_pile,
@@ -1027,7 +1028,18 @@ impl MatchState {
         }
 
         if let Some(cid) = self.pop_pile_front(deck_pile(seat)) {
-            self.push_pile_back(hand_pile(seat), cid, Zone::Hand, reveal_bit_for(seat));
+            let old = self.cards[cid.0 as usize].reveal_mask;
+            let not_prize = if old & (REVEAL_PUBLIC | REVEAL_KNOWN_NOT_PRIZE) != 0 {
+                REVEAL_KNOWN_NOT_PRIZE
+            } else {
+                0
+            };
+            self.push_pile_back(
+                hand_pile(seat),
+                cid,
+                Zone::Hand,
+                reveal_bit_for(seat) | not_prize,
+            );
             self.header.phase = Phase::Main as u8;
             self.header.chooser = seat as u8;
             self.header.prompt_kind = PromptKind::MainAction as u8;
@@ -1040,7 +1052,18 @@ impl MatchState {
         let mut drawn = 0usize;
         for _ in 0..count {
             if let Some(cid) = self.pop_pile_front(deck_pile(seat)) {
-                self.push_pile_back(hand_pile(seat), cid, Zone::Hand, reveal_bit_for(seat));
+                let old = self.cards[cid.0 as usize].reveal_mask;
+                let not_prize = if old & (REVEAL_PUBLIC | REVEAL_KNOWN_NOT_PRIZE) != 0 {
+                    REVEAL_KNOWN_NOT_PRIZE
+                } else {
+                    0
+                };
+                self.push_pile_back(
+                    hand_pile(seat),
+                    cid,
+                    Zone::Hand,
+                    reveal_bit_for(seat) | not_prize,
+                );
                 drawn += 1;
             } else {
                 break;
@@ -1278,7 +1301,8 @@ impl MatchState {
             }
             SimpleEffect::ShuffleHandAndDraw { count } => {
                 while let Some(cid) = self.pop_pile_front(hand_pile(seat)) {
-                    self.push_pile_back(deck_pile(seat), cid, Zone::Deck, 0);
+                    let keep = self.cards[cid.0 as usize].reveal_mask & REVEAL_KNOWN_NOT_PRIZE;
+                    self.push_pile_back(deck_pile(seat), cid, Zone::Deck, keep);
                 }
                 let mut frame = Frame32 {
                     actor_seat: seat as u8,
@@ -1850,7 +1874,21 @@ impl MatchState {
                         if let Some(cid) =
                             self.find_first_in_pile_by_def(spec, deck_pile(chooser), def_id)
                         {
+                            let opp_bit = reveal_bit_for(chooser.opponent());
+                            let cid_not_prize = if !is_bench
+                                && !reveal_public
+                                && self.cards[cid.0 as usize].reveal_mask
+                                    & (REVEAL_PUBLIC | opp_bit | REVEAL_KNOWN_NOT_PRIZE)
+                                    != 0
+                            {
+                                REVEAL_KNOWN_NOT_PRIZE
+                            } else {
+                                0
+                            };
                             self.remove_from_pile(deck_pile(chooser), cid);
+                            if !is_bench && !reveal_public {
+                                self.conceal_opp_deck_positions_preserving_non_prize(chooser);
+                            }
                             if is_bench {
                                 if let Some(slot) = self.first_empty_bench_slot(chooser) {
                                     self.place_basic_on_slot(slot, cid, false);
@@ -1874,7 +1912,7 @@ impl MatchState {
                                     cid,
                                     Zone::Hand,
                                     reveal_bit_for(chooser)
-                                        | if reveal_public { REVEAL_PUBLIC } else { 0 },
+                                        | if reveal_public { REVEAL_PUBLIC } else { cid_not_prize },
                                 );
                             }
                         }
