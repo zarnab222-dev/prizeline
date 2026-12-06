@@ -285,6 +285,33 @@ pub const ENTRIES: &[StandardCardEntry] = &[
             ),
         )
     },
+    fire_creature(
+        "Scorbunny",
+        "MEG",
+        "26",
+        CreatureStage::Basic,
+        70,
+        &[
+            EffectCategory::CoinFlipChance,
+            EffectCategory::ActiveAttackDamage,
+        ],
+        verified(
+            "https://limitlesstcg.com/cards/MEG/26",
+            "Basic Fire creature (70 HP, Water weakness, retreat 1). One Colorless flips a coin and deals 30 to the opposing Active only on heads.",
+        ),
+    ),
+    fire_creature(
+        "Raboot",
+        "MEG",
+        "27",
+        CreatureStage::Stage1,
+        100,
+        &[EffectCategory::BenchSnipeDamage],
+        verified(
+            "https://limitlesstcg.com/cards/MEG/27",
+            "Stage 1 Fire creature evolving from Scorbunny (100 HP, Water weakness, retreat 1). One Colorless deals 40 damage to one chosen opposing creature (applying Weakness/Resistance only to the Active).",
+        ),
+    ),
 ];
 
 pub const PRINTING_ALIASES: &[PrintingAlias] = &[];
@@ -309,6 +336,22 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
                 b.on_heads(|b| {
                     b.deal_active_damage(40);
                 });
+            }),
+        ),
+        ("MEG", "26") => (
+            1,
+            None,
+            attack(EnergyCost::colorless(1), 30, |b| {
+                b.on_heads(|b| {
+                    b.deal_active_damage(30);
+                });
+            }),
+        ),
+        ("MEG", "27") => (
+            1,
+            Some("Scorbunny"),
+            attack(EnergyCost::colorless(1), 40, |b| {
+                b.bench_snipe_damage(40);
             }),
         ),
         ("PFL", "89") => {
@@ -592,6 +635,8 @@ mod tests {
                         ("PFL", "12") => ("Stage 1", 110, 2, 40, false),
                         ("SSP", "32") => ("Basic", 70, 1, 20, false),
                         ("PBL", "11") => ("Basic", 80, 2, 40, true),
+                        ("MEG", "26") => ("Basic", 70, 1, 30, true),
+                        ("MEG", "27") => ("Stage 1", 100, 1, 40, false),
                         _ => panic!("unexpected printing {id:?}"),
                     };
                     assert!(
@@ -1609,5 +1654,34 @@ mod tests {
         game.act(Action::Retreat { bench_slot: 1 });
         assert_eq!(game.slot(0).root_def, Some(yanmega));
         assert_eq!(game.view().phase, Phase::Main, "{:?}", game.legal());
+    }
+
+    #[test]
+    fn scorbunny_and_raboot_pre_evos_resolve_coin_flip_and_snipe() {
+        let scorbunny = printing("MEG", "26");
+        let raboot = printing("MEG", "27");
+        let energy = card("Fire Energy");
+        let pool = compile_standard_card_pool().unwrap();
+        let sc_def = &pool.card_defs[scorbunny.0 as usize];
+        let rb_def = &pool.card_defs[raboot.0 as usize];
+        assert_eq!((sc_def.hp, sc_def.retreat_cost), (70, 1));
+        assert_eq!((rb_def.hp, rb_def.retreat_cost), (100, 1));
+        assert_eq!(rb_def.evolves_from_species, Some(sc_def.species_id));
+
+        for (outcome, expected) in [(1, 30), (0, 0)] {
+            let mut game = Table::new(row(scorbunny, &[], &[energy])).start();
+            game.act(ATTACK);
+            game.chance(outcome);
+            assert_eq!(game.damage(), expected);
+        }
+
+        let mut table = Table::new(row(raboot, &[scorbunny], &[energy]));
+        table.theirs.push(row(printing("PFL", "11"), &[], &[]));
+        let mut game = table.start();
+        let opp_bench = active_slot(Seat::P1) + 1;
+        game.act(ATTACK);
+        game.choose(opp_bench);
+        assert_eq!(game.slot(opp_bench).damage, 40);
+        assert_eq!(game.damage(), 0);
     }
 }

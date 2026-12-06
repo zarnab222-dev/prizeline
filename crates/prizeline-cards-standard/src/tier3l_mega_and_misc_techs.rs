@@ -169,6 +169,33 @@ pub const ENTRIES: &[StandardCardEntry] = &[
         ),
         ..BASIC_CREATURE
     },
+    StandardCardEntry {
+        canonical_name: "Mankey",
+        canonical_set: "PBL",
+        canonical_number: "42",
+        element: Some(ElementType::Fighting),
+        hp: 50,
+        categories: &[Effect::ActiveAttackDamage],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/PBL/42",
+            "Basic Fighting creature (50 HP, Psychic weakness, retreat 1). One Colorless deals 20 damage.",
+        ),
+        ..BASIC_CREATURE
+    },
+    StandardCardEntry {
+        canonical_name: "Primeape",
+        canonical_set: "PBL",
+        canonical_number: "43",
+        stage: Some(CreatureStage::Stage1),
+        element: Some(ElementType::Fighting),
+        hp: 110,
+        categories: &[Effect::ActiveAttackDamage],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/PBL/43",
+            "Stage 1 Fighting creature evolving from Mankey (110 HP, Psychic weakness, retreat 2). Two Colorless deal 50 damage.",
+        ),
+        ..BASIC_CREATURE
+    },
 ];
 
 
@@ -383,6 +410,19 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
                         },
                     )?,
                 ],
+                ..CardDraft::default()
+            },
+            ("PBL", "42") => CardDraft {
+                weakness: Some(Psychic),
+                retreat: 1,
+                attacks: vec![crate::author::plain_attack(cost_c(1), 20)?],
+                ..CardDraft::default()
+            },
+            ("PBL", "43") => CardDraft {
+                evolves_from: Some("Mankey"),
+                weakness: Some(Psychic),
+                retreat: 2,
+                attacks: vec![crate::author::plain_attack(cost_c(2), 50)?],
                 ..CardDraft::default()
             },
             _ => return Ok(None),
@@ -1208,5 +1248,32 @@ mod tests {
         assert_eq!(g.state.phase(), Phase::AwaitChance);
         g.chance(0);
         assert_eq!(g.view().own_hand.len(), 4);
+    }
+
+    #[test]
+    fn mankey_and_primeape_pre_evos_compile_and_deal_printed_damage() {
+        use crate::test_harness::{Position, by_printing, slot_card};
+        let mankey = by_printing("PBL", "42");
+        let primeape = by_printing("PBL", "43");
+        let pool = compile_standard_card_pool().unwrap();
+        let m_def = &pool.card_defs[mankey.0.0 as usize];
+        let p_def = &pool.card_defs[primeape.0.0 as usize];
+        assert_eq!((m_def.hp, m_def.retreat_cost), (50, 1));
+        assert_eq!((p_def.hp, p_def.retreat_cost), (110, 2));
+        assert_eq!(p_def.evolves_from_species, Some(m_def.species_id));
+
+        let fe = card("Fighting Energy");
+        let target = by_printing("TWM", "128");
+        for (attacker, under, energies, dmg) in [
+            (mankey, &[][..], &[fe][..], 20),
+            (primeape, &[mankey][..], &[fe, fe][..], 50),
+        ] {
+            let mut pos = Position::new(attacker, target);
+            pos.board[0] = slot_card(attacker, energies);
+            pos.board[0].under_evolutions = under;
+            let mut game = pos.game();
+            game.act(Action::Attack { attack_idx: 0 });
+            assert_eq!(game.damage(crate::test_harness::OPP), dmg);
+        }
     }
 }
