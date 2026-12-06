@@ -142,8 +142,15 @@ fn contains_banned(text: &str, n: &Needle) -> bool {
     matches_needle(&tokens(text), n)
 }
 
+/// Generic single-word English game-mechanic nouns/verbs that also happen to be
+/// single-word Trainer card names and legitimately appear in IP-free engine IR
+/// (e.g. `Instr::SwitchActive`). Multi-word card names containing them (like
+/// `Energy Switch`) remain banned.
+const GENERIC_SINGLE_WORD_MECHANICS: &[&str] = &["Switch"];
+
 /// Forbidden needles: every canonical non-basic-energy card name, the bare species
-/// stem of `... ex` cards, the leading owner token of possessive Supporter names,
+/// stem of `... ex` cards, the leading owner token of possessive Supporter names
+/// (when `>= 3` chars so single-letter owners like `N's ...` don't ban `let n`),
 /// and franchise vocabulary. Basic Energy names (`Fire Energy`, ...) are generic
 /// element vocabulary, not IP.
 fn forbidden_needles() -> Vec<Needle> {
@@ -153,11 +160,16 @@ fn forbidden_needles() -> Vec<Needle> {
             continue;
         }
         let n = card.canonical_name;
+        if GENERIC_SINGLE_WORD_MECHANICS.contains(&n) {
+            continue;
+        }
         out.push(needle(n, false));
         if let Some(stem) = n.strip_suffix(" ex") {
             out.push(needle(stem, false));
         }
-        if let Some((owner, _)) = n.split_once("'s ") {
+        if let Some((owner, _)) = n.split_once("'s ")
+            && owner.len() >= 3
+        {
             out.push(needle(owner, false));
         }
     }
