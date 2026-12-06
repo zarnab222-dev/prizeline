@@ -1,3 +1,4 @@
+mod bench_env;
 mod bench_undo;
 
 use prizeline_cards_micro::TIER_0A_TARGET_MAX_NODES;
@@ -10,7 +11,8 @@ fn main() {
     if let Some(command) = args.next() {
         let result = match command.as_str() {
             "bench-undo" => bench_undo::run(args),
-            _ => Err(format!("unknown command {command:?}; expected bench-undo")),
+            "bench-env" => bench_env::run(args),
+            _ => Err(format!("unknown command {command:?}; expected bench-env or bench-undo")),
         };
         if let Err(error) = result {
             eprintln!("{error}");

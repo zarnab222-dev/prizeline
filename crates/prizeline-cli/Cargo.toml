@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+prizeline-env = { path = "../prizeline-env" }
 prizeline-core = { path = "../prizeline-core" }
 prizeline-cards-micro = { path = "../prizeline-cards-micro" }
 prizeline-cards-standard = { path = "../prizeline-cards-standard" }
