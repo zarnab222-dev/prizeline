@@ -786,6 +786,9 @@ impl SchemaDescriptor {
                 }
             }
         }
+        if self.f4_eligible_col as usize >= self.array_widths[ArrayId::F4Int8 as usize] as usize {
+            return Err(EnvError::InvalidArg("f4_eligible_col out of range"));
+        }
         if let Some(e) = self
             .field_slots
             .iter()
@@ -857,7 +860,9 @@ impl ResolvedSchema {
 /// other shape stays unmapped.
 fn inferred_context_card(desc: &SchemaDescriptor, lookup: &[Option<FieldLoc>]) -> Option<FieldLoc> {
     let width = desc.array_widths[ArrayId::F5Id as usize];
+    let valid_width = desc.array_widths[ArrayId::F5IdValid as usize];
     let mut free = vec![true; width as usize];
+    let mut valid_free = vec![true; valid_width as usize];
     for field in [
         SemanticField::SelectType,
         SemanticField::SelectContext,
@@ -868,11 +873,20 @@ fn inferred_context_card(desc: &SchemaDescriptor, lookup: &[Option<FieldLoc>]) -
             _ => return None,
         }
     }
+    // Never collide with any other mapped F5Id value or F5IdValid validity column.
+    for slot in &desc.field_slots {
+        if slot.array_id == ArrayId::F5Id {
+            free[slot.col_idx as usize] = false;
+            if slot.valid_col_idx >= 0 {
+                valid_free[slot.valid_col_idx as usize] = false;
+            }
+        }
+    }
     let mut cols = (0..width).filter(|&c| free[c as usize]);
     let (col, None) = (cols.next()?, cols.next()) else {
         return None;
     };
-    (col < desc.array_widths[ArrayId::F5IdValid as usize])
+    (col < valid_width && valid_free[col as usize])
         .then_some((ArrayId::F5Id, col, Some((ArrayId::F5IdValid, col))))
 }
 

@@ -352,6 +352,24 @@ impl<'a> Writer<'a> {
         Self { schema, cells }
     }
 
+    fn get_i32(&self, arr: ArrayId, row: usize, col: usize) -> i32 {
+        let idx = row * self.schema.width(arr) + col;
+        match &self.cells[arr as usize] {
+            Cells::Int(c) => c[idx],
+            Cells::Float(c) => c[idx] as i32,
+        }
+    }
+
+    fn read_field(&self, row: usize, field: S, cur: (i32, bool)) -> (i32, bool) {
+        if let Some((arr, col, valid)) = self.schema.lookup[field as usize] {
+            let v = self.get_i32(arr, row, col as usize);
+            let ok = valid.map_or(cur.1, |(va, vc)| self.get_i32(va, row, vc as usize) != 0);
+            (v, ok)
+        } else {
+            cur
+        }
+    }
+
     fn put(&mut self, arr: ArrayId, row: usize, col: usize, v: f64) {
         let idx = row * self.schema.width(arr) + col;
         match &mut self.cells[arr as usize] {
@@ -1266,6 +1284,19 @@ pub(crate) fn encode_decision(
                 .map_or(0, |r| r.ext_id),
         };
         let mut sel = sel;
+        (sel.select_type, sel.valid_type) =
+            w.read_field(SELECTION_ROW, S::SelectType, (sel.select_type, sel.valid_type));
+        (sel.context, sel.valid_context) =
+            w.read_field(SELECTION_ROW, S::SelectContext, (sel.context, sel.valid_context));
+        (sel.card, sel.valid_card) =
+            w.read_field(SELECTION_ROW, S::SelectContextCard, (sel.card, sel.valid_card));
+        (sel.effect, sel.valid_effect) =
+            w.read_field(SELECTION_ROW, S::SelectEffectExtId, (sel.effect, sel.valid_effect));
+        (sel.remain_damage, sel.valid_remain_damage) = w.read_field(
+            SELECTION_ROW,
+            S::RemainDamageCounter,
+            (sel.remain_damage, sel.valid_remain_damage),
+        );
         served_selection_mask(&m, d, draws[0], &inputs, &mut sel);
         for (field, v, valid) in [
             (S::SelectType, sel.select_type, sel.valid_type),
@@ -1675,7 +1706,7 @@ pub(crate) fn assemble(
     }
     let meta = OutMeta {
         active_count: active.len() as u32,
-        seq_len: max_seq.div_ceil(16) * 16,
+        seq_len: max_seq.div_ceil(16).saturating_mul(16),
         req_cap,
         actual_cap: out.row_caps,
     };
