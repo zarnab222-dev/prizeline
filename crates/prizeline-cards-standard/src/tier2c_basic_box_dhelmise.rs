@@ -1976,6 +1976,7 @@ Total Cards: 60
             g.act(Action::ChooseSlot { slot: target });
             g.act(Action::ChooseCount { count: 3 });
             assert!(g.main_turn(P0));
+            assert_eq!(g.damage(A0), 0);
             assert_eq!(g.damage(target), if shielded { 0 } else { 30 });
         }
         // A Supporter is not a creature's attack or Ability: Boss's Orders still gusts.
