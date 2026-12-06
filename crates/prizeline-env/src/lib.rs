@@ -20,7 +20,8 @@ use prizeline_core::{CardDef, CardDefId, CompiledProgram, FormatConfig, Invarian
 pub use adapter::{ActionAdapter, ActionMap, AdapterChoice, AdapterState};
 pub use obs::{
     ArrayBuf, Cells, EncodedObs, LiveMaskConfig, MaskKey, ObsMode, ObsPacker, OutBuffers, OutMeta,
-    OutView, SlotRecord, live_mask_draws,
+    OutView, SelectionFields, SelectionInputs, SlotRecord, live_mask_draws, served_selection_mask,
+    served_unknown_pick,
 };
 pub use pool::{FinishedGame, GroupState, PoolConfig, SlotSnapshot, StepInputs, VecEnvPool};
 pub use schema::{

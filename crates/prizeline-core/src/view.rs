@@ -519,6 +519,12 @@ pub struct VisibleCardRefs {
     pub opp_revealed_hand: Vec<VisibleCardRef>,
     pub board: [Option<VisibleBoardSlotRefs>; MAX_BOARD_SLOTS],
     pub stadium: Option<(VisibleCardRef, Seat)>,
+    /// Owner of the deck whose full contents `own_revealed` shows during an active
+    /// deck search (`None` when `own_revealed` is the viewer's reveal pile).
+    pub revealed_deck_owner: Option<Seat>,
+    /// Source card of the effect that raised the pending prompt, when revealed to
+    /// the viewer.
+    pub prompt_effect_source: Option<VisibleCardRef>,
     /// Anonymous hidden-zone sizes (identical to the `PlayerView` counts).
     pub own_deck_len: u8,
     pub own_prizes_len: u8,
@@ -558,10 +564,15 @@ impl MatchState {
             out
         };
 
-        let own_revealed = match self.active_deck_search_owner(spec, viewer) {
+        let revealed_deck_owner = self.active_deck_search_owner(spec, viewer);
+        let own_revealed = match revealed_deck_owner {
             Some(deck_owner) => pile_refs(deck_pile(deck_owner), false),
             None => pile_refs(reveal_pile(viewer), false),
         };
+        let prompt_effect_source = self
+            .prompt_effect_source()
+            .filter(|c| self.cards[c.0 as usize].reveal_mask & (REVEAL_PUBLIC | viewer_bit) != 0)
+            .map(|c| card_ref(c.0));
 
         let mut board: [Option<VisibleBoardSlotRefs>; MAX_BOARD_SLOTS] =
             core::array::from_fn(|_| None);
@@ -636,6 +647,8 @@ impl MatchState {
             opp_revealed_hand: pile_refs(hand_pile(opp), true),
             board,
             stadium,
+            revealed_deck_owner,
+            prompt_effect_source,
             own_deck_len: self.piles[deck_pile(viewer)].len,
             own_prizes_len: self.piles[prize_pile(viewer)].len,
             opp_hand_len: self.piles[hand_pile(opp)].len,

@@ -7,8 +7,7 @@ use prizeline_core::{
     CardDefId, MAX_CARDS, MatchSpec, MatchState, RngDomain, Seat, StepOutcome, keyed_u64,
 };
 use prizeline_env::fixtures::{
-    base_ext, deck_fire, deck_water, ext_ids_for, match_decks, synthetic_card_pool,
-    synthetic_vocab,
+    base_ext, deck_fire, deck_water, ext_ids_for, match_decks, synthetic_card_pool, synthetic_vocab,
 };
 use prizeline_env::{
     ActionAdapter, ObsMode, ObsPacker, OutBuffers, PoolConfig, SchemaDescriptor, VecEnvPool,
@@ -107,7 +106,11 @@ impl Game {
         let spec = Arc::new(synthetic_card_pool().match_spec(&def).expect("spec"));
         let mut ext = [0i32; MAX_CARDS];
         ext[..120].copy_from_slice(&ext_v);
-        let first = if seed.is_multiple_of(2) { Seat::P0 } else { Seat::P1 };
+        let first = if seed.is_multiple_of(2) {
+            Seat::P0
+        } else {
+            Seat::P1
+        };
         let mut st = MatchState::new_initial(&spec, seed, 0, first);
         let out = st.advance(&spec);
         let mut g = Self {

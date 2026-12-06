@@ -16,7 +16,7 @@ use std::thread::JoinHandle;
 
 use prizeline_core::{
     CardDefId, MAX_CARDS, MatchOutcome, MatchSpec, MatchState, RngDomain, Seat, StepOutcome,
-    keyed_u64,
+    VisibleCardRef, keyed_u64,
 };
 
 use crate::adapter::{ActionAdapter, ActionMap, AdapterState};
@@ -306,24 +306,30 @@ fn encode_slot(shared: &Shared, slot: usize, ms: Option<&mut MatchSlot>) -> Slot
     report
 }
 
-/// Pre-action sorted CTDE bags mapped to fallback external ids.
+/// Pre-action sorted CTDE bags of printing-specific external ids (the
+/// definition's fallback id only when a physical copy has none).
 fn priv_bags(
     vocab: &VocabRemap,
     ms: &MatchSlot,
     viewer: Seat,
 ) -> ([i32; PRIV_HAND_WIDTH], [i32; PRIV_PRIZE_WIDTH]) {
-    let mut hand = [CardDefId(0); PRIV_HAND_WIDTH];
-    let mut prizes = [CardDefId(0); PRIV_PRIZE_WIDTH];
+    let blank = VisibleCardRef {
+        def_id: CardDefId(0),
+        ext_id: 0,
+    };
+    let mut hand = [blank; PRIV_HAND_WIDTH];
+    let mut prizes = [blank; PRIV_PRIZE_WIDTH];
     let (nh, np) = ms
         .st
-        .ctde_privileged_bags_sorted(&ms.spec, viewer, &mut hand, &mut prizes);
+        .ctde_privileged_bags_with_ext(&ms.spec, viewer, &ms.ext, &mut hand, &mut prizes);
+    let ext = |r: &VisibleCardRef| if r.ext_id != 0 { r.ext_id } else { vocab.ext_of_def(r.def_id) };
     let mut out_h = [0i32; PRIV_HAND_WIDTH];
     let mut out_p = [0i32; PRIV_PRIZE_WIDTH];
-    for (o, d) in out_h.iter_mut().zip(&hand[..nh]) {
-        *o = vocab.ext_of_def(*d);
+    for (o, r) in out_h.iter_mut().zip(&hand[..nh]) {
+        *o = ext(r);
     }
-    for (o, d) in out_p.iter_mut().zip(&prizes[..np]) {
-        *o = vocab.ext_of_def(*d);
+    for (o, r) in out_p.iter_mut().zip(&prizes[..np]) {
+        *o = ext(r);
     }
     out_h[..nh].sort_unstable();
     out_p[..np].sort_unstable();

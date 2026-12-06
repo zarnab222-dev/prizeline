@@ -53,17 +53,25 @@ pub enum ObsMode {
     ServedLiveMasked(LiveMaskConfig),
 }
 
-/// Served live-mask parameters.
+/// Served live-mask parameters (served-repaired contract of the trainer's mask).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LiveMaskConfig {
     /// Enabled `StaticZeroGroup::mask_flag` bits.
     pub mask_flags: u8,
     pub snapshot_belief: bool,
     pub selection_context: bool,
-    /// Cumulative-threshold text-prompt masks on draw 0: context, select_type, effect id.
+    /// Zero `RemainDamageCounter` (and its validity) unless the prompt is a
+    /// damage-counter allocation with counters still to place.
+    pub damage_budget: bool,
+    /// Draw-0 thresholds `(num, den)`: keep the effect id on a text prompt
+    /// (`draw < p0`, effect present), hide a text prompt's context
+    /// (`draw >= p1`, or whenever the effect is kept), and drop an action
+    /// prompt's context (`draw < p2`).
     pub text_context_masks: [(u32, u32); 3],
-    /// Opponent discard id dropout probability (gate on draw 2, index from draw 3).
-    pub opp_discard_dropout: (u32, u32),
+    /// Unknown-opponent-id rate: draw 2 gates at `rate / 0.79`, draw 3 picks
+    /// which eligible opponent discard id becomes unknown. Draw 1 is reserved
+    /// (the reference transform does not consume it either).
+    pub unknown_opponent_rate: (u32, u32),
     /// Emit zero `F3` rows (observed served contract: `F3` family count is 0).
     pub drop_f3: bool,
 }
@@ -74,35 +82,141 @@ impl Default for LiveMaskConfig {
             mask_flags: crate::schema::mask_flags::ALL,
             snapshot_belief: true,
             selection_context: true,
+            damage_budget: true,
             text_context_masks: [(3, 23), (12, 23), (20, 817)],
-            opp_discard_dropout: (79, 1659),
+            unknown_opponent_rate: (79, 1659),
             drop_f3: true,
         }
     }
 }
 
-/// Keyed live-mask PRNG constants.
+/// Keyed live-mask PRNG multipliers for `(seed, seat, dec_idx)`.
 pub const LIVE_MASK_PRIMES: [u32; 3] = [0x9E37_79B1, 0x85EB_CA77, 0xC2B2_AE3D];
+/// Per-draw salts.
+pub const LIVE_MASK_SALTS: [u32; 4] = [0x27D4_EB2D, 0x1656_67B1, 0x6C8E_9CF5, 0x517C_C1B7];
 
-/// Four uniform draws in `[0, 1)` keyed purely by `(seed, seat, dec_idx)`:
-/// a 32-bit multiply-xorshift avalanche over the three keyed primes. Identical
-/// keys always produce identical draws on every host and thread.
+/// Four uniform draws in `[0, 1)` keyed purely by `(seed, seat, dec_idx)`.
+/// Bit-identical to the trainer's reference twin, which mixes in wrapping
+/// 64-bit arithmetic and masks to 32 bits: only the low 32 bits of each key
+/// reach the result, so 32-bit wrapping arithmetic reproduces it exactly.
 pub fn live_mask_draws(seed: u64, seat: u32, dec_idx: u64) -> [f64; 4] {
     let [p1, p2, p3] = LIVE_MASK_PRIMES;
-    let mut out = [0.0; 4];
-    for (k, o) in out.iter_mut().enumerate() {
-        let mut h = (seed as u32).wrapping_mul(p1) ^ ((seed >> 32) as u32).wrapping_mul(p2);
-        h = h.rotate_left(13).wrapping_add(seat.wrapping_mul(p2));
-        h ^= (dec_idx as u32).wrapping_mul(p3) ^ ((dec_idx >> 32) as u32).wrapping_mul(p1);
-        h = h.rotate_left(17).wrapping_add((k as u32 + 1).wrapping_mul(p3));
-        h ^= h >> 15;
-        h = h.wrapping_mul(p2);
-        h ^= h >> 13;
-        h = h.wrapping_mul(p3);
-        h ^= h >> 16;
-        *o = f64::from(h) / 4_294_967_296.0;
+    let base = (seed as u32).wrapping_mul(p1) ^ seat.wrapping_mul(p2) ^ (dec_idx as u32).wrapping_mul(p3);
+    LIVE_MASK_SALTS.map(|salt| {
+        let mut x = base ^ salt;
+        x = ((x >> 16) ^ x).wrapping_mul(0x045D_9F3B);
+        x = ((x >> 16) ^ x).wrapping_mul(0x045D_9F3B);
+        x ^= x >> 16;
+        f64::from(x) / 4_294_967_296.0
+    })
+}
+
+fn ratio((n, den): (u32, u32)) -> f64 {
+    f64::from(n) / f64::from(den.max(1))
+}
+
+/// SELECTION-token fields the served selection-context transform rewrites.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SelectionFields {
+    pub select_type: i32,
+    pub context: i32,
+    /// External id of the effect source (`SelectEffectExtId`).
+    pub effect: i32,
+    pub valid_type: bool,
+    pub valid_context: bool,
+    pub valid_effect: bool,
+    pub remain_damage: i32,
+    pub valid_remain_damage: bool,
+}
+
+/// Option-level facts the selection transform reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SelectionInputs {
+    /// Some live option targets the prize area.
+    pub has_prize_option: bool,
+    /// Some live option has the attach type.
+    pub has_attach_option: bool,
+    /// External id of the viewer's own Active (`0` when hidden or empty).
+    pub own_active_ext: i32,
+}
+
+/// Served selection-context + damage-budget transform on one SELECTION token,
+/// keyed on draw 0. Classifies the prompt from its unmasked type/context:
+/// setup, prize, text (`text_prompt_types`), damage allocation, otherwise entity;
+/// type `0` is an action prompt.
+pub fn served_selection_mask(
+    cfg: &LiveMaskConfig,
+    desc: &crate::schema::SchemaDescriptor,
+    draw0: f64,
+    inp: &SelectionInputs,
+    f: &mut SelectionFields,
+) {
+    let sc = desc.selection_contexts;
+    let ov = desc.overrides;
+    let is_ov = |id: i32, ov_id: i32| ov_id >= 0 && id != 0 && id == ov_id;
+    let (types, ctx, effect) = (f.select_type, f.context, f.effect);
+    let prompt = types != 0;
+    let prize = prompt && inp.has_prize_option;
+    let setup = prompt && (ctx == sc.setup.0 || ctx == sc.setup.1);
+    let is_text = desc.text_prompt_types.contains(&types);
+    let alloc_ctx = ctx == sc.damage_counter.0 || ctx == sc.damage_counter.1;
+    let entity = prompt && !setup && !prize && !is_text && !alloc_ctx;
+    let allocation = prompt && alloc_ctx;
+    if cfg.damage_budget && !(allocation && f.remain_damage > 0) {
+        f.remain_damage = 0;
+        f.valid_remain_damage = false;
     }
-    out
+    if !cfg.selection_context {
+        return;
+    }
+    let text = prompt && is_text;
+    let act = !prompt;
+    if setup {
+        f.select_type = 0;
+    }
+    let fetch_attach = |id: i32| is_ov(id, ov.energy_fetch_attach_ext_id) && ctx == sc.attach_target;
+    if cfg.snapshot_belief && entity && fetch_attach(effect) && inp.has_attach_option {
+        f.select_type = 0;
+        f.valid_type = false;
+    }
+    let switch = entity && ctx == sc.switch;
+    let promotion = switch || (entity && ctx == sc.promotion);
+    let origin = if switch && effect == 0 { inp.own_active_ext } else { effect };
+    let card_only = entity
+        && (promotion || is_ov(origin, ov.card_only_reparent_ext_id) || fetch_attach(origin));
+    if switch {
+        f.context = sc.promotion;
+        f.valid_context = true;
+    }
+    if entity {
+        f.effect = origin;
+        f.valid_effect = origin != 0;
+    }
+    let [pair_p, hide_p, act_p] = cfg.text_context_masks.map(ratio);
+    let pair = f.effect != 0 && draw0 < pair_p;
+    let hide_text_context = pair || draw0 >= hide_p;
+    let drop_card = act || prize || (text && !pair);
+    if drop_card || card_only || setup {
+        f.effect = 0;
+        f.valid_effect = false;
+    }
+    let drop_purpose = prize
+        || (entity && !promotion)
+        || (text && hide_text_context)
+        || (act && draw0 < act_p)
+        || setup;
+    if drop_purpose {
+        f.context = 0;
+        f.valid_context = false;
+    }
+}
+
+/// Served unknown-opponent-id pick: index into the eligible opponent discard
+/// rows (in row order) whose id becomes unknown, or `None`.
+pub fn served_unknown_pick(rate: (u32, u32), draw2: f64, draw3: f64, eligible: usize) -> Option<usize> {
+    let gate = ratio(rate) / 0.79;
+    (rate.0 > 0 && eligible > 0 && draw2 < gate)
+        .then(|| ((draw3 * eligible as f64) as usize).min(eligible - 1))
 }
 
 /// Live-mask key of one decision.
@@ -263,6 +377,29 @@ pub(crate) fn encode_decision(
         }
     }
 
+    // ---- Prompt code and effect source (pre-mask).
+    let prompt = st.prompt_kind();
+    let code: PromptCode = if dv.map.retreat_sub_prompt {
+        d.retreat_bench_prompt
+    } else {
+        d.prompt_codes[prompt as usize]
+    };
+    let effect_ext = vis.prompt_effect_source.map_or(0, |r| r.ext_id);
+    let snapshot = masked.is_some_and(|m| m.snapshot_belief);
+    // Snapshot recon directive: a top-deck look returns to the deck, so its
+    // cards become named own-deck rows (F1a) instead of looking rows (F1b).
+    let recon_ov = d.overrides.recon_directive_ext_id;
+    let recon = snapshot
+        && code.context == d.selection_contexts.recon_context
+        && recon_ov >= 0
+        && effect_ext != 0
+        && effect_ext == recon_ov
+        && vis.revealed_deck_owner.is_none()
+        && dv.map.options.iter().any(|c| {
+            matches!(c, AdapterChoice::Native(Action::ChooseCardDef { .. }))
+        });
+    let named_deck: &[VisibleCardRef] = if recon { &vis.own_revealed } else { &[] };
+
     // ---- F1b seen cards.
     let z = d.zone_codes;
     let mut cards: Vec<CardRow> = Vec::with_capacity(64);
@@ -278,7 +415,10 @@ pub(crate) fn encode_decision(
         }
     };
     push_all(&vis.own_hand, CardSrc::OwnHand, z.hand, 0, None);
-    push_all(&vis.own_revealed, CardSrc::OwnLooking, z.looking, 0, None);
+    if !recon {
+        let look_owner = vis.revealed_deck_owner.map_or(0, rel);
+        push_all(&vis.own_revealed, CardSrc::OwnLooking, z.looking, look_owner, None);
+    }
     push_all(&vis.opp_revealed_hand, CardSrc::OppHand, z.hand, 1, None);
     if let Some((r, owner)) = vis.stadium {
         push_all(&[r], CardSrc::Stadium, z.stadium, rel(owner), None);
@@ -294,29 +434,27 @@ pub(crate) fn encode_decision(
     push_all(&vis.own_lost, CardSrc::OwnLost, z.discard, 0, None);
     push_all(&vis.opp_lost, CardSrc::OppLost, z.discard, 1, None);
 
-    // ---- F1a anonymous hidden-zone counts.
-    // A full own-deck search reveals the whole deck in `own_revealed` (LOOKING rows).
-    let searching_own_deck = matches!(
-        st.prompt_kind(),
-        PromptKind::ChooseDeckSearchCard | PromptKind::VmChooseCardDef
-    ) && vis.own_deck_len > 0
-        && vis.own_revealed.len() == vis.own_deck_len as usize;
-    let snapshot = masked.is_some_and(|m| m.snapshot_belief);
-    let own_deck_shown = if snapshot && searching_own_deck {
+    // ---- F1a anonymous hidden-zone counts (cards already emitted elsewhere excluded).
+    // A full own-deck search shows the whole deck as LOOKING rows, so the snapshot
+    // collapses the viewer's anonymous deck count to zero.
+    let own_deck_shown = if snapshot && vis.revealed_deck_owner == Some(viewer) {
         0
     } else {
         vis.own_deck_len
     };
-    let hidden: [(i32, i32, u8); 5] = [
-        (z.deck, 0, own_deck_shown),
-        (z.prizes, 0, vis.own_prizes_len),
-        (z.hand, 1, vis.opp_hand_len),
-        (z.deck, 1, vis.opp_deck_len),
-        (z.prizes, 1, vis.opp_prizes_len),
+    let opp_hand_anon = vis.opp_hand_len.saturating_sub(vis.opp_revealed_hand.len() as u8);
+    // `(zone, owner, count, ext_id)`: five anonymous buckets, then named deck rows.
+    let mut hidden: Vec<(i32, i32, u8, i32)> = vec![
+        (z.deck, 0, own_deck_shown, 0),
+        (z.prizes, 0, vis.own_prizes_len, 0),
+        (z.hand, 1, opp_hand_anon, 0),
+        (z.deck, 1, vis.opp_deck_len, 0),
+        (z.prizes, 1, vis.opp_prizes_len, 0),
     ];
+    let named_base = hidden.len();
+    hidden.extend(named_deck.iter().map(|r| (z.deck, 0, 1, r.ext_id)));
 
     // ---- F4 options.
-    let prompt = st.prompt_kind();
     let own_act = active_slot(viewer);
     let body_ref = |slot: usize| {
         (slot < MAX_BOARD_SLOTS && slot_row[slot] != usize::MAX).then(|| RowRef {
@@ -339,6 +477,7 @@ pub(crate) fn encode_decision(
             a.bench
         }
     };
+    let host_slot = st.prompt_selected_host_slot(spec).map(usize::from);
     let hand_card = |def: CardDefId| card_ref(&|c| c.src == CardSrc::OwnHand && c.r.def_id == def);
     let mut f4: Vec<F4Row> = Vec::with_capacity(dv.map.visible_count());
     for &choice in &dv.map.options {
@@ -378,6 +517,12 @@ pub(crate) fn encode_decision(
                         ..F4Row::default()
                     }
                 }
+                Action::UseAbility { slot } if slot == prizeline_core::NONE_U8 => F4Row {
+                    ty: t.ability,
+                    area: a.stadium,
+                    src: card_ref(&|c| c.src == CardSrc::Stadium),
+                    ..F4Row::default()
+                },
                 Action::UseAbility { slot } => F4Row {
                     ty: t.ability,
                     area: slot_area(slot as usize),
@@ -424,34 +569,49 @@ pub(crate) fn encode_decision(
                     src: body_ref(slot as usize),
                     ..F4Row::default()
                 },
+                Action::ChooseCardDef { def_id } if recon => {
+                    let src = named_deck.iter().position(|r| r.def_id == def_id).map(|k| RowRef {
+                        fam: Family::F1a,
+                        idx: named_base + k,
+                    });
+                    F4Row {
+                        ty: t.card,
+                        area: a.deck,
+                        src,
+                        ..F4Row::default()
+                    }
+                }
                 Action::ChooseCardDef { def_id } => {
-                    let order: &[fn(CardSrc, Seat) -> bool] = match prompt {
+                    let own = |s: CardSrc| {
+                        matches!(s, CardSrc::Energy(slot)
+                            if prizeline_core::state::slot_owner(slot) == viewer)
+                    };
+                    // Removal prompts bind to the engine's publicly selected host body.
+                    let on_host = |s: CardSrc| {
+                        matches!((s, host_slot), (CardSrc::Energy(x) | CardSrc::Tool(x), Some(h)) if x == h)
+                    };
+                    let looking = |s: CardSrc| s == CardSrc::OwnLooking;
+                    let preds: &[&dyn Fn(CardSrc) -> bool] = match prompt {
                         PromptKind::ChooseDeckSearchCard | PromptKind::ChooseTopDeckKeep => {
-                            &[|s, _| s == CardSrc::OwnLooking]
+                            &[&looking]
                         }
-                        PromptKind::ChooseRetreatEnergy => {
-                            &[|s, v| s == CardSrc::Energy(active_slot(v))]
+                        PromptKind::ChooseRetreatEnergy | PromptKind::ChooseOpponentEnergyCard => {
+                            &[&on_host]
                         }
-                        PromptKind::ChooseOpponentEnergyCard => &[|s, v| {
-                            matches!(s, CardSrc::Energy(slot)
-                                if prizeline_core::state::slot_owner(slot) != v)
-                        }],
                         _ => &[
-                            |s, _| s == CardSrc::OwnLooking,
-                            |s, _| s == CardSrc::OwnHand,
-                            |s, _| s == CardSrc::OwnDiscard,
-                            |s, v| {
-                                matches!(s, CardSrc::Energy(slot)
-                                    if prizeline_core::state::slot_owner(slot) == v)
-                            },
-                            |s, _| matches!(s, CardSrc::Energy(_) | CardSrc::Tool(_)),
-                            |s, _| s == CardSrc::OppDiscard,
-                            |s, _| s == CardSrc::OppHand,
+                            &on_host,
+                            &looking,
+                            &|s| s == CardSrc::OwnHand,
+                            &|s| s == CardSrc::OwnDiscard,
+                            &own,
+                            &|s| matches!(s, CardSrc::Energy(_) | CardSrc::Tool(_)),
+                            &|s| s == CardSrc::OppDiscard,
+                            &|s| s == CardSrc::OppHand,
                         ],
                     };
-                    let src = order
+                    let src = preds
                         .iter()
-                        .find_map(|p| card_ref(&|c| c.r.def_id == def_id && p(c.src, viewer)));
+                        .find_map(|p| card_ref(&|c| c.r.def_id == def_id && p(c.src)));
                     let (ty, area) = match src.map(|r| cards[r.idx].src) {
                         Some(CardSrc::Energy(_)) => (t.energy_card, a.energy),
                         Some(CardSrc::Tool(_)) => (t.tool_card, a.tool),
@@ -467,6 +627,10 @@ pub(crate) fn encode_decision(
                         ..F4Row::default()
                     }
                 }
+                Action::ChooseCount { count } if prompt == PromptKind::VmConfirmTrigger => F4Row {
+                    ty: if count == 0 { t.no } else { t.yes },
+                    ..F4Row::default()
+                },
                 Action::ChooseCount { count } => F4Row {
                     ty: t.number,
                     number: Some(i32::from(count)),
@@ -589,7 +753,8 @@ pub(crate) fn encode_decision(
         w.set(i, S::F2EnteredThisTurn, b(body.turn_entered == st.turn()));
         w.set(i, S::F2HasTool, b(!body.attached_tools.is_empty()));
         w.set(i, S::F2EvolutionDepth, body.under_evolutions.len() as f64);
-        let max_hp = f64::from(meta.max_hp);
+        // Effective HP: printed HP plus Tool / Stadium modifiers in play.
+        let max_hp = f64::from(st.effective_hp(spec, slot));
         let dmg = f64::from(body.damage);
         w.set(i, S::F2Hp, (max_hp - dmg).max(0.0));
         w.set(i, S::F2MaxHp, max_hp);
@@ -608,11 +773,11 @@ pub(crate) fn encode_decision(
             S::F2Energy8,
             S::F2Energy9,
         ];
-        let mut total = 0.0;
         for (k, field) in fields.into_iter().enumerate() {
             w.set(i, field, f64::from(pool[k]));
-            total += f64::from(pool[k]);
         }
+        // Total includes the trailing any-element (wildcard) entry.
+        let total: f64 = pool.iter().map(|&u| f64::from(u)).sum();
         w.set(i, S::F2EnergyTotal, total);
         w.set(i, S::F2RetreatCost, f64::from(st.effective_retreat_cost(spec, slot)));
         w.set(i, S::F2PrizeValue, f64::from(meta.prize_value));
@@ -624,19 +789,20 @@ pub(crate) fn encode_decision(
     }
 
     // F1a.
-    for (i, &(zone, owner, count)) in hidden.iter().enumerate() {
-        w.set(i, S::F1aCardId, 0.0);
+    for (i, &(zone, owner, count, ext_id)) in hidden.iter().enumerate() {
+        w.set(i, S::F1aCardId, f64::from(ext_id));
         w.set(i, S::F1aParentRow, -1.0);
         w.set(i, S::F1aZone, f64::from(zone));
         w.set(i, S::F1aOwner, f64::from(owner));
         w.set(i, S::F1aMultiplicity, f64::from(count));
-        w.set(i, S::F1aEvidenceBacked, b(snapshot));
+        w.set(i, S::F1aEvidenceBacked, b(snapshot || i >= named_base));
         w.set(i, S::F1aDeckPosition, 0.0);
         w.set(i, S::F1aSegmentPos, i as f64);
         w.set(i, S::F1aSegmentSize, f64::from(count));
     }
 
     // F1b.
+    // Unknown-id eligibility: live opponent discard-zone rows with a known id.
     let mut opp_discard_rows: Vec<usize> = Vec::new();
     for (i, c) in cards.iter().enumerate() {
         let meta = vocab.meta(c.r.def_id);
@@ -652,10 +818,12 @@ pub(crate) fn encode_decision(
         w.set(i, S::F1bIsAttachedTool, b(matches!(c.src, CardSrc::Tool(_))));
         w.set(i, S::F1bIsPreEvolution, b(matches!(c.src, CardSrc::PreEvo(_))));
         w.set(i, S::F1bIsLost, b(matches!(c.src, CardSrc::OwnLost | CardSrc::OppLost)));
-        w.set(i, S::F1bEnergyProvides, f64::from(meta.energy_provides));
+        for (e, field) in crate::schema::ENERGY_PROVIDES_FIELDS.into_iter().enumerate() {
+            w.set(i, field, b(meta.energy_provides & (1 << e) != 0));
+        }
         w.set(i, S::F1bIsAceSpec, b(meta.ace_spec));
         w.set(i, S::F1bEnergyUnits, f64::from(meta.energy_amount));
-        if c.src == CardSrc::OppDiscard {
+        if c.zone == z.discard && c.owner == 1 && c.r.ext_id != 0 {
             opp_discard_rows.push(i);
         }
     }
@@ -692,35 +860,29 @@ pub(crate) fn encode_decision(
         w.set(i, S::F5Token, f64::from(token));
         w.set(i, S::F5Owner, f64::from(owner));
     }
-    let code: PromptCode = if dv.map.retreat_sub_prompt {
-        d.retreat_bench_prompt
-    } else {
-        d.prompt_codes[prompt as usize]
+    let remain = st.prompt_remaining_damage_counters(spec);
+    let mut sel = SelectionFields {
+        select_type: code.select_type,
+        context: code.context,
+        effect: effect_ext,
+        valid_type: true,
+        valid_context: true,
+        valid_effect: effect_ext != 0,
+        remain_damage: remain.map_or(0, i32::from),
+        valid_remain_damage: remain.is_some(),
     };
-    let (mut select_type, mut context) = (code.select_type, code.context);
-    let sc = d.selection_contexts;
-    if masked.is_some_and(|m| m.selection_context) {
-        let m = masked.expect("masked");
-        if context == sc.setup.0 || context == sc.setup.1 {
-            select_type = 0;
-        }
-        if context == sc.switch {
-            context = sc.promotion;
-        }
-        if d.text_prompt_types.contains(&select_type) {
-            let p = |(n, den): (u32, u32)| f64::from(n) / f64::from(den.max(1));
-            // Third bucket masks the select-effect id, which this packer never sets.
-            let [p0, p1, _] = m.text_context_masks.map(p);
-            let u = draws[0];
-            if u < p0 {
-                context = 0;
-            } else if u < p0 + p1 {
-                select_type = 0;
-            }
-        }
+    if let Some(m) = masked {
+        let inputs = SelectionInputs {
+            has_prize_option: f4.iter().any(|r| r.area == a.prize),
+            has_attach_option: f4.iter().any(|r| r.ty == t.attach),
+            own_active_ext: vis.board[own_act]
+                .as_ref()
+                .and_then(|b| b.root)
+                .map_or(0, |r| r.ext_id),
+        };
+        served_selection_mask(&m, d, draws[0], &inputs, &mut sel);
     }
     let flags = st.seat_flags(viewer);
-    let in_damage_context = context == sc.damage_counter.0 || context == sc.damage_counter.1;
     let bench_count = |seat: Seat| {
         (0..st.bench_limit(seat) as usize)
             .filter(|&k| vis.board[bench_slot(seat, k)].is_some())
@@ -750,14 +912,20 @@ pub(crate) fn encode_decision(
     }
     // SELECTION.
     let r = 3;
-    w.set(r, S::SelectType, f64::from(select_type));
-    w.set(r, S::SelectContext, f64::from(context));
+    for (field, v, valid) in [
+        (S::SelectType, sel.select_type, sel.valid_type),
+        (S::SelectContext, sel.context, sel.valid_context),
+        (S::SelectEffectExtId, sel.effect, sel.valid_effect),
+        (S::RemainDamageCounter, sel.remain_damage, sel.valid_remain_damage),
+    ] {
+        // Invalid fields stay zero with a zero validity bit.
+        if valid {
+            w.set(r, field, f64::from(v));
+        }
+    }
     w.set(r, S::SelectMin, b(!dv.map.can_submit()));
     w.set(r, S::SelectMax, 1.0);
     w.set(r, S::SelectOptionCount, dv.map.option_count() as f64);
-    if in_damage_context || masked.is_none() {
-        w.set(r, S::RemainDamageCounter, 0.0);
-    }
     // OPPONENT_SUMMARY.
     let r = 4;
     w.set(r, S::OppHandCount, f64::from(vis.opp_hand_len));
@@ -770,7 +938,7 @@ pub(crate) fn encode_decision(
             5,
             viewer,
             vis.own_hand.len(),
-            own_deck_shown,
+            own_deck_shown.saturating_add(named_deck.len() as u8),
             vis.own_discard.len(),
             vis.own_lost.len(),
             vis.own_prizes_len,
@@ -809,10 +977,9 @@ pub(crate) fn encode_decision(
 
     // ---- Served live-mask stochastic + static transforms.
     if let Some(m) = masked {
-        let (n, den) = m.opp_discard_dropout;
-        if !opp_discard_rows.is_empty() && draws[2] < f64::from(n) / f64::from(den.max(1)) {
-            let k = ((draws[3] * opp_discard_rows.len() as f64) as usize)
-                .min(opp_discard_rows.len() - 1);
+        if let Some(k) =
+            served_unknown_pick(m.unknown_opponent_rate, draws[2], draws[3], opp_discard_rows.len())
+        {
             w.set(opp_discard_rows[k], S::F1bCardId, 0.0);
         }
         for g in &d.static_zero_groups {
@@ -1455,11 +1622,6 @@ mod tests {
         assert_ne!(a, live_mask_draws(42, 1, 8));
         assert_ne!(a, live_mask_draws(43, 1, 7));
         assert!(a.iter().all(|&x| (0.0..1.0).contains(&x)));
-        // Golden pin: any change to the keyed mixer is a served-contract break.
-        let golden = live_mask_draws(0x2026_1205, 1, 33);
-        let pinned = golden.map(|x| (x * 4_294_967_296.0) as u32);
-        assert_eq!(pinned, PINNED_DRAWS, "live-mask PRNG golden changed");
-        // Rough uniformity over many keys.
         let mut mean = 0.0;
         for i in 0..4000u64 {
             mean += live_mask_draws(i, (i % 2) as u32, i * 3)[0];
@@ -1468,5 +1630,149 @@ mod tests {
         assert!((mean - 0.5).abs() < 0.03, "mean {mean}");
     }
 
-    const PINNED_DRAWS: [u32; 4] = [4_268_518_692, 2_725_774_243, 2_011_303_945, 1_023_662_510];
+    /// Reference vectors produced by the trainer's host draw twin (`x * 2^32`).
+    #[test]
+    fn live_mask_draws_match_reference_twin() {
+        let cases: [((u64, u32, u64), [u32; 4]); 6] = [
+            ((0x2026_1205, 1, 33), [546_432_890, 1_397_873_722, 1_368_774_311, 3_709_915_998]),
+            ((0, 0, 0), [651_919_620, 4_021_617_421, 905_199_091, 2_662_005_443]),
+            ((42, 1, 7), [763_362_523, 1_556_037_416, 2_022_596_029, 1_400_706_218]),
+            ((123_456_789_012_345, 0, 999), [4_261_424_999, 830_596_225, 4_069_918_889, 1_435_781_356]),
+            ((u64::MAX, 1, (1 << 40) + 5), [875_371_556, 2_593_292_470, 1_320_149_084, 2_298_754_342]),
+            ((7, 1, 1), [1_086_939_529, 57_295_409, 2_379_112_551, 4_135_781_302]),
+        ];
+        for ((seed, seat, dec), want) in cases {
+            let got = live_mask_draws(seed, seat, dec).map(|x| (x * 4_294_967_296.0) as u32);
+            assert_eq!(got, want, "key ({seed}, {seat}, {dec})");
+        }
+    }
+
+    struct Fnv(u64);
+    impl Fnv {
+        fn eat(&mut self, v: i64) {
+            for x in v.to_le_bytes() {
+                self.0 ^= u64::from(x);
+                self.0 = self.0.wrapping_mul(0x0000_0100_0000_01B3);
+            }
+        }
+    }
+
+    /// Full synthetic grid (type x context x effect x remaining counters x prize
+    /// option x attach option x draw 0) digested exactly as the reference harness
+    /// digests the trainer's selection transform on the same rows (synthetic
+    /// override ids 901 / 902, own Active id 777).
+    #[test]
+    fn served_selection_mask_matches_reference_grid() {
+        let mut desc = crate::schema::SchemaDescriptor::reference_v4();
+        desc.overrides.energy_fetch_attach_ext_id = 901;
+        desc.overrides.card_only_reparent_ext_id = 902;
+        let cfg = LiveMaskConfig::default();
+        let mut h = Fnv(0xCBF2_9CE4_8422_2325);
+        let mut n = 0;
+        for ty in [0, 3, 8, 9] {
+            for ctx in [0, 1, 2, 3, 4, 7, 14, 16, 21] {
+                for eff in [0, 901, 902, 555] {
+                    for rem in [None, Some(0), Some(3)] {
+                        for prize in [false, true] {
+                            for attach in [false, true] {
+                                for d0 in [0.01, 0.1, 0.3, 0.6] {
+                                    let mut f = SelectionFields {
+                                        select_type: ty,
+                                        context: ctx,
+                                        effect: eff,
+                                        valid_type: true,
+                                        valid_context: true,
+                                        valid_effect: eff != 0,
+                                        remain_damage: rem.unwrap_or(0),
+                                        valid_remain_damage: rem.is_some(),
+                                    };
+                                    let inputs = SelectionInputs {
+                                        has_prize_option: prize,
+                                        has_attach_option: attach,
+                                        own_active_ext: 777,
+                                    };
+                                    served_selection_mask(&cfg, &desc, d0, &inputs, &mut f);
+                                    for v in [
+                                        f.select_type,
+                                        i32::from(f.valid_type),
+                                        f.context,
+                                        i32::from(f.valid_context),
+                                        f.effect,
+                                        i32::from(f.valid_effect),
+                                        f.remain_damage,
+                                        i32::from(f.valid_remain_damage),
+                                    ] {
+                                        h.eat(i64::from(v));
+                                    }
+                                    n += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(n, 6912);
+        assert_eq!(h.0, 0xcf25_ce42_4747_1b75, "selection transform diverged from reference");
+    }
+
+    #[test]
+    fn served_selection_mask_spot_checks() {
+        let desc = crate::schema::SchemaDescriptor::reference_v4();
+        let cfg = LiveMaskConfig::default();
+        let run = |ty, ctx, eff, rem: Option<i32>, d0| {
+            let mut f = SelectionFields {
+                select_type: ty,
+                context: ctx,
+                effect: eff,
+                valid_type: true,
+                valid_context: true,
+                valid_effect: eff != 0,
+                remain_damage: rem.unwrap_or(0),
+                valid_remain_damage: rem.is_some(),
+            };
+            served_selection_mask(&cfg, &desc, d0, &SelectionInputs::default(), &mut f);
+            f
+        };
+        // Damage allocation with counters left keeps the budget; otherwise zeroed.
+        let f = run(3, 14, 0, Some(3), 0.3);
+        assert_eq!((f.remain_damage, f.valid_remain_damage), (3, true));
+        let f = run(3, 21, 0, Some(3), 0.3);
+        assert_eq!((f.remain_damage, f.valid_remain_damage), (0, false));
+        // Text prompt: effect kept and context hidden below the pair threshold.
+        let f = run(8, 7, 555, None, 0.1);
+        assert_eq!((f.effect, f.valid_effect, f.context, f.valid_context), (555, true, 0, false));
+        // Text prompt between thresholds: effect dropped, context kept.
+        let f = run(8, 7, 555, None, 0.3);
+        assert_eq!((f.effect, f.context, f.valid_context), (0, 7, true));
+        // Switch is re-labelled as promotion and keeps its context.
+        let f = run(3, 3, 0, None, 0.3);
+        assert_eq!((f.context, f.valid_context, f.effect), (4, true, 0));
+        // Setup zeroes type (validity kept), context, and effect.
+        let f = run(1, 1, 555, None, 0.3);
+        assert_eq!((f.select_type, f.valid_type, f.context, f.valid_context), (0, true, 0, false));
+    }
+
+    /// Unknown-opponent-id picks against the reference harness: both rates, eligible
+    /// counts 0..=6 (truncated to 5 eligible rows by the harness's 8-row layout).
+    #[test]
+    fn served_unknown_pick_matches_reference_grid() {
+        const WANT: &str = "........................................000000000000000.........................001110011100111.........................001220012200122.........................002330023300233.........................012440124401244.........................012440124401244.................................................................000000000000000000000000000000..........001110011100111001110011100111..........001220012200122001220012200122..........002330023300233002330023300233..........012440124401244012440124401244..........012440124401244012440124401244..........";
+        let mut got = String::new();
+        let mut h = Fnv(0xCBF2_9CE4_8422_2325);
+        for rate in [(79, 1659), (1, 2)] {
+            for n_el in 0..7usize {
+                for d2 in [0.0, 0.03, 0.0602, 0.0603, 0.5, 0.62, 0.64, 0.99] {
+                    for d3 in [0.0, 0.2, 0.5, 0.8, 0.999] {
+                        let pick = served_unknown_pick(rate, d2, d3, n_el.min(5));
+                        got.push(pick.map_or('.', |k| char::from(b'0' + k as u8)));
+                        h.eat(pick.map_or(-1, |k| k as i64));
+                    }
+                }
+            }
+        }
+        assert_eq!(got, WANT);
+        assert_eq!(h.0, 0xb656_d131_5eac_ff97);
+        assert_eq!(served_unknown_pick((0, 1), 0.0, 0.0, 3), None);
+    }
 }

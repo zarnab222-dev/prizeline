@@ -1015,6 +1015,12 @@ impl MatchState {
         }
     }
 
+    /// Occupied slot whose root is a face-down setup placement (not public yet).
+    pub(crate) fn root_is_concealed(&self, slot: usize) -> bool {
+        self.board[slot].is_occupied()
+            && self.cards[self.board[slot].root_card as usize].reveal_mask & REVEAL_PUBLIC == 0
+    }
+
     pub(crate) fn attachments(&self, slot: usize) -> impl Iterator<Item = CardId> + '_ {
         let mut cur = self.board[slot].attach_head;
         std::iter::from_fn(move || {
@@ -1042,7 +1048,8 @@ impl MatchState {
         )
     }
 
-    pub(crate) fn effective_hp(&self, spec: &MatchSpec, slot: usize) -> u16 {
+    /// Effective maximum HP of the occupied `slot` (printed HP plus Tool / Stadium modifiers).
+    pub fn effective_hp(&self, spec: &MatchSpec, slot: usize) -> u16 {
         let root = spec.def_of(CardId(self.board[slot].root_card));
         let mut hp = i32::from(root.hp);
         for passive in self.host_passives(spec, slot) {
@@ -1182,6 +1189,9 @@ impl MatchState {
             self.stadium_passive(spec),
             Seat::from_u8(self.header.stadium_owner),
         ) || (0..self.board.len())
+            // A concealed face-down setup root is not yet a public passive source:
+            // it must not alter any value derived for another body.
+            .filter(|&s| !self.root_is_concealed(s))
             .any(|s| grants_free(self.root_passive(spec, s), slot_owner(s)))
         {
             return 0;
@@ -1780,6 +1790,10 @@ impl MatchState {
             }
             ends[i] = n;
         }
+        // Concealed pile position (traversal order) that must receive a card
+        // matching the held-attachment constraint.
+        let held_pos = held_attachment
+            .and_then(|(held, ..)| hidden[..n_hidden].iter().position(|&c| c == held));
         // During setup the opponent's concealed roots are Basic draws from the
         // same pool as their concealed piles. Occupancy and incarnations stay put.
         let opp = viewer.opponent();
@@ -1804,6 +1818,9 @@ impl MatchState {
             hidden[n_hidden] = CardId(self.board[slot].root_card);
             n_hidden += 1;
         }
+        // Canonical concealed population: equal-information roots sharing a nonce
+        // must sample identical worlds regardless of prior concealed traversal order.
+        hidden[..n_hidden].sort_unstable_by_key(|&c| (spec.def_id_of(c), c.0));
         for slot in hidden_slots {
             let mut eligible = hidden[..n_hidden]
                 .iter()
@@ -1831,8 +1848,8 @@ impl MatchState {
             row.reveal_mask = reveal_bit_for(opp);
         }
         let pool = &mut hidden[..n_hidden];
-        if let Some((held, filter, element)) = held_attachment
-            && let Some(index) = pool.iter().position(|&card| card == held)
+        if let Some((_, filter, element)) = held_attachment
+            && let Some(index) = held_pos
         {
             // Sample the constrained position first; uniformly permute everything else.
             let eligible = |card: &CardId| {
@@ -2278,6 +2295,41 @@ impl MatchState {
         )
     }
 
+    /// Like `ctde_privileged_bags_sorted`, but each physical copy carries its
+    /// printing-specific `deck_ext_ids[CardId]`, so aliased printings keep their
+    /// own external id. Sorted by `(def_id, ext_id)`.
+    #[cfg(feature = "ctde-privileged")]
+    pub fn ctde_privileged_bags_with_ext(
+        &self,
+        spec: &MatchSpec,
+        viewer: Seat,
+        deck_ext_ids: &[i32; MAX_CARDS],
+        opp_hand_out: &mut [crate::view::VisibleCardRef],
+        own_prizes_out: &mut [crate::view::VisibleCardRef],
+    ) -> (usize, usize) {
+        let write = |pile: usize, out: &mut [crate::view::VisibleCardRef]| {
+            let mut buf = [crate::view::VisibleCardRef { def_id: CardDefId(0), ext_id: 0 }; MAX_CARDS];
+            let mut n = 0usize;
+            let mut cur = self.piles[pile].head;
+            while cur != NONE_U8 {
+                buf[n] = crate::view::VisibleCardRef {
+                    def_id: spec.def_id_of(CardId(cur)),
+                    ext_id: deck_ext_ids[cur as usize],
+                };
+                n += 1;
+                cur = self.cards[cur as usize].next;
+            }
+            buf[..n].sort_unstable();
+            let w = n.min(out.len());
+            out[..w].copy_from_slice(&buf[..w]);
+            w
+        };
+        (
+            write(hand_pile(viewer.opponent()), opp_hand_out),
+            write(prize_pile(viewer), own_prizes_out),
+        )
+    }
+
     #[cfg(feature = "ctde-privileged")]
     fn write_pile_defs_sorted(&self, spec: &MatchSpec, pile: usize, out: &mut [CardDefId]) -> usize {
         let mut buf = [CardDefId(0); MAX_CARDS];
@@ -2325,6 +2377,26 @@ impl MatchState {
         if snap.bench_limit.iter().any(|&b| b as usize > MAX_BOARD_SLOTS / 2 - 1) {
             return Err(InvariantError::CapacityOutOfBounds("bench_limit"));
         }
+        // Every definition id must index `spec.card_defs` before any `spec.def` lookup.
+        let n_defs = spec.card_defs.len();
+        let in_range = |cards: &[(CardDefId, i32)]| cards.iter().all(|c| (c.0.0 as usize) < n_defs);
+        let slots_ok = snap.board_slots.iter().all(|bs| {
+            bs.root.is_none_or(|r| (r.0.0 as usize) < n_defs)
+                && in_range(bs.under_evolutions)
+                && in_range(bs.attached_energy)
+                && in_range(bs.attached_tools)
+        });
+        let piles_ok = [snap.hand, snap.discard, snap.lost, snap.deck, snap.prizes]
+            .iter()
+            .all(|seats| seats.iter().all(|p| in_range(p)));
+        if !slots_ok
+            || !piles_ok
+            || snap.stadium.is_some_and(|(def, _, _)| def.0 as usize >= n_defs)
+        {
+            return Err(InvariantError::CapacityOutOfBounds(
+                "settled CardDefId out of range of MatchSpec::card_defs",
+            ));
+        }
 
         let mut st = Self::new_initial(spec, snap.run_seed, snap.episode_id, snap.first_seat);
         for seat in [Seat::P0, Seat::P1] {
@@ -2366,6 +2438,15 @@ impl MatchState {
             }
             let cid = alloc.take(spec, owner, (def, ext))?;
             st.play_stadium(spec, owner, cid);
+        }
+        // Knock-out check against effective HP, after every Tool and the Stadium is installed.
+        for slot in 0..MAX_BOARD_SLOTS {
+            if st.board[slot].is_occupied() && st.board[slot].damage >= st.effective_hp(spec, slot) {
+                return Err(InvariantError::BoardSlotCorrupt {
+                    slot,
+                    detail: "settled creature is already knocked out",
+                });
+            }
         }
 
         for seat in [Seat::P0, Seat::P1] {
@@ -2473,9 +2554,6 @@ impl MatchState {
         let root_def = spec.def(root.0);
         if root_def.supertype != Supertype::Creature {
             return Err(corrupt("root card is not a creature"));
-        }
-        if bs.damage >= root_def.hp {
-            return Err(corrupt("settled creature is already knocked out"));
         }
         let cid = alloc.take(spec, owner, root)?;
         self.place_basic_on_slot(slot, cid, false);
