@@ -2,7 +2,7 @@
 //! ids, and per-definition observation metadata. All values are caller-supplied
 //! integers; this crate never embeds an external card table.
 
-use prizeline_core::{CardDef, CardDefId, Supertype};
+use prizeline_core::{CardDef, CardDefId, Element, Supertype, spec::EnergyProvision};
 
 use crate::EnvError;
 
@@ -19,6 +19,8 @@ pub struct CardObsMeta {
     pub rule_box: bool,
     pub tera: bool,
     pub ace_spec: bool,
+    /// Energy provision bitmask: bit `e` set when the card can provide
+    /// `Element` ordinal `e` (16-bit, never truncated).
     pub energy_provides: u16,
     pub energy_amount: u8,
     /// `0..=3` item/supporter/stadium/tool, `255` not a trainer.
@@ -37,10 +39,13 @@ impl CardObsMeta {
             rule_box: def.has_rule_box,
             tera: def.is_tera,
             ace_spec: def.is_ace_spec,
-            energy_provides: if def.supertype == Supertype::Energy {
-                1 << (def.energy_provides as u8)
-            } else {
+            energy_provides: if def.supertype != Supertype::Energy {
                 0
+            } else if def.energy_provision == EnergyProvision::Standard {
+                1 << (def.energy_provides as u16)
+            } else {
+                // Any-element provision (unconditional or conditional on the host).
+                (1 << Element::COUNT) - 1
             },
             energy_amount: if def.supertype == Supertype::Energy {
                 def.energy_amount

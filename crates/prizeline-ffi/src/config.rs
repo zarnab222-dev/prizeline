@@ -269,7 +269,8 @@ pub(crate) fn config(c: PrizelinePoolConfigC) -> Result<PoolConfig> {
             mask_flags: (c.mask_flags & 31) as u8,
             snapshot_belief: c.mask_flags & 16 != 0,
             selection_context: c.mask_flags & 256 != 0,
-            opp_discard_dropout: (
+            damage_budget: c.mask_flags & 512 != 0,
+            unknown_opponent_rate: (
                 (f64::from(c.unknown_opponent_rate) * f64::from(1u32 << 31)).round() as u32,
                 1 << 31,
             ),

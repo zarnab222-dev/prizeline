@@ -649,6 +649,63 @@ impl MatchState {
         }
     }
 
+    /// Damage counters still to be placed by the pending allocation prompt
+    /// (attack bench counters or VM `DistributeBenchCounters`), `None` otherwise.
+    pub fn prompt_remaining_damage_counters(&self, spec: &MatchSpec) -> Option<u8> {
+        if self.phase() != Phase::AwaitPrompt {
+            return None;
+        }
+        let frame = self.top_frame()?;
+        match (PromptKind::from_u8(self.header.prompt_kind), ResumeTag::from_u8(frame.resume_tag)) {
+            (PromptKind::ChooseBenchCounterTarget, _) => Some(frame.flags[0]),
+            (PromptKind::VmChooseSlot, ResumeTag::VmExec) => matches!(
+                spec.program(ProgramId(frame.program_id)).instrs.get(frame.pc as usize),
+                Some(Instr::DistributeBenchCounters { .. })
+            )
+            .then_some(frame.flags[4]),
+            _ => None,
+        }
+    }
+
+    /// Board slot whose attached card the pending prompt removes or moves, as
+    /// already selected publicly by the chooser (`None` when not applicable).
+    pub fn prompt_selected_host_slot(&self, spec: &MatchSpec) -> Option<u8> {
+        if self.phase() != Phase::AwaitPrompt {
+            return None;
+        }
+        match PromptKind::from_u8(self.header.prompt_kind) {
+            PromptKind::ChooseOpponentEnergyCard => {
+                let frame = self.top_frame()?;
+                (ResumeTag::from_u8(frame.resume_tag) == ResumeTag::TrainerHammerDiscardCard)
+                    .then_some(frame.flags[0])
+            }
+            PromptKind::ChooseRetreatEnergy => Some(active_slot(self.chooser()) as u8),
+            PromptKind::VmChooseCardDef => self
+                .vm_prompt_context(spec)
+                .map(|[_, src, _]| src)
+                .filter(|&src| src != NONE_U8),
+            _ => None,
+        }
+    }
+
+    /// Physical source card of the effect that raised the pending prompt, when
+    /// its frame records one (VM programs, optional triggers, deck searches).
+    pub(crate) fn prompt_effect_source(&self) -> Option<CardId> {
+        if self.phase() != Phase::AwaitPrompt {
+            return None;
+        }
+        let frame = self.top_frame()?;
+        matches!(
+            ResumeTag::from_u8(frame.resume_tag),
+            ResumeTag::VmExec
+                | ResumeTag::VmConfirmTrigger
+                | ResumeTag::DeckSearchHand
+                | ResumeTag::DeckSearchBench
+        )
+        .then_some(CardId(frame.source_card))
+        .filter(|c| c.0 < self.header.card_count)
+    }
+
     /// Seat whose pile is targeted by a pending `ShuffleDeck` or `ShuffleHandToBottom` chance node.
     pub(crate) fn pending_shuffle_seat(&self) -> Seat {
         let Some(frame) = self.top_frame() else {

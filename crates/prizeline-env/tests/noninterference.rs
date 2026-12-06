@@ -20,7 +20,7 @@ fn modes() -> [ObsMode; 2] {
         ObsMode::NativePlayerView,
         ObsMode::ServedLiveMasked(LiveMaskConfig {
             // Force the stochastic transforms to fire often.
-            opp_discard_dropout: (1, 2),
+            unknown_opponent_rate: (1, 2),
             ..LiveMaskConfig::default()
         }),
     ]
@@ -241,4 +241,101 @@ fn canary_stale_buffer_reuse_is_overwritten() {
     }
     let rows_written = obs.counts[3] as usize;
     assert!(rows_written > 0);
+}
+
+/// Canary 4 (paired roots): during setup the only difference between two worlds
+/// is whether the opponent's concealed face-down Basic carries a both-players
+/// zero-retreat passive. Every viewer-visible value, including the viewer's own
+/// displayed retreat cost, must be identical.
+#[test]
+fn canary_concealed_setup_passive_cannot_change_visible_retreat_cost() {
+    use prizeline_core::{BoardFilter, MatchState, PassiveEffect, StepOutcome, active_slot};
+    use prizeline_env::fixtures::{
+        FX_BASIC_WATER, deck_fire, deck_water, match_decks, synthetic_card_pool, synthetic_vocab,
+    };
+    use prizeline_env::{ObsPacker, SchemaDescriptor};
+
+    let mut pool = synthetic_card_pool();
+    pool.card_defs[FX_BASIC_WATER.0 as usize].passive = PassiveEffect::ZeroRetreatForBoardFilter {
+        filter: BoardFilter::Any,
+        both_players: true,
+    };
+    let n_defs = pool.card_defs.len();
+    let packers = modes().map(|m| {
+        ObsPacker::new(
+            SchemaDescriptor::reference_v4(),
+            synthetic_vocab(),
+            n_defs,
+            m,
+            ActionAdapter::DittoCompat,
+        )
+        .expect("packer")
+    });
+    let mut paired = 0usize;
+    for g in 0..40u64 {
+        let (a, b) = if g % 2 == 0 { (deck_fire(), deck_water()) } else { (deck_water(), deck_fire()) };
+        let spec = pool.match_spec(&match_decks(&a, &b)).expect("spec");
+        let ext = {
+            let mut e = [0i32; prizeline_core::MAX_CARDS];
+            for (c, x) in e.iter_mut().enumerate().take(spec.card_count as usize) {
+                *x = prizeline_env::fixtures::base_ext(spec.card_to_def[c].0);
+            }
+            e
+        };
+        let mut st = MatchState::new_initial(&spec, 0xC0FFEE + g, 0, Seat::from_u8((g / 2 % 2) as u8));
+        let mut out = st.advance(&spec);
+        let mut ctr = 0u64;
+        while matches!(out, StepOutcome::Chance { .. } | StepOutcome::Decision { .. }) && ctr < 64 {
+            if let StepOutcome::Chance { .. } = out {
+                out = st.sample_chance(&spec).expect("chance").1;
+                continue;
+            }
+            let viewer = st.chooser();
+            let opp = viewer.opponent();
+            let vis = st.visible_card_refs(&spec, viewer, &ext);
+            let own_act = active_slot(viewer);
+            let concealed_opp_root =
+                vis.board[active_slot(opp)].as_ref().is_some_and(|s| s.root.is_none());
+            if concealed_opp_root && vis.board[own_act].as_ref().is_some_and(|s| s.root.is_some()) {
+                let concealed_def = |w: &MatchState| {
+                    w.visible_card_refs(&spec, opp, &ext).board[active_slot(opp)]
+                        .as_ref()
+                        .and_then(|s| s.root)
+                        .map(|r| r.def_id)
+                };
+                let mut worlds = vec![st.snapshot()];
+                for ps in 0..96u64 {
+                    let w = st.clone_with_permuted_hidden(&spec, viewer, ps);
+                    w.verify_invariants().expect("permuted invariants");
+                    worlds.push(w);
+                }
+                let has = |want: bool| {
+                    worlds.iter().any(|w| (concealed_def(w) == Some(FX_BASIC_WATER)) == want)
+                };
+                if has(true) && has(false) {
+                    paired += 1;
+                    let cost = st.effective_retreat_cost(&spec, own_act);
+                    for w in &worlds {
+                        assert_eq!(
+                            w.effective_retreat_cost(&spec, own_act),
+                            cost,
+                            "concealed opposing passive changed the viewer's retreat cost (g{g})"
+                        );
+                        for p in &packers {
+                            let key = MaskKey { seed: g, seat: viewer as u32, dec_idx: ctr };
+                            let enc = |x: &MatchState| {
+                                p.encode_as(x, &spec, &ext, viewer, AdapterState::Idle, key, ctr as u32)
+                            };
+                            assert_eq!(enc(&st), enc(w), "concealed setup passive leaked (g{g})");
+                        }
+                    }
+                }
+            }
+            let legal = st.legal_actions(&spec);
+            ctr += 1;
+            let idx = (common::mix(g, ctr) % legal.len() as u64) as usize;
+            out = st.apply_action(&spec, legal.as_slice()[idx]).expect("legal");
+        }
+    }
+    assert!(paired > 0, "no paired setup roots exercised the concealed passive");
 }

@@ -360,3 +360,173 @@ fn from_settled_round_trip_and_rejections() {
         reject(SettledMainSnapshot { stadium: wrong_stadium, ..snap }, "stadium kind");
     });
 }
+
+// --- Settled reconstruction against effective HP and definition-id bounds. ---
+
+const HP_TOOL: CardDefId = CardDefId(3);
+const STAGE2: CardDefId = CardDefId(4);
+const HP_STADIUM: CardDefId = CardDefId(5);
+
+/// `defs()` plus a +30 max-HP Tool, a 100-HP Stage 2 creature, and a Stadium
+/// lowering Stage 2 max HP by 30 (generic synthetic archetypes).
+fn hp_spec() -> MatchSpec {
+    let mut d = defs();
+    let base = d[CREATURE.0 as usize];
+    let item = d[ITEM.0 as usize];
+    d.push(CardDef {
+        id: HP_TOOL,
+        species_id: 3,
+        trainer_kind: Some(TrainerKind::Tool),
+        trainer_effect: None,
+        passive: PassiveEffect::MaxHpBonus { amount: 30 },
+        ..item
+    });
+    d.push(CardDef { id: STAGE2, species_id: 4, stage: Some(Stage::Stage2), hp: 100, ..base });
+    d.push(CardDef {
+        id: HP_STADIUM,
+        species_id: 5,
+        trainer_kind: Some(TrainerKind::Stadium),
+        trainer_effect: None,
+        passive: PassiveEffect::Stage2HpModifierStadium { delta: -30 },
+        ..item
+    });
+    let deck: Vec<CardDefId> = [(CREATURE, 8), (STAGE2, 2), (ENERGY, 6), (HP_TOOL, 2), (HP_STADIUM, 2)]
+        .iter()
+        .flat_map(|&(d, n)| core::iter::repeat_n(d, n))
+        .collect();
+    MatchSpec::new(FORMAT, d, &deck, &deck).unwrap()
+}
+
+/// Settled world: P0 Active `CREATURE` carrying the HP Tool with `dmg0`; P1 Active
+/// `STAGE2` with `dmg1`; optional HP Stadium owned by P1.
+fn hp_settled(dmg0: u16, dmg1: u16, stadium: bool) -> Result<(), prizeline_core::InvariantError> {
+    let spec = hp_spec();
+    let tool = [card(HP_TOOL)];
+    let mut slots = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+    slots[0] = SettledBoardSlot {
+        root: Some(card(CREATURE)),
+        attached_tools: &tool,
+        damage: dmg0,
+        turn_entered: 1,
+        ..SettledBoardSlot::default()
+    };
+    slots[9] = SettledBoardSlot {
+        root: Some(card(STAGE2)),
+        damage: dmg1,
+        turn_entered: 2,
+        ..SettledBoardSlot::default()
+    };
+    let deck_of = |seat: usize| {
+        let mut rest: Vec<(CardDefId, i32)> =
+            (0..20).map(|i| card(spec.card_to_def[seat * 20 + i])).collect();
+        let mut used = vec![if seat == 0 { CREATURE } else { STAGE2 }];
+        if seat == 0 {
+            used.push(HP_TOOL);
+        }
+        if seat == 1 && stadium {
+            used.push(HP_STADIUM);
+        }
+        for u in used {
+            let i = rest.iter().position(|r| r.0 == u).unwrap();
+            rest.remove(i);
+        }
+        rest
+    };
+    let (d0, d1) = (deck_of(0), deck_of(1));
+    let (p0, p1) = (&d0[..2], &d1[..2]);
+    let snap = SettledMainSnapshot {
+        run_seed: 3,
+        episode_id: 0,
+        turn: 3,
+        first_seat: Seat::P0,
+        active_seat: Seat::P0,
+        flags: [0, 0],
+        bench_limit: [3, 3],
+        ability_group_used: [0, 0],
+        effects: &[],
+        stadium: stadium.then(|| (HP_STADIUM, 100 * i32::from(HP_STADIUM.0), Seat::P1)),
+        board_slots: &slots,
+        hand: [&[], &[]],
+        discard: [&[], &[]],
+        lost: [&[], &[]],
+        deck: [&d0[2..], &d1[2..]],
+        prizes: [p0, p1],
+    };
+    MatchState::from_settled_main_snapshot(&spec, &snap).map(|(st, _)| {
+        assert_eq!(st.effective_hp(&spec, 0), 90);
+        assert_eq!(st.effective_hp(&spec, 9), if stadium { 70 } else { 100 });
+    })
+}
+
+#[test]
+fn settled_boosted_creature_survives_on_effective_hp() {
+    // 70 damage >= printed 60 HP, but < 90 effective HP with the Tool attached.
+    hp_settled(70, 0, false).expect("boosted creature is alive");
+    assert!(hp_settled(90, 0, false).is_err(), "damage reaching effective HP is a knockout");
+}
+
+#[test]
+fn settled_stadium_reduced_hp_knockout_is_rejected() {
+    // 80 damage < printed 100 HP, but >= 70 effective HP under the Stadium.
+    hp_settled(0, 80, false).expect("alive without the Stadium");
+    assert!(hp_settled(0, 80, true).is_err(), "knocked out under the HP-lowering Stadium");
+    hp_settled(0, 60, true).expect("alive under the Stadium below 70 damage");
+}
+
+#[test]
+fn settled_out_of_range_card_def_id_errors_without_panicking() {
+    with_settled(5, |spec, snap| {
+        let bogus = CardDefId(spec.card_defs.len() as u16 + 7);
+        let reject = |s: SettledMainSnapshot<'_>, why: &str| {
+            let r = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+                MatchState::from_settled_main_snapshot(spec, &s).is_err()
+            }));
+            assert_eq!(r.ok(), Some(true), "{why}: must return Err, never panic");
+        };
+        let mut slots = *snap.board_slots;
+        slots[0].root = Some((bogus, 1));
+        reject(SettledMainSnapshot { board_slots: &slots, ..snap }, "root");
+        let evo = [(bogus, 1)];
+        let mut slots = *snap.board_slots;
+        slots[1].under_evolutions = &evo;
+        reject(SettledMainSnapshot { board_slots: &slots, ..snap }, "evolution");
+        let mut slots = *snap.board_slots;
+        slots[9].attached_tools = &evo;
+        reject(SettledMainSnapshot { board_slots: &slots, ..snap }, "tool");
+        reject(SettledMainSnapshot { stadium: Some((bogus, 1, Seat::P0)), ..snap }, "stadium");
+        let mut deck0 = snap.deck[0].to_vec();
+        deck0[0] = (bogus, 1);
+        reject(SettledMainSnapshot { deck: [&deck0, snap.deck[1]], ..snap }, "deck pile");
+    });
+}
+
+/// Two roots with identical P0 information that differ only in the traversal
+/// order of P0-concealed cards (opponent hand order, own deck order) must sample
+/// identical worlds at a fixed nonce.
+#[test]
+fn permuted_hidden_sampling_is_canonical_over_concealed_order() {
+    with_settled(11, |spec, snap| {
+        let mut hand1 = snap.hand[1].to_vec();
+        let (i, j) = (0, hand1.iter().position(|c| c.0 != hand1[0].0).unwrap());
+        hand1.swap(i, j);
+        let mut deck0 = snap.deck[0].to_vec();
+        let k = deck0.iter().position(|c| c.0 != deck0[0].0).unwrap();
+        deck0.swap(0, k);
+        let swapped = SettledMainSnapshot { hand: [snap.hand[0], &hand1], deck: [&deck0, snap.deck[1]], ..snap };
+        let (a, ext) = MatchState::from_settled_main_snapshot(spec, &snap).unwrap();
+        let (b, _) = MatchState::from_settled_main_snapshot(spec, &swapped).unwrap();
+        assert_eq!(a.player_view(spec, Seat::P0), b.player_view(spec, Seat::P0));
+        assert_eq!(a.visible_card_refs(spec, Seat::P0, &ext), b.visible_card_refs(spec, Seat::P0, &ext));
+        assert_ne!(a.canonical_hash(spec, false), b.canonical_hash(spec, false), "roots differ in hidden order");
+        for nonce in 0..32u64 {
+            let wa = a.clone_with_permuted_hidden(spec, Seat::P0, nonce);
+            let wb = b.clone_with_permuted_hidden(spec, Seat::P0, nonce);
+            wa.verify_invariants().unwrap();
+            wb.verify_invariants().unwrap();
+            assert_eq!(wa.canonical_hash(spec, true), wb.canonical_hash(spec, true), "nonce {nonce}");
+            for seat in [Seat::P0, Seat::P1] {
+                assert_eq!(wa.player_view(spec, seat), wb.player_view(spec, seat), "nonce {nonce}");
+            }
+        }
+    });
+}

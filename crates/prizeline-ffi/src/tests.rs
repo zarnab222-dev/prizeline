@@ -591,10 +591,10 @@ fn vocabulary_and_mask_configuration() {
     else {
         panic!("missing mask")
     };
-    assert!(mask.selection_context && mask.snapshot_belief);
+    assert!(mask.selection_context && mask.snapshot_belief && mask.damage_budget);
     assert_eq!(mask.mask_flags, 16);
     assert_eq!(
-        f64::from(mask.opp_discard_dropout.0) / f64::from(mask.opp_discard_dropout.1),
+        f64::from(mask.unknown_opponent_rate.0) / f64::from(mask.unknown_opponent_rate.1),
         0.25
     );
     cfg.unknown_opponent_rate = f32::NAN;

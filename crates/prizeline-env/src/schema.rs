@@ -320,7 +320,16 @@ semantic_fields! {
     F1bIsAttachedTool => F1bInt8;
     F1bIsPreEvolution => F1bInt8;
     F1bIsLost => F1bInt8;
-    F1bEnergyProvides => F1bInt8;
+    F1bEnergyProvides0 => F1bInt8;
+    F1bEnergyProvides1 => F1bInt8;
+    F1bEnergyProvides2 => F1bInt8;
+    F1bEnergyProvides3 => F1bInt8;
+    F1bEnergyProvides4 => F1bInt8;
+    F1bEnergyProvides5 => F1bInt8;
+    F1bEnergyProvides6 => F1bInt8;
+    F1bEnergyProvides7 => F1bInt8;
+    F1bEnergyProvides8 => F1bInt8;
+    F1bEnergyProvides9 => F1bInt8;
     F1bIsAceSpec => F1bInt8;
     F1bEnergyUnits => F1bFloat16;
     // F4 action options.
@@ -439,6 +448,20 @@ pub struct PromptCode {
 
 /// Number of `PromptKind` discriminants (`0..=19`).
 pub const PROMPT_KIND_COUNT: usize = 20;
+
+/// Per-`Element` energy-provision bit columns (bit `e` of `CardObsMeta::energy_provides`).
+pub const ENERGY_PROVIDES_FIELDS: [SemanticField; prizeline_core::Element::COUNT] = [
+    SemanticField::F1bEnergyProvides0,
+    SemanticField::F1bEnergyProvides1,
+    SemanticField::F1bEnergyProvides2,
+    SemanticField::F1bEnergyProvides3,
+    SemanticField::F1bEnergyProvides4,
+    SemanticField::F1bEnergyProvides5,
+    SemanticField::F1bEnergyProvides6,
+    SemanticField::F1bEnergyProvides7,
+    SemanticField::F1bEnergyProvides8,
+    SemanticField::F1bEnergyProvides9,
+];
 
 /// One schema field placement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -627,7 +650,7 @@ impl SchemaDescriptor {
                 mask_flag: mask_flags::ENERGY_PROVISION,
                 array_id: ArrayId::F1bInt8,
                 token_filter: -1,
-                col_indices: cols(&[S::F1bEnergyProvides]),
+                col_indices: cols(&ENERGY_PROVIDES_FIELDS),
             },
             StaticZeroGroup {
                 mask_flag: mask_flags::ENERGY_PROVISION,

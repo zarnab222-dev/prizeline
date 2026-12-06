@@ -430,20 +430,34 @@ fn censoring_reset_slot_and_priv_bags() {
     let mut p = d.encode(-1);
     let vocab = synthetic_vocab();
     let mut bag_checks = 0;
+    let mut aliased_seen = false;
     for _ in 0..10 {
-        // Privileged bags equal the opponent's hand / own prizes, sorted.
+        // Privileged bags equal the opponent's hand / own prizes as printing-specific
+        // ext ids (definition fallback only for copies without one), sorted.
         let buf = &d.bufs[0];
         for b in 0..buf.meta.active_count as usize {
             let slot = buf.active_slots[b] as usize;
             let seat = Seat::from_u8(buf.acting_seats[b] as u8);
             let snap = d.pool.snapshot_slot(slot).unwrap();
-            let mut hand = [CardDefId(0); 60];
-            let mut prizes = [CardDefId(0); 6];
-            let (nh, np) =
-                snap.state
-                    .ctde_privileged_bags_sorted(&snap.spec, seat, &mut hand, &mut prizes);
-            let mut want_h: Vec<i32> = hand[..nh].iter().map(|&x| vocab.ext_of_def(x)).collect();
-            let mut want_p: Vec<i32> = prizes[..np].iter().map(|&x| vocab.ext_of_def(x)).collect();
+            let blank = prizeline_core::VisibleCardRef { def_id: CardDefId(0), ext_id: 0 };
+            let mut hand = [blank; 60];
+            let mut prizes = [blank; 6];
+            let (nh, np) = snap.state.ctde_privileged_bags_with_ext(
+                &snap.spec,
+                seat,
+                &snap.deck_ext_ids,
+                &mut hand,
+                &mut prizes,
+            );
+            let ext = |r: &prizeline_core::VisibleCardRef| {
+                if r.ext_id != 0 { r.ext_id } else { vocab.ext_of_def(r.def_id) }
+            };
+            aliased_seen |= hand[..nh]
+                .iter()
+                .chain(&prizes[..np])
+                .any(|r| r.ext_id != vocab.ext_of_def(r.def_id));
+            let mut want_h: Vec<i32> = hand[..nh].iter().map(ext).collect();
+            let mut want_p: Vec<i32> = prizes[..np].iter().map(ext).collect();
             want_h.sort_unstable();
             want_p.sort_unstable();
             want_h.resize(60, 0);
@@ -459,6 +473,7 @@ fn censoring_reset_slot_and_priv_bags() {
         p = d.wait(-1);
     }
     assert!(bag_checks > 100);
+    assert!(aliased_seen, "bags must carry a reprint printing id, not only definition fallbacks");
     assert_eq!(d.finished.len(), N, "every slot censored or finished");
     for f in &d.finished {
         assert!(f.decisions <= 10);
