@@ -10,6 +10,8 @@ use crate::{
 };
 
 // Transient failure codes used only within an action or chance resolution.
+// Scratch byte reserved for replay provenance of the last successful transition.
+pub(crate) const HIDDEN_CONDITION_READ: usize = 2;
 pub(crate) const LIMIT_VM_STEPS: u8 = 1;
 pub(crate) const LIMIT_TRIGGERS: u8 = 2;
 const LIMIT_EFFECTS: u8 = 3;
@@ -1344,6 +1346,11 @@ impl MatchState {
             h.write_u64(self.header.rng_counter);
         }
         h.write_u16(self.header.ruleset);
+        h.write_u8(spec.format.allow_turn1_attack as u8);
+        h.write_u8(spec.format.allow_turn1_supporter as u8);
+        h.write_u8(self.header.first_seat);
+        h.write_u8(spec.format.opening_hand_size);
+        h.write_u8(self.header.prizes_per_seat);
         h.write_u16(self.header.turn);
         h.write_u16(self.header.next_incarnation);
         h.write_u16(self.header.chance_outcomes);
@@ -1378,6 +1385,7 @@ impl MatchState {
             let mut cur = self.piles[p_idx].head;
             while cur != NONE_U8 {
                 h.write_u16(spec.def_id_of(CardId(cur)).0);
+                h.write_u8(self.cards[cur as usize].owner);
                 h.write_u8(self.cards[cur as usize].reveal_mask);
                 cur = self.cards[cur as usize].next;
             }
@@ -1394,10 +1402,12 @@ impl MatchState {
             h.write_u16(slot.turn_entered);
             h.write_u8(slot.special_conditions);
             h.write_u8(slot.ability_used_mask);
+            h.write_u8(self.cards[slot.root_card as usize].owner);
             h.write_u8(self.cards[slot.root_card as usize].reveal_mask);
             h.write_u16(spec.def_id_of(CardId(slot.root_card)).0);
             let mut cur = slot.evo_head;
             while cur != NONE_U8 {
+                h.write_u8(self.cards[cur as usize].owner);
                 h.write_u16(spec.def_id_of(CardId(cur)).0);
                 cur = self.cards[cur as usize].next;
             }
@@ -1405,6 +1415,7 @@ impl MatchState {
             let mut cur = slot.attach_head;
             while cur != NONE_U8 {
                 h.write_u8(self.cards[cur as usize].zone);
+                h.write_u8(self.cards[cur as usize].owner);
                 h.write_u16(spec.def_id_of(CardId(cur)).0);
                 cur = self.cards[cur as usize].next;
             }
@@ -1504,11 +1515,7 @@ impl MatchState {
 
         // 2. Opponent's hidden Deck + Hand + Prizes. During setup before opponent
         //    has placed their Active, preserve the constraint that opponent's kept
-        //    opening hand contains >=1 Basic creature (keep hand separate or reject).
-        let opp_needs_basic_in_hand = matches!(
-            self.phase(),
-            Phase::SetupChooseActive | Phase::SetupChooseBench
-        ) && !self.board[active_slot(opp)].is_occupied();
+        //    opening hand contains >=1 Basic creature.
         if search_owner == Some(opp) {
             cloned.permute_hidden_piles(
                 spec,
@@ -1525,28 +1532,6 @@ impl MatchState {
                     (reveal_pile(opp), Zone::TempReveal),
                     (shuffle_buf_pile(opp), Zone::TempReveal),
                 ],
-                viewer,
-                perm_seed.wrapping_add(2),
-                &mut ctr,
-            );
-        } else if opp_needs_basic_in_hand {
-            // Permute opponent's deck+prizes freely and shuffle opponent's hand internally
-            // so the kept-Basic invariant is preserved.
-            cloned.permute_hidden_piles(
-                spec,
-                &[
-                    (deck_pile(opp), Zone::Deck),
-                    (prize_pile(opp), Zone::Prizes),
-                    (reveal_pile(opp), Zone::TempReveal),
-                    (shuffle_buf_pile(opp), Zone::TempReveal),
-                ],
-                viewer,
-                perm_seed.wrapping_add(1),
-                &mut ctr,
-            );
-            cloned.permute_hidden_piles(
-                spec,
-                &[(hand_pile(opp), Zone::Hand)],
                 viewer,
                 perm_seed.wrapping_add(2),
                 &mut ctr,
@@ -1596,6 +1581,56 @@ impl MatchState {
             }
             ends[i] = n;
         }
+        // During setup the opponent's concealed roots are Basic draws from the
+        // same pool as their concealed piles. Occupancy and incarnations stay put.
+        let opp = viewer.opponent();
+        let setup_hand = piles
+            .iter()
+            .position(|&(p, _)| p == hand_pile(opp))
+            .filter(|_| {
+                matches!(
+                    self.phase(),
+                    Phase::SetupChooseActive | Phase::SetupChooseBench | Phase::SetupDealPrizes
+                ) || self.header.prompt_kind == PromptKind::ChooseMulliganDrawCount as u8
+            });
+        let hidden_slots: Vec<_> = seat_slot_range(opp)
+            .filter(|&slot| {
+                let root = self.board[slot].root_card;
+                setup_hand.is_some()
+                    && root != NONE_U8
+                    && self.cards[root as usize].reveal_mask & known_mask == 0
+            })
+            .collect();
+        for &slot in &hidden_slots {
+            hidden[n_hidden] = CardId(self.board[slot].root_card);
+            n_hidden += 1;
+        }
+        for slot in hidden_slots {
+            let mut eligible = hidden[..n_hidden]
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| spec.def_of(**c).is_basic_creature());
+            let count = eligible.clone().count();
+            let choice = keyed_bounded(
+                perm_seed,
+                0xDEAD_BEEF,
+                RngDomain::DeckShuffle,
+                ctr,
+                count as u64,
+            );
+            let (index, &card) = eligible
+                .nth(choice as usize)
+                .expect("concealed Basic");
+            n_hidden -= 1;
+            hidden.swap(index, n_hidden);
+            self.board[slot].root_card = card.0;
+            let row = &mut self.cards[card.0 as usize];
+            row.zone = Zone::BoardRoot as u8;
+            row.host = slot as u8;
+            row.next = NONE_U8;
+            row.prev = NONE_U8;
+            row.reveal_mask = reveal_bit_for(opp);
+        }
         let pool = &mut hidden[..n_hidden];
         if let Some((held, filter, element)) = held_attachment
             && let Some(index) = pool.iter().position(|&card| card == held)
@@ -1632,6 +1667,31 @@ impl MatchState {
             deterministic_shuffle(pool, perm_seed, 0xDEAD_BEEF, RngDomain::DeckShuffle, ctr);
         }
 
+        if let Some(i) = setup_hand.filter(|_| !self.board[active_slot(opp)].is_occupied()) {
+            let start = if i == 0 { 0 } else { ends[i - 1] };
+            let hand = &positions[start..ends[i]];
+            let known_basic = hand.iter().any(|&(card, mask)| {
+                mask & known_mask != 0 && spec.def_of(card).is_basic_creature()
+            });
+            if !known_basic {
+                let concealed = |p: &&(CardId, u8)| p.1 & known_mask == 0;
+                let offset = positions[..start].iter().filter(concealed).count();
+                let length = hand.iter().filter(concealed).count();
+                // Condition the uniform permutation on the publicly known keep.
+                while !pool[offset..offset + length]
+                    .iter()
+                    .any(|&c| spec.def_of(c).is_basic_creature())
+                {
+                    deterministic_shuffle(
+                        pool,
+                        perm_seed,
+                        0xDEAD_BEEF,
+                        RngDomain::DeckShuffle,
+                        ctr,
+                    );
+                }
+            }
+        }
         let mut replacements = hidden[..n_hidden].iter();
         let mut start = 0;
         for (i, &(pile, zone)) in piles.iter().enumerate() {
@@ -1655,15 +1715,23 @@ impl MatchState {
         pile_idx: usize,
         def_id: CardDefId,
     ) -> Option<CardId> {
+        // Prefer publicly revealed copies first so playing/discarding a CardDefId from hand
+        // never leaks whether a concealed duplicate sits earlier in the hand's linked list.
+        let mut fallback = None;
         let mut cur = self.piles[pile_idx].head;
         while cur != NONE_U8 {
             let cid = CardId(cur);
             if spec.def_id_of(cid) == def_id {
-                return Some(cid);
+                if self.cards[cur as usize].reveal_mask & REVEAL_PUBLIC != 0 {
+                    return Some(cid);
+                }
+                if fallback.is_none() {
+                    fallback = Some(cid);
+                }
             }
             cur = self.cards[cur as usize].next;
         }
-        None
+        fallback
     }
 
     pub(crate) fn find_attached_energy_on_slot(&self, slot: usize) -> Option<CardId> {
@@ -1796,5 +1864,29 @@ impl FnvHasher {
     #[inline]
     pub(crate) const fn finish(self) -> u64 {
         self.0
+    }
+}
+
+impl std::hash::Hasher for FnvHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        self.write_bytes(bytes);
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write_usize(&mut self, value: usize) {
+        self.write_u64(value as u64);
+    }
+    fn write_isize(&mut self, value: isize) {
+        self.write_u64(value as i64 as u64);
+    }
+    fn write_u16(&mut self, value: u16) {
+        self.write_bytes(&value.to_le_bytes());
+    }
+    fn write_u32(&mut self, value: u32) {
+        self.write_bytes(&value.to_le_bytes());
+    }
+    fn write_u64(&mut self, value: u64) {
+        self.write_bytes(&value.to_le_bytes());
     }
 }

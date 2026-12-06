@@ -604,6 +604,7 @@ impl MatchState {
         let before = (!spec.programs().is_empty()
             || self.header.effect_len as usize == crate::MAX_EFFECTS)
             .then(|| self.snapshot());
+        self.scratch[crate::state::HIDDEN_CONDITION_READ] = 0;
         resolve(self);
         if let Some(limit) = self.resolution_limit() {
             *self = before.expect("bounded transition has a snapshot");
@@ -1645,7 +1646,8 @@ impl MatchState {
                                     hand_pile(chooser),
                                     cid,
                                     Zone::Hand,
-                                    reveal_bit_for(chooser),
+                                    reveal_bit_for(chooser)
+                                        | if reveal_public { REVEAL_PUBLIC } else { 0 },
                                 );
                             }
                         }

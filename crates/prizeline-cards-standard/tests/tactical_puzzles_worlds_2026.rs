@@ -12,8 +12,10 @@
 //! variant in `worlds_2026_e2e.rs`): `deck_size_per_seat` and `prizes_per_seat`
 //! are reduced per puzzle so a seed scan can reach the exact position; opening
 //! hand size, bench size, turn-1 rules, and every in-turn rule stay
-//! `STANDARD_2026_02`. Each builder carries a pinned seed; if the kernel shuffle
-//! changes, the harness falls back to a bounded scan and prints the new seed.
+//! `STANDARD_2026_02`. Each builder carries a pinned seed.
+//!
+//! ruling_ref: official-rulebook-2026-02, setup, turn actions, attacks and winning.
+//! Each named card uses its printing-specific ruling_ref from the Standard registry.
 
 use std::time::Instant;
 
@@ -33,7 +35,6 @@ use prizeline_core::{
 
 const P0: Seat = Seat::P0;
 const P1: Seat = Seat::P1;
-const SEED_SCAN: u64 = 50_000;
 const PERM_SEEDS: &[u64] = &[11, 22, 33, 44];
 
 const A0: u8 = active_slot(P0) as u8;
@@ -211,21 +212,8 @@ impl<'a> Script<'a> {
     }
 }
 
-/// Pinned seed first; bounded scan as a loud fallback if the kernel shuffle drifted.
 fn find(name: &str, pinned: u64, build: impl Fn(u64) -> Built) -> MatchState {
-    if let Ok(st) = build(pinned) {
-        return st;
-    }
-    for seed in 0..SEED_SCAN {
-        if let Ok(st) = build(seed) {
-            eprintln!("[{name}] PINNED SEED {pinned} STALE -> re-pin to {seed}");
-            return st;
-        }
-    }
-    panic!(
-        "[{name}] no reachable seed in 0..{SEED_SCAN}: {:?}",
-        build(pinned).err()
-    );
+    build(pinned).unwrap_or_else(|e| panic!("[{name}] pinned seed {pinned} failed: {e}"))
 }
 
 fn damage(st: &MatchState, spec: &MatchSpec, slot: u8) -> u16 {
@@ -251,7 +239,10 @@ fn replay(
     let mut it = line.iter();
     loop {
         match out {
-            StepOutcome::Terminal { .. } => return (s, out),
+            StepOutcome::Terminal { .. } => {
+                assert!(it.next().is_none(), "trailing action after terminal");
+                return (s, out);
+            }
             StepOutcome::Chance { spec: cs, .. } => {
                 let o = if cs == ChanceSpec::FairCoin { coin } else { 0 };
                 out = s.apply_chance(spec, o).expect("replay chance");
@@ -301,6 +292,7 @@ impl Expect {
 }
 
 struct Report {
+    best_line: Vec<Action>,
     pv: Vec<Action>,
 }
 
@@ -334,8 +326,8 @@ fn adjudicate(name: &str, spec: &MatchSpec, st: &MatchState, exp: Expect) -> Rep
 
     let ev = solve_max_win_prob(st, spec, cfg);
     assert_eq!(
-        (ev.win_prob.num, ev.win_prob.den),
-        (exp.win_prob.num, exp.win_prob.den),
+        (ev.win_prob.num(), ev.win_prob.den()),
+        (exp.win_prob.num(), exp.win_prob.den()),
         "[{name}] exact win_prob"
     );
     assert!(ev.nodes_expanded > 0, "[{name}] no ev nodes expanded");
@@ -352,7 +344,8 @@ fn adjudicate(name: &str, spec: &MatchSpec, st: &MatchState, exp: Expect) -> Rep
 
     let mut conf_nodes = 0;
     if exp.solvable {
-        let conf = verify_conformant_lethal(st, spec, cfg, PERM_SEEDS);
+        let conf = verify_conformant_lethal(st, spec, cfg, PERM_SEEDS)
+            .expect("nonempty permutation seeds");
         assert!(
             conf.conformant,
             "[{name}] lethal must be conformant: {conf:?}"
@@ -374,7 +367,10 @@ fn adjudicate(name: &str, spec: &MatchSpec, st: &MatchState, exp: Expect) -> Rep
         t0.elapsed(),
         lethal.pv
     );
-    Report { pv: lethal.pv }
+    Report {
+        pv: lethal.pv,
+        best_line: ev.best_line,
+    }
 }
 
 fn has(pv: &[Action], a: Action) -> bool {
@@ -440,6 +436,7 @@ fn counter_picks(pv: &[Action], slot: u8) -> usize {
         .count()
 }
 
+/// ruling_ref { source: "limitless:TWM/130", note: "attack damage and bench counter placement" }
 #[test]
 fn w01_phantom_dive_200_plus_six_counters_takes_last_three_prizes() {
     let spec = dive_spec(&[], &[("Shaymin", 4), ("Budew", 6), ("Fezandipiti ex", 4)]);
@@ -452,6 +449,7 @@ fn w01_phantom_dive_200_plus_six_counters_takes_last_three_prizes() {
     assert_eq!(counter_picks(&r.pv, B1_2), 0, "{:?}", r.pv);
 }
 
+/// ruling_ref { source: "limitless:PFL/85, limitless:MEG/127, limitless:TWM/130", note: "stadium replacement and counter prevention" }
 #[test]
 fn w02_battle_cage_forces_risky_ruins_before_phantom_dive() {
     let cage = [Action::PlayTrainer {
@@ -488,6 +486,7 @@ fn w02_battle_cage_forces_risky_ruins_before_phantom_dive() {
     adjudicate("W02-control", &ctrl, &st, Expect::DEAD);
 }
 
+/// ruling_ref { source: "limitless:ASC/16, limitless:MEG/125", note: "item lock across the turn boundary" }
 #[test]
 fn w11_budew_item_lock_blocks_rare_candy_lethal() {
     let spec = dive_spec(&[], &[("Budew", 10), ("Fezandipiti ex", 4)]);
@@ -543,6 +542,7 @@ fn w03_build(spec: &MatchSpec, seed: u64, control: bool) -> Built {
     s.finish(P0)
 }
 
+/// ruling_ref { source: "limitless:TWM/95, limitless:TWM/130", note: "counter movement before the attack" }
 #[test]
 fn w03_munkidori_adrena_brain_moves_counters_into_phantom_dive_range() {
     let spec = spec_of(
@@ -600,6 +600,7 @@ fn w04_build(spec: &MatchSpec, seed: u64) -> Built {
     s.finish(P0)
 }
 
+/// ruling_ref { source: "limitless:MEG/114, limitless:ASC/142", note: "forced switch and prize value" }
 #[test]
 fn w04_boss_orders_pulls_two_prize_fezandipiti_for_game() {
     let spec = spec_of(
@@ -657,6 +658,7 @@ fn w05_build(spec: &MatchSpec, seed: u64, balloon: bool) -> Built {
     s.finish(P0)
 }
 
+/// ruling_ref { source: "limitless:ASC/181, limitless:TWM/130", note: "retreat cost and the ensuing attack" }
 #[test]
 fn w05_air_balloon_free_retreat_into_dragapult_lethal() {
     let deck = |balloon: usize| {
@@ -717,6 +719,7 @@ fn w06_build(spec: &MatchSpec, seed: u64) -> Built {
     s.finish(P0)
 }
 
+/// ruling_ref { source: "limitless:TEF/129, limitless:MEG/56", note: "hand growth before counter placement" }
 #[test]
 fn w06_dudunsparce_run_away_draw_grows_hand_before_powerful_hand() {
     let spec = spec_of(
@@ -754,6 +757,7 @@ fn w07_build(spec: &MatchSpec, seed: u64) -> Built {
     s.finish(P0)
 }
 
+/// ruling_ref { source: "limitless:MEG/125, limitless:MEG/56", note: "evolution and draw before counter placement" }
 #[test]
 fn w07_rare_candy_alakazam_psychic_draw_then_powerful_hand() {
     let spec = spec_of(
@@ -796,6 +800,7 @@ fn w12_build(spec: &MatchSpec, seed: u64, tool: bool) -> Built {
     s.finish(P0)
 }
 
+/// ruling_ref { source: "limitless:SFA/40, limitless:ASC/181, limitless:SSP/191", note: "tool-dependent restriction on special energy" }
 #[test]
 fn w12_genesect_tool_locks_enriching_energy_for_powerful_hand() {
     let spec = spec_of(
@@ -871,9 +876,14 @@ fn arrow_line(target: u8) -> [Action; 3] {
 fn arrow_damage(st: &MatchState, spec: &MatchSpec, target: u8) -> u16 {
     let before = damage(st, spec, target);
     let (after, _) = replay(st, spec, &arrow_line(target), 0);
+    assert!(
+        after.player_view(spec, P0).board[target as usize].is_some(),
+        "target was knocked out"
+    );
     damage(&after, spec, target) - before
 }
 
+/// ruling_ref { source: "limitless:ASC/142, limitless:DRI/10", note: "bench protection against targeted damage" }
 #[test]
 fn w08_cruel_arrow_shaymin_shield_forces_active_target() {
     let spec = spec_of(
@@ -916,6 +926,7 @@ fn w08_cruel_arrow_shaymin_shield_forces_active_target() {
     );
 }
 
+/// ruling_ref { source: "limitless:ASC/142, limitless:TWM/130", note: "bench protection on the defending creature" }
 #[test]
 fn w09_cruel_arrow_blocked_by_tera_on_benched_dragapult_ex() {
     let spec = spec_of(
@@ -999,6 +1010,7 @@ fn w10_build(spec: &MatchSpec, seed: u64) -> Built {
     s.finish(P0)
 }
 
+/// ruling_ref { source: "limitless:POR/71, limitless:TWM/128, limitless:DRI/10", note: "coin-dependent energy discard and retreat" }
 #[test]
 fn w10_crushing_hammer_coin_is_exactly_one_half_over_two_turns() {
     let spec = spec_of(
@@ -1018,7 +1030,7 @@ fn w10_crushing_hammer_coin_is_exactly_one_half_over_two_turns() {
         ],
     );
     let st = find("W10", 6, |seed| w10_build(&spec, seed));
-    adjudicate(
+    let report = adjudicate(
         "W10",
         &spec,
         &st,
@@ -1029,6 +1041,12 @@ fn w10_crushing_hammer_coin_is_exactly_one_half_over_two_turns() {
             extra_turns: 2,
         },
     );
+    assert!(report.best_line.contains(&Action::PlayTrainer {
+        def_id: id("Crushing Hammer")
+    }));
+    let (tail, outcome) = replay(&st, &spec, &report.best_line, 0);
+    assert!(!wins(outcome, P0));
+    assert!(tail.turn() > st.turn() + 2 || matches!(outcome, StepOutcome::Terminal { .. }));
     // Adjudicate the coin branches exactly: heads is a forced win, tails is lost.
     let hammer = [
         Action::AttachEnergy {

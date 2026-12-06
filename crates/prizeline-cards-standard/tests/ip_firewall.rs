@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use prizeline_cards_standard::V01_WORLDS_2026_CARDS;
+use prizeline_cards_standard::all_standard_cards;
 use prizeline_dsl::EnergyKind;
 
 /// Crates whose sources must contain zero real card names or franchise terms.
@@ -148,7 +148,7 @@ fn contains_banned(text: &str, n: &Needle) -> bool {
 /// element vocabulary, not IP.
 fn forbidden_needles() -> Vec<Needle> {
     let mut out = Vec::new();
-    for card in V01_WORLDS_2026_CARDS {
+    for card in all_standard_cards() {
         if card.energy_kind == Some(EnergyKind::Basic) {
             continue;
         }
@@ -260,6 +260,10 @@ fn ip_free_crate_sources_contain_zero_real_card_names_or_franchise_terms() {
         let src = manifest.join("..").join(krate).join("src");
         let before = files.len();
         rust_files(&src, &mut files);
+        let tests = manifest.join("..").join(krate).join("tests");
+        if tests.is_dir() {
+            rust_files(&tests, &mut files);
+        }
         assert!(
             files.len() > before,
             "expected at least one source file in {}",

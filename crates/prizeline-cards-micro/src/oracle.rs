@@ -102,6 +102,7 @@ pub struct ReferenceOracle {
     pub stadium: Option<(CardDefId, Seat)>,
     pub deck: [Vec<CardDefId>; 2],
     pub hand: [Vec<CardDefId>; 2],
+    pub hand_revealed: [Vec<CardDefId>; 2],
     pub discard: [Vec<CardDefId>; 2],
     pub prizes: [Vec<CardDefId>; 2],
     pub lost: [Vec<CardDefId>; 2],
@@ -142,6 +143,7 @@ impl ReferenceOracle {
             stadium: None,
             deck: [p0_deck, p1_deck],
             hand: [p0_hand, p1_hand],
+            hand_revealed: [Vec::new(), Vec::new()],
             discard: [Vec::new(), Vec::new()],
             prizes: [Vec::new(), Vec::new()],
             lost: [Vec::new(), Vec::new()],
@@ -589,6 +591,9 @@ impl ReferenceOracle {
         opp_discard.sort_unstable();
         opp_lost.sort_unstable();
 
+        let mut opp_revealed_hand = self.hand_revealed[opp as usize].clone();
+        opp_revealed_hand.sort_unstable();
+
         PlayerView {
             viewer,
             active_seat: self.active_seat,
@@ -607,7 +612,7 @@ impl ReferenceOracle {
             own_lost,
             own_revealed,
             opp_hand_len: self.hand[opp as usize].len() as u8,
-            opp_revealed_hand: Vec::new(),
+            opp_revealed_hand,
             opp_deck_len: self.deck[opp as usize].len() as u8,
             opp_prizes_len: self.prizes[opp as usize].len() as u8,
             opp_discard,
@@ -623,7 +628,7 @@ impl ReferenceOracle {
         match self.phase {
             Phase::SetupChooseActive => {
                 if let Action::SetupPlaceActive { def_id } = action {
-                    remove_one(&mut self.hand[c as usize], def_id);
+                    self.remove_from_hand(c, def_id);
                     let inc = self.alloc_inc();
                     self.board[active_slot(c)] = Some(OracleSlot::new_basic(inc, def_id, 0, Some(c)));
                     self.phase = Phase::SetupChooseBench;
@@ -632,7 +637,7 @@ impl ReferenceOracle {
             }
             Phase::SetupChooseBench => match action {
                 Action::SetupPlaceBench { def_id } => {
-                    remove_one(&mut self.hand[c as usize], def_id);
+                    self.remove_from_hand(c, def_id);
                     let slot = self.first_open_bench(spec, c).expect("open bench");
                     let inc = self.alloc_inc();
                     self.board[slot] = Some(OracleSlot::new_basic(inc, def_id, 0, Some(c)));
@@ -684,13 +689,13 @@ impl ReferenceOracle {
             },
             Phase::Main => match action {
                 Action::PlayBasicToBench { def_id } => {
-                    remove_one(&mut self.hand[c as usize], def_id);
+                    self.remove_from_hand(c, def_id);
                     let slot = self.first_open_bench(spec, c).expect("bench");
                     let inc = self.alloc_inc();
                     self.board[slot] = Some(OracleSlot::new_basic(inc, def_id, self.turn, None));
                 }
                 Action::Evolve { def_id, slot } => {
-                    remove_one(&mut self.hand[c as usize], def_id);
+                    self.remove_from_hand(c, def_id);
                     let s = self.board[slot as usize].as_mut().expect("occupied");
                     s.under_evolutions.insert(0, s.root_def);
                     s.root_def = def_id;
@@ -700,7 +705,7 @@ impl ReferenceOracle {
                     self.resolve_kos(spec, OracleKoWindow::Main, OraclePromoteResume::Main);
                 }
                 Action::AttachEnergy { def_id, slot } => {
-                    remove_one(&mut self.hand[c as usize], def_id);
+                    self.remove_from_hand(c, def_id);
                     self.board[slot as usize]
                         .as_mut()
                         .unwrap()
@@ -709,7 +714,7 @@ impl ReferenceOracle {
                     self.flags[c as usize] |= SEAT_FLAG_ENERGY_ATTACHED;
                 }
                 Action::AttachTool { def_id, slot } => {
-                    remove_one(&mut self.hand[c as usize], def_id);
+                    self.remove_from_hand(c, def_id);
                     self.board[slot as usize]
                         .as_mut()
                         .unwrap()
@@ -717,7 +722,7 @@ impl ReferenceOracle {
                         .push(def_id);
                 }
                 Action::PlayTrainer { def_id } => {
-                    remove_one(&mut self.hand[c as usize], def_id);
+                    self.remove_from_hand(c, def_id);
                     let def = *spec.def(def_id);
                     match def.trainer_kind {
                         Some(TrainerKind::Stadium) => {
@@ -938,6 +943,7 @@ impl ReferenceOracle {
                                         seat,
                                         def_id,
                                     });
+                                    self.hand_revealed[seat as usize].push(def_id);
                                 }
                                 self.hand[seat as usize].push(def_id);
                             }
@@ -1094,6 +1100,16 @@ impl ReferenceOracle {
         self.enter_main();
     }
 
+    fn remove_from_hand(&mut self, seat: Seat, def_id: CardDefId) {
+        remove_one(&mut self.hand[seat as usize], def_id);
+        if let Some(pos) = self.hand_revealed[seat as usize]
+            .iter()
+            .position(|&d| d == def_id)
+        {
+            self.hand_revealed[seat as usize].swap_remove(pos);
+        }
+    }
+
     fn queue_shuffle(&mut self, seat: Seat, draw_after: u8) {
         let pile_len = self.deck[seat as usize].len() as u8;
         self.pending = OraclePending::ShuffleDeck { seat, draw_after };
@@ -1110,6 +1126,7 @@ impl ReferenceOracle {
             }
             SimpleEffect::ShuffleHandAndDraw { count } => {
                 let h = core::mem::take(&mut self.hand[seat as usize]);
+                self.hand_revealed[seat as usize].clear();
                 self.deck[seat as usize].extend(h);
                 self.queue_shuffle(seat, count);
             }

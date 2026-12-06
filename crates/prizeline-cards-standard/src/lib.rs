@@ -1198,6 +1198,10 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
     },
 ];
 
+pub fn all_standard_cards() -> &'static [StandardCardEntry] {
+    V01_WORLDS_2026_CARDS
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

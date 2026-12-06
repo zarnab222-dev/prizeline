@@ -250,6 +250,18 @@ impl MatchState {
         }
     }
 
+    fn note_hidden_condition(&mut self, cond: Condition) {
+        if matches!(
+            cond,
+            Condition::HasZoneMatching {
+                zone: PickZone::Hand | PickZone::Deck,
+                ..
+            } | Condition::CanEvolutionSkip
+        ) {
+            self.scratch[crate::state::HIDDEN_CONDITION_READ] = 1;
+        }
+    }
+
     // --- Pure Condition & BoardFilter evaluation ---
 
     pub(crate) fn slot_matches_board_filter(
@@ -596,6 +608,9 @@ impl MatchState {
         source_card: u8,
         context: VmContext,
     ) {
+        for &cond in &spec.program(pid).preconditions {
+            self.note_hidden_condition(cond);
+        }
         self.push_vm_program(
             spec,
             pid,
@@ -706,6 +721,7 @@ impl MatchState {
                     self.set_vm_pc(target_pc);
                 }
                 Instr::JumpIf { cond, target_pc } => {
+                    self.note_hidden_condition(cond);
                     if self.eval_condition(spec, actor, host_slot, last_count, cond) {
                         self.set_vm_pc(target_pc);
                     } else {
@@ -1618,29 +1634,25 @@ impl MatchState {
                     top.regs[0] |= elem_bit;
                 }
 
+                let visible = reveal_bit_for(actor) | if reveal_public { REVEAL_PUBLIC } else { 0 };
                 match dest {
                     PickDest::ActorHand => {
-                        self.push_pile_back(
-                            hand_pile(actor),
-                            cid,
-                            Zone::Hand,
-                            reveal_bit_for(actor),
-                        );
+                        self.push_pile_back(hand_pile(actor), cid, Zone::Hand, visible);
                     }
                     PickDest::ActorBench => {
                         if let Some(slot) = self.first_empty_bench_slot(actor) {
                             self.bench_from_zone(spec, slot, cid, src);
                         } else {
-                            self.push_pile_back(
-                                hand_pile(actor),
-                                cid,
-                                Zone::Hand,
-                                reveal_bit_for(actor),
-                            );
+                            self.push_pile_back(hand_pile(actor), cid, Zone::Hand, visible);
                         }
                     }
                     PickDest::ActorDeck => {
-                        self.push_pile_back(deck_pile(actor), cid, Zone::Deck, 0);
+                        self.push_pile_back(
+                            deck_pile(actor),
+                            cid,
+                            Zone::Deck,
+                            if reveal_public { REVEAL_PUBLIC } else { 0 },
+                        );
                     }
                     PickDest::ActorDiscard => {
                         self.push_pile_back(
@@ -1676,12 +1688,7 @@ impl MatchState {
                     }
                     PickDest::SplitHandAndAttach => {
                         if picked == 0 {
-                            self.push_pile_back(
-                                hand_pile(actor),
-                                cid,
-                                Zone::Hand,
-                                reveal_bit_for(actor),
-                            );
+                            self.push_pile_back(hand_pile(actor), cid, Zone::Hand, visible);
                         } else if selected_slot != NONE_U8
                             && self.board[selected_slot as usize].is_occupied()
                             && slot_owner(selected_slot as usize) == actor
@@ -1689,12 +1696,7 @@ impl MatchState {
                             self.attach_energy_from_zone(spec, selected_slot as usize, cid, src);
                         } else if seat_slot_range(actor).any(|s| self.board[s].is_occupied()) {
                             // Hold card safely in reveal_pile while chooser selects own board slot.
-                            self.push_pile_back(
-                                reveal_pile(actor),
-                                cid,
-                                Zone::TempReveal,
-                                reveal_bit_for(actor) | if reveal_public { REVEAL_PUBLIC } else { 0 },
-                            );
+                            self.push_pile_back(reveal_pile(actor), cid, Zone::TempReveal, visible);
                             let top = self.top_frame_mut().expect("vm frame");
                             top.stage = 2;
                             self.header.chooser = actor as u8;
@@ -1702,12 +1704,7 @@ impl MatchState {
                             self.header.phase = Phase::AwaitPrompt as u8;
                             return;
                         } else {
-                            self.push_pile_back(
-                                hand_pile(actor),
-                                cid,
-                                Zone::Hand,
-                                reveal_bit_for(actor),
-                            );
+                            self.push_pile_back(hand_pile(actor), cid, Zone::Hand, visible);
                         }
                     }
                 }
@@ -1814,15 +1811,17 @@ impl MatchState {
 
     fn set_opp_hand_public_reveal(&mut self, actor: Seat, active: bool) {
         let opp = actor.opponent();
-        let opp_bit = reveal_bit_for(opp);
+        let actor_bit = reveal_bit_for(actor);
+        const TEMPORARY: u8 = 1 << 3;
         let mut cur = self.piles[hand_pile(opp)].head;
         while cur != NONE_U8 {
-            if active {
-                self.cards[cur as usize].reveal_mask |= REVEAL_PUBLIC | opp_bit;
-            } else {
-                self.cards[cur as usize].reveal_mask = opp_bit;
+            let row = &mut self.cards[cur as usize];
+            if active && row.reveal_mask & (actor_bit | REVEAL_PUBLIC) == 0 {
+                row.reveal_mask |= actor_bit | TEMPORARY;
+            } else if !active && row.reveal_mask & TEMPORARY != 0 {
+                row.reveal_mask &= !(actor_bit | TEMPORARY);
             }
-            cur = self.cards[cur as usize].next;
+            cur = row.next;
         }
     }
 
@@ -1887,6 +1886,9 @@ impl MatchState {
             } else {
                 Some(trig.host_slot as usize)
             };
+            for &cond in &spec.program(definition.program).preconditions {
+                self.note_hidden_condition(cond);
+            }
             if !self.eval_program_preconditions(
                 spec,
                 trig.actor_seat,
@@ -2289,6 +2291,13 @@ mod tests {
                 .apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(1) })
                 .expect("pick fire");
             assert_eq!(out, StepOutcome::Decision { chooser: Seat::P0 });
+            for seed in 0..16 {
+                let world = s.clone_with_permuted_hidden(&spec, Seat::P1, seed);
+                assert_eq!(
+                    world.player_view(&spec, Seat::P1).opp_revealed_hand,
+                    [CardDefId(1)]
+                );
+            }
             // Distinct elements: Fire is now excluded even though another Fire copy is in deck!
             let legal = s.legal_actions(&spec);
             assert!(!legal.contains(&Action::ChooseCardDef { def_id: CardDefId(1) }));

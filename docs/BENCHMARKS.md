@@ -6,15 +6,15 @@ every engineering optimization or algorithmic promotion must clear its pre-regis
 
 ### v0.1 snapshot vs before-image undo gate (`bench-undo`, 2026-12-05 — **measurement**)
 - **host & toolchain:** AMD Ryzen 7 5800X (8C/16T, single core pinned via `affinity_mask=16`), Windows 11 Pro N `10.0.26300` (`x86_64-pc-windows-msvc`), `rustc 1.100.1 (20ddd0171 2026-11-25)`, workspace `--release` (`opt-level=3`, `lto="thin"`, `codegen-units=1`, `panic="abort"`), commit `274a9a6`, `RulesetVersion::Standard2026_02`, `seed=202602`, `order_seed=41`, `roots=4`, `depth=4`, `width=3`.
-- **protocol:** 2 completed independent launches × 10 paired randomized windows (~15–20s per variant per window; 3rd launch interrupted mid-window 5 by host restart, matching prior launches). every paired window verified identical expanded edges, decisions, trace hash, and restored root hashes.
+- **protocol:** 2 completed independent launches × 10 paired randomized windows (~15–20s per variant per window; 3rd launch interrupted mid-window 5 by host restart). every paired window verified identical expanded edges, decisions, trace hash, and restored root hashes.
 
 | workload | variant A (`SnapshotRestore`, `2,816 B`) | variant B (`BeforeImageJournal` full-image slab) | paired gmean ratio `A/B` (95% bootstrap CI) | gate (`>= 1.20×`) verdict |
 |---|---:|---:|---:|---|
-| **Tier 0a Micro-TCG** (`114.8M–133.4M` edges/win) | `~7.0M–7.7M` dec/s (`~126–146 ns/edge`) | `~6.8M–8.3M` dec/s (`~117–147 ns/edge`) | launch 0: `1.059×` `[1.017, 1.106]` · launch 1: `1.006×` `[0.968, 1.039]` | **PRUNE** (`< 1.20×`) |
-| **Worlds 2026 Finals** (`120` cards, `63.3M–63.6M` edges/win) | `~3.0M–3.7M` dec/s (`~240–322 ns/edge`) | `~2.7M–3.6M` dec/s (`~250–330 ns/edge`) | launch 0: `0.992×` `[0.950, 1.030]` · launch 1: `0.993×` `[0.961, 1.030]` | **PRUNE** (`< 1.20×`) |
-| **synthetic sparse model** (`[u64; 352]` copy vs 4 known dirty words, **simulation**) | `~57–64 ns/edge` (`2,816 B` copy) | `~6–7 ns/edge` (4-word sparse restore, 0 logging overhead) | saves `<= 55 ns/edge` -> Amdahl ceiling `<= 1.25×` on Finals before instrumentation overhead | **do not build crate-internal dirty-word journal in v0.1** |
+| **Tier 0a Micro-TCG** (`114.8M–133.4M` edges/win) | `~7.0M–7.7M` dec/s (`~126–146 ns/edge`) | `~6.8M–8.3M` dec/s (`~117–147 ns/edge`) | launch 0: `1.059×` `[1.017, 1.106]` · launch 1: `1.006×` `[0.968, 1.039]` | **below threshold (interim)** (`< 1.20×`) |
+| **Worlds 2026 Finals** (`120` cards, `63.3M–63.6M` edges/win) | `~3.0M–3.7M` dec/s (`~240–322 ns/edge`) | `~2.7M–3.6M` dec/s (`~250–330 ns/edge`) | launch 0: `0.992×` `[0.950, 1.030]` · launch 1: `0.993×` `[0.961, 1.030]` | **below threshold (interim)** (`< 1.20×`) |
+| **synthetic sparse model** (`[u64; 352]` copy vs 4 known dirty words, **simulation**) | `~57–64 ns/edge` (`2,816 B` copy) | `~6–7 ns/edge` (4-word sparse restore, 0 logging overhead) | saves `<= 55 ns/edge` -> Amdahl ceiling `240 / (240 - 55) = 240 / 185 = 1.297×` on Finals before instrumentation overhead | **do not build crate-internal dirty-word journal in v0.1** |
 
-- **verdict:** retain `2,816 B` flat `MatchState::snapshot()` as the sole backtracking primitive in v0.1; prune undo journaling per pre-registered gate.
+- **verdict:** only 2 of 3 launches completed. the formal three-launch gate is incomplete. snapshots remain the interim choice.
 
 ## 1. correctness gates (non-negotiable, block every release)
 

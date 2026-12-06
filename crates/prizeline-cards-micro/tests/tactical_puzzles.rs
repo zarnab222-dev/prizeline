@@ -6,8 +6,10 @@
 //! Every position is reached only through public kernel transitions from
 //! `MatchState::new_initial` (opening deal, setup, scripted turns, explicit chance
 //! outcomes) with `verify_invariants()` after every step: no state surgery. Each
-//! builder carries a pinned seed; if the kernel shuffle ever changes, the harness
-//! falls back to a bounded seed scan and prints the replacement seed.
+//! builder carries a pinned seed.
+//!
+//! ruling_ref: official-rulebook-2026-02, setup, turn actions, attacks and winning.
+//! Synthetic card effects use the Tier 0a definitions cited by MICRO_RULES_REF.
 //!
 //! Formats are `TIER_0A_MICRO` with only `prizes_per_seat` / `bench_limit`
 //! varied per puzzle (stated on each builder); every in-turn rule is unchanged.
@@ -33,7 +35,6 @@ use prizeline_core::{
 
 const P0: Seat = Seat::P0;
 const P1: Seat = Seat::P1;
-const SEED_SCAN: u64 = 20_000;
 const PERM_SEEDS: &[u64] = &[11, 22, 33, 44];
 
 fn micro_format(prizes: u8, bench: u8) -> FormatConfig {
@@ -176,21 +177,8 @@ impl<'a> Script<'a> {
     }
 }
 
-/// Pinned seed first; bounded scan as a loud fallback if the kernel shuffle drifted.
 fn find(name: &str, pinned: u64, build: impl Fn(u64) -> Built) -> MatchState {
-    if let Ok(st) = build(pinned) {
-        return st;
-    }
-    for seed in 0..SEED_SCAN {
-        if let Ok(st) = build(seed) {
-            eprintln!("[{name}] PINNED SEED {pinned} STALE -> re-pin to {seed}");
-            return st;
-        }
-    }
-    panic!(
-        "[{name}] no reachable seed in 0..{SEED_SCAN}: {:?}",
-        build(pinned).err()
-    );
+    build(pinned).unwrap_or_else(|e| panic!("[{name}] pinned seed {pinned} failed: {e}"))
 }
 
 fn damage(st: &MatchState, spec: &MatchSpec, slot: usize) -> u16 {
@@ -211,7 +199,10 @@ fn replay(st: &MatchState, spec: &MatchSpec, line: &[Action], coin: u16) -> Step
     let mut it = line.iter();
     loop {
         match out {
-            StepOutcome::Terminal { .. } => return out,
+            StepOutcome::Terminal { .. } => {
+                assert!(it.next().is_none(), "trailing action after terminal");
+                return out;
+            }
             StepOutcome::Chance { spec: cs, .. } => {
                 let o = if cs == ChanceSpec::FairCoin { coin } else { 0 };
                 out = s.apply_chance(spec, o).expect("replay chance");
@@ -297,8 +288,8 @@ fn adjudicate(name: &str, spec: &MatchSpec, st: &MatchState, exp: Expect) -> Rep
 
     let ev = solve_max_win_prob(st, spec, cfg);
     assert_eq!(
-        (ev.win_prob.num, ev.win_prob.den),
-        (exp.win_prob.num, exp.win_prob.den),
+        (ev.win_prob.num(), ev.win_prob.den()),
+        (exp.win_prob.num(), exp.win_prob.den()),
         "[{name}] exact win_prob"
     );
     assert!(ev.nodes_expanded > 0, "[{name}] no ev nodes expanded");
@@ -317,7 +308,8 @@ fn adjudicate(name: &str, spec: &MatchSpec, st: &MatchState, exp: Expect) -> Rep
     }
 
     if exp.solvable && exp.conformant {
-        let conf = verify_conformant_lethal(st, spec, cfg, PERM_SEEDS);
+        let conf = verify_conformant_lethal(st, spec, cfg, PERM_SEEDS)
+            .expect("nonempty permutation seeds");
         assert!(
             conf.conformant,
             "[{name}] open-board lethal must be conformant: {conf:?}"
@@ -387,6 +379,7 @@ fn p01() -> (MatchSpec, MatchState) {
     (spec, st)
 }
 
+/// ruling_ref { source: "official-rulebook-2026-02; prizeline-micro-spec-v0.1", note: "manual attachment, retreat and the attack step" }
 #[test]
 fn p01_energy_attach_retreat_attack_lethal() {
     let (spec, st) = p01();
@@ -424,6 +417,7 @@ fn p02_build(spec: &MatchSpec, seed: u64, defender: CardDefId) -> Built {
     s.finish(P0)
 }
 
+/// ruling_ref { source: "official-rulebook-2026-02; prizeline-micro-spec-v0.1", note: "applying weakness to active attack damage" }
 #[test]
 fn p02_weakness_doubles_into_lethal_vs_non_weak_control() {
     let weak_spec = spec_of(
@@ -493,6 +487,7 @@ fn p03_build(spec: &MatchSpec, seed: u64) -> Built {
     s.finish(P0)
 }
 
+/// ruling_ref { source: "official-rulebook-2026-02; prizeline-micro-spec-v0.1", note: "resistance after weakness in the damage calculation" }
 #[test]
 fn p03_resistance_minus_30_prevents_lethal() {
     let spec = spec_of(
@@ -548,6 +543,7 @@ fn p04_build(spec: &MatchSpec, seed: u64, strap: bool) -> Built {
     s.finish(P0)
 }
 
+/// ruling_ref { source: "official-rulebook-2026-02; prizeline-micro-spec-v0.1", note: "tool adjustment to the energy retreat cost" }
 #[test]
 fn p04_feather_strap_enables_retreat_into_voltcrest_lethal() {
     let spec = spec_of(
@@ -647,6 +643,7 @@ fn shield_spec(gust: bool) -> MatchSpec {
     )
 }
 
+/// ruling_ref { source: "official-rulebook-2026-02; prizeline-micro-spec-v0.1", note: "forced switch and taking the final prize" }
 #[test]
 fn p05_gust_command_drags_damaged_bench_target_for_last_prize() {
     let spec = shield_spec(true);
@@ -659,6 +656,7 @@ fn p05_gust_command_drags_damaged_bench_target_for_last_prize() {
     assert!(r.pv.contains(&Action::ChooseSlot { slot: B1_0 }));
 }
 
+/// ruling_ref { source: "official-rulebook-2026-02; prizeline-micro-spec-v0.1", note: "prevention of attack damage on the bench" }
 #[test]
 fn p06_bench_snipe_blocked_by_ironveil_shield_vs_unshielded_control() {
     let spec = shield_spec(false);
@@ -735,6 +733,7 @@ fn counters_spec() -> MatchSpec {
     )
 }
 
+/// ruling_ref { source: "official-rulebook-2026-02; prizeline-micro-spec-v0.1", note: "placing damage counters and resolving simultaneous knockouts" }
 #[test]
 fn p07_voltcrest_bench_counters_bypass_shield_for_double_ko() {
     let spec = counters_spec();
@@ -755,6 +754,7 @@ fn p07_voltcrest_bench_counters_bypass_shield_for_double_ko() {
     );
 }
 
+/// ruling_ref { source: "official-rulebook-2026-02; prizeline-micro-spec-v0.1", note: "stadium prevention of bench counter placement" }
 #[test]
 fn p08_ward_sanctum_blocks_bench_counters_leaving_single_prize() {
     let spec = counters_spec();
@@ -783,6 +783,7 @@ fn p09_build(spec: &MatchSpec, seed: u64) -> Built {
     s.finish(P0)
 }
 
+/// ruling_ref { source: "official-rulebook-2026-02; prizeline-micro-spec-v0.1", note: "coin bonus under the synthetic attack definition" }
 #[test]
 fn p09_sparkling_coin_flip_is_exactly_one_half() {
     let spec = spec_of(
@@ -839,12 +840,14 @@ fn p10_build(spec: &MatchSpec, seed: u64) -> Built {
     s.finish(P0)
 }
 
+/// ruling_ref { source: "official-rulebook-2026-02; prizeline-micro-spec-v0.1", note: "draw order and concealed prize cards" }
 #[test]
 fn p10_conformant_passes_on_open_board_and_fails_on_hidden_top_deck() {
     // Pass: P01's lethal uses only the open board and the solver's own hand.
     let (spec, st) = p01();
     let cfg = PuzzleConfig::lethal_this_turn(&st);
-    let conf = verify_conformant_lethal(&st, &spec, cfg, &[1, 2, 3, 4, 5, 6, 7, 8]);
+    let conf = verify_conformant_lethal(&st, &spec, cfg, &[1, 2, 3, 4, 5, 6, 7, 8])
+        .expect("nonempty permutation seeds");
     assert!(conf.conformant, "{conf:?}");
     assert_eq!(conf.plan, solve_deterministic_lethal(&st, &spec, cfg).pv);
     assert_eq!(conf.worlds_checked, 9);
@@ -881,7 +884,8 @@ fn p10_conformant_passes_on_open_board_and_fails_on_hidden_top_deck() {
         })
     );
     let cfg = PuzzleConfig::lethal_this_turn(&st);
-    let conf = verify_conformant_lethal(&st, &spec, cfg, &[1, 2, 3, 4, 5, 6, 7, 8]);
+    let conf = verify_conformant_lethal(&st, &spec, cfg, &[1, 2, 3, 4, 5, 6, 7, 8])
+        .expect("nonempty permutation seeds");
     assert!(!conf.conformant, "{conf:?}");
     assert!(conf.plan.is_empty());
     assert!(!conf.unsolvable_seeds.is_empty(), "{conf:?}");
