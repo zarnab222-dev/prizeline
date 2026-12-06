@@ -1416,21 +1416,29 @@ impl MatchState {
                 let mut moved = 0u8;
                 for _ in 0..look {
                     if let Some(cid) = self.pop_pile_front(deck_pile(seat)) {
+                        let keep_pub = self.deterministic_deck_pop_public(seat, cid);
                         self.on_private_deck_pop(seat, cid);
                         self.push_pile_back(
                             reveal_pile(seat),
                             cid,
                             Zone::TempReveal,
-                            reveal_bit_for(seat),
+                            reveal_bit_for(seat) | keep_pub,
                         );
                         moved += 1;
                     }
                 }
                 if moved == 1 {
                     if let Some(cid) = self.pop_pile_front(reveal_pile(seat)) {
-                        self.push_pile_back(hand_pile(seat), cid, Zone::Hand, reveal_bit_for(seat));
+                        let keep_pub = self.cards[cid.0 as usize].reveal_mask & REVEAL_PUBLIC;
+                        self.push_pile_back(
+                            hand_pile(seat),
+                            cid,
+                            Zone::Hand,
+                            reveal_bit_for(seat) | keep_pub,
+                        );
                     }
                 } else if moved > 1 {
+                    self.conceal_public_in_pile(reveal_pile(seat));
                     self.push_frame(Frame32 {
                         actor_seat: seat as u8,
                         resume_tag: ResumeTag::TopDeckSplit as u8,
@@ -2026,8 +2034,9 @@ impl MatchState {
                             self.find_first_in_pile_by_def(spec, deck_pile(chooser), def_id)
                         {
                             self.remove_from_pile(deck_pile(chooser), cid);
-                            if !is_bench && !reveal_public {
-                                self.conceal_opp_deck_positions_preserving_non_prize(chooser);
+                            self.conceal_opp_deck_positions_preserving_non_prize(chooser);
+                            if is_bench || reveal_public {
+                                self.on_public_deck_pop(spec, chooser, cid);
                             }
                             if is_bench {
                                 if let Some(slot) = self.first_empty_bench_slot(chooser) {
