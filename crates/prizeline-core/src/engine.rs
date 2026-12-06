@@ -2113,3 +2113,43 @@ pub(crate) fn decode_filter(tag: u8, param: u16) -> CardFilter {
         _ => CardFilter::Any,
     }
 }
+
+/// Episode-domain constant isolating CRN nonce streams from per-episode streams.
+const CRN_NONCE_EPISODE: u64 = 0xC4A1_1CE5_0DD5_EED5;
+
+impl MatchState {
+    /// Common-random-numbers chance sampling for search rollouts: the sampled
+    /// outcome (coin flip or macro shuffle stream) is a pure function of
+    /// `(nonce, current state)`, independent of this state's `run_seed`,
+    /// `episode_id`, and `rng_counter`, so sibling candidates sharing a nonce see
+    /// identical draws. `rng_counter` still advances by exactly the number of
+    /// draws consumed. Callers resolving several chance nodes in one rollout step
+    /// must pass a distinct nonce per node.
+    pub fn sample_chance_with_nonce(
+        &mut self,
+        spec: &MatchSpec,
+        nonce: u64,
+    ) -> Result<(u16, StepOutcome), StepError> {
+        if self.phase() != Phase::AwaitChance {
+            return Err(StepError::NotAtChance);
+        }
+        let (seed, episode, counter) = (
+            self.header.run_seed,
+            self.header.episode_id,
+            self.header.rng_counter,
+        );
+        self.header.run_seed = nonce;
+        self.header.episode_id = CRN_NONCE_EPISODE;
+        self.header.rng_counter = 0;
+        let result = self.sample_chance(spec);
+        let consumed = self.header.rng_counter;
+        self.header.run_seed = seed;
+        self.header.episode_id = episode;
+        self.header.rng_counter = if result.is_ok() {
+            counter.wrapping_add(consumed)
+        } else {
+            counter
+        };
+        result
+    }
+}

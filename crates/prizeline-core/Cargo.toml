@@ -9,6 +9,9 @@ repository.workspace = true
 default = []
 # Test/oracle inspection helpers; disabled in production policy/env crates.
 oracle-support = []
+# Sorted CTDE privileged-critic bags (opponent hand, own prizes). Never used by
+# policy-facing encoders; only `prizeline-env` `priv_bags` enables it.
+ctde-privileged = []
 
 [lints]
 workspace = true
