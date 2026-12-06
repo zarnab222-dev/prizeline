@@ -98,10 +98,16 @@ timelines assume ~20–30 focused hours/week with agent-assisted implementation 
 
 ---
 
-## 4. unresolved owner decisions (reserved for Zarnab before v0.1 code starts)
+## 4. owner decisions (v0.1 locked + open calls)
 
+### locked
+- **v0.1 two-deck tournament pair (locked 2026-12-05):** the **2026 Pokemon TCG World Championships Masters Finals** (San Francisco):
+  - **1st Place — Andrew Hedrick (Dragapult ex)**
+  - **2nd Place — Diego Cassiraga (Alakazam / Dudunsparce)**
+  - *why this pair is an ideal v0.1 stress test:* forces ordered-deck top/bottom manipulation (Drakloak), self-shuffle-to-deck incarnation resets (Dudunsparce), damage vs bench-counter prevention (Dragapult ex + Munkidori vs Battle Cage / Shaymin), turn-scoped item lock & last-turn-KO triggers (Budew, Fezandipiti ex, Unfair Stamp), opponent hand reveal/discard (Eri), coin-flip `Chance` nodes (Crushing Hammer), evolution skip (Rare Candy), continuous tool modifiers (Air Balloon / Lucky Helmet), and ACE SPEC limits. exact 60-card `(set, collector_number)` imports will be pinned directly from Limitless TCG before card implementation.
+
+### still open before v0.1 code starts
 1. **v0.1 priority tie-breaker:** when rules-fidelity ergonomics (rewind, puzzles, exact tournament rulings) and maximum league decisions/s conflict on schedule, which gets the hard release gate first? *(current draft: rules fidelity first in v0.1, league throughput runtime in v0.2.)*
-2. **v0.1 two-deck tournament pair:** which two specific Standard tournament decklists should anchor v0.1 (e.g., Dragapult ex + an Area Zero Underdepths / Terapagos or Gardevoir ex list to force bench-shrink, spread counters, ability-triggered draw, and multi-step search)?
-3. **search rung estimand & generalization split (v0.3):** is Tier 0a `NashConv` + paired head-to-head CI the promotion rule for search rungs, and is Tier 1b generalization evaluated on held-out **archetypes** or held-out **cards**?
-4. **parity commitment (v0.4):** keep Tier 2 TCGMasters parity gated on the v0.2 Limitless coverage curve, or hard-commit regardless of card count?
-5. **visibility flip trigger:** keep this repository private until `v0.1` clears all correctness + benchmark gates, then flip public (or extract into a fresh public repo after scrubbing any private scratch history)?
+2. **search rung estimand & generalization split (v0.3):** is Tier 0a `NashConv` + paired head-to-head CI the promotion rule for search rungs, and is Tier 1b generalization evaluated on held-out **archetypes** or held-out **cards**?
+3. **parity commitment (v0.4):** keep Tier 2 TCGMasters parity gated on the v0.2 Limitless coverage curve, or hard-commit regardless of card count?
+4. **visibility flip trigger:** keep this repository private until `v0.1` clears all correctness + benchmark gates, then flip public (or extract into a fresh public repo after scrubbing any private scratch history)?
