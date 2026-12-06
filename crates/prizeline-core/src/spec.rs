@@ -86,6 +86,8 @@ pub enum CardFilter {
     AnyEnergy,
     BasicEnergyOfElement(Element),
     BasicCreatureOrBasicEnergyOfElement(Element),
+    /// Creature whose `trait_mask` intersects `0`, or Basic Energy of `1`.
+    CreatureWithTraitOrBasicEnergyOfElement(u32, Element),
     RuleBoxCreature,
     Tool,
     Stadium,
@@ -306,6 +308,22 @@ pub enum PassiveEffect {
     },
     /// Prevent all attack damage done to this creature while it is on the Bench.
     PreventBenchDamageToSelf,
+    /// While this creature is in play, opponent's creatures of `target_element` have Weakness `new_weakness`.
+    OppWeaknessOverrideTo {
+        target_element: Element,
+        new_weakness: Element,
+    },
+    /// Prevent all effects of opponent's attacks (except damage) on host while host's element matches.
+    PreventOppAttackEffectsIfElement {
+        element: Element,
+    },
+    /// Prevent all effects of opponent's attacks and Abilities (except damage) done to this creature.
+    PreventOppAttackAndAbilityEffects,
+    /// Like `DamageBoostForTrait`, but excludes attackers sharing the boost source's species.
+    DamageBoostForTraitExcludingSelf {
+        trait_mask: u32,
+        amount: u16,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -485,6 +503,10 @@ impl CardDef {
             CardFilter::Stadium => self.trainer_kind == Some(TrainerKind::Stadium),
             CardFilter::BasicEnergyOfElement(elem) => self.element == elem && self.energy_kind == Some(EnergyKind::Basic),
             CardFilter::BasicCreatureOrBasicEnergyOfElement(elem) => self.element == elem && (self.is_basic_creature() || self.energy_kind == Some(EnergyKind::Basic)),
+            CardFilter::CreatureWithTraitOrBasicEnergyOfElement(mask, elem) => {
+                (self.supertype == Supertype::Creature && self.trait_mask & mask != 0)
+                    || (self.element == elem && self.energy_kind == Some(EnergyKind::Basic))
+            }
             CardFilter::AnyEnergy => self.supertype == Supertype::Energy,
         }
     }
@@ -879,6 +901,7 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                                 | CardFilter::StageCreature {
                                     stage: Stage::Basic
                                 }
+                                | CardFilter::SameSpeciesAsSource
                         ) =>
                     {
                         return Err("bench destination requires a basic creature filter");
@@ -886,6 +909,7 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                     PickDest::AttachToMatchingActorSlots(_)
                     | PickDest::AttachToChosenActorSlots
                     | PickDest::AttachToSelectedSlot
+                    | PickDest::AttachToHost
                     | PickDest::SplitHandAndAttach
                         if !matches!(
                             filter,
@@ -899,11 +923,15 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                     _ => {}
                 }
             }
+            Instr::DiscardTools { min, max, .. } if min > max => {
+                return Err("invalid pick bounds");
+            }
             Instr::DrawPerLastCount { per_card: 0 }
             | Instr::HealActivePerLastCount { per_card: 0 }
             | Instr::PlaceCountersOnChosenOppSlot { counters: 0 }
             | Instr::PlaceCountersOnSeatActive { counters: 0, .. }
             | Instr::Draw { count: 0, .. }
+            | Instr::DrawUntilHandSize { count: 0 }
             | Instr::TopDeckSplit { look: 0 }
             | Instr::MoveDamageCounters { max_counters: 0 }
             | Instr::PlaceCountersOnSelectedSlot { counters: 0 }
@@ -912,6 +940,9 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                 counters_per_card: 0,
             }
             | Instr::HealActive { amount: 0 }
+            | Instr::HealBoard { amount: 0, .. }
+            | Instr::PlaceCountersOnEachOppSlot { counters: 0 }
+            | Instr::SelfAttackDamage { damage: 0 }
             | Instr::DiscardTools { max: 0, .. }
             | Instr::DiscardOwnBoardEnergy { max: 0, .. }
             | Instr::MoveOppDamageCounters { max_counters: 0 } => {

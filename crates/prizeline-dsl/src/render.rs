@@ -106,6 +106,8 @@ pub fn render_condition(cond: Condition) -> String {
         Condition::HostHasCondition(mask) => {
             format!("this creature is {}", render_special_conditions(mask))
         }
+        Condition::HostDamaged => "this creature has any damage counters on it".into(),
+        Condition::HandSizeBelow(n) => format!("you have fewer than {n} cards in hand"),
     }
 }
 
@@ -116,6 +118,10 @@ pub fn render_card_filter(filter: CardFilter) -> String {
         CardFilter::BasicCreatureOrBasicEnergyOfElement(e) => format!(
             "Basic {} creature or Basic {} Energy",
             render_element(e),
+            render_element(e)
+        ),
+        CardFilter::CreatureWithTraitOrBasicEnergyOfElement(mask, e) => format!(
+            "creature with a trait in mask {mask:#x} or Basic {} Energy",
             render_element(e)
         ),
         CardFilter::RuleBoxCreature => "creature with a rule box".into(),
@@ -178,6 +184,18 @@ pub fn render_board_filter(filter: BoardFilter) -> String {
             "{} creature with a trait in mask {mask:#x}",
             render_element(elem)
         ),
+        BoardFilter::HasTool => "creature with a Tool attached".into(),
+        BoardFilter::BenchWithTrait(mask) => {
+            format!("Benched creature with a trait in mask {mask:#x}")
+        }
+        BoardFilter::BenchOfElementExcludingSourceSpecies(elem) => format!(
+            "Benched {} creature of a different species",
+            render_element(elem)
+        ),
+        BoardFilter::DamagedWithTrait(mask) => {
+            format!("damaged creature with a trait in mask {mask:#x}")
+        }
+        BoardFilter::BenchHasSpecies(id) => format!("Benched creature of species {id}"),
     }
 }
 
@@ -431,6 +449,9 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
                     " plus {per_unit} per {}Energy attached to your creatures",
                     elem.map_or_else(String::new, |e| format!("{} ", render_element(e)))
                 ),
+                DamageScale::OppActiveAttachedEnergy => {
+                    format!(" plus {per_unit} per Energy attached to opponent's Active creature")
+                }
             };
             let bypass = if ignore_defender_effects { ", ignoring effects on the defender" } else { "" };
             format!("Deal {base} damage{units}{bypass}.")
@@ -443,9 +464,17 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
         Instr::PlaceCountersOnSeatActive { seat, counters } => format!("Place {counters} counters on {} Active creature.", seat_possessive(seat)),
         Instr::MoveOppActiveEnergyToBench => "Move an Energy from the opposing Active to an opposing Benched creature.".into(),
         Instr::MoveAttachedEnergy { basic_only } => format!("Move an attached {}Energy between two of your creatures.", if basic_only { "Basic " } else { "" }),
-        Instr::TopDeckPick { look, min, max, filter, rest_dest } => {
+        Instr::TopDeckPick {
+            look,
+            min,
+            max,
+            filter,
+            rest_dest,
+            reveal_public,
+        } => {
             let rest = match rest_dest { TopDeckRest::Bottom => "put the rest on the bottom", TopDeckRest::Discard => "discard the rest", TopDeckRest::ShuffleIntoDeck => "shuffle the rest into the deck" };
-            format!("Look at the top {look} cards. Take {min} to {max} matching {} into hand and {rest}.",render_card_filter(filter))
+            let rev = if reveal_public { ", reveal it," } else { "" };
+            format!("Look at the top {look} cards. Take {min} to {max} matching {}{rev} into hand and {rest}.", render_card_filter(filter))
         }
         Instr::DiscardStadium => "Discard the Stadium in play.".into(),
         Instr::DevolveOwnSlot { element } => format!("Return the top evolution of one of your {}creatures to hand.", element.map_or_else(String::new, |e|format!("{} ",render_element(e)))),
@@ -528,13 +557,27 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
         Instr::HealActive { amount } => {
             format!("Heal {amount} damage from your Active creature.")
         }
-        Instr::BottomDeckPick { look, min, max, filter, rest_dest } => {
+        Instr::BottomDeckPick {
+            look,
+            min,
+            max,
+            filter,
+            rest_dest,
+            reveal_public,
+        } => {
             let rest = match rest_dest { TopDeckRest::Bottom => "put the rest on the bottom", TopDeckRest::Discard => "discard the rest", TopDeckRest::ShuffleIntoDeck => "shuffle the rest into the deck" };
-            format!("Look at the bottom {look} cards. Take {min} to {max} matching {} into hand and {rest}.", render_card_filter(filter))
+            let rev = if reveal_public { ", reveal it," } else { "" };
+            format!("Look at the bottom {look} cards. Take {min} to {max} matching {}{rev} into hand and {rest}.", render_card_filter(filter))
         }
-        Instr::DiscardTools { seat, both_players, max } => {
+        Instr::DiscardTools {
+            seat,
+            both_players,
+            min,
+            max,
+        } => {
             let scope = if both_players { "any creature in play".to_string() } else { format!("{} creatures", seat_possessive(seat)) };
-            format!("Discard up to {max} Tools attached to {scope}.")
+            let count = if min == 0 { format!("up to {max}") } else { format!("{min} to {max}") };
+            format!("Discard {count} Tools attached to {scope}.")
         }
         Instr::DiscardOwnBoardEnergy { max, basic_only } => format!(
             "Discard up to {max} {}Energy attached to your creatures.",
@@ -548,10 +591,38 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
         Instr::MoveOppDamageCounters { max_counters } => format!(
             "Move up to {max_counters} damage counters, 1 at a time, from 1 of your opponent's creatures to another of their creatures."
         ),
-        Instr::HealSlotAndDiscardAttachedEnergy { seat, filter } => format!(
-            "Heal all damage from 1 of {} {}, then discard all Energy attached to it.",
+        Instr::HealSlotAndDiscardAttachedEnergy {
+            seat,
+            filter,
+            return_to_hand,
+        } => format!(
+            "Heal all damage from 1 of {} {}, then {} all Energy attached to it.",
             seat_possessive(seat),
-            render_board_filter(filter)
+            render_board_filter(filter),
+            if return_to_hand { "return to hand" } else { "discard" }
+        ),
+        Instr::DrawUntilHandSize { count } => {
+            format!("Draw cards until you have {count} cards in your hand.")
+        }
+        Instr::HealBoard { seat, amount } => {
+            format!("Heal {amount} damage from each of {} creatures.", seat_possessive(seat))
+        }
+        Instr::MoveHostEnergyToBench { basic_only } => format!(
+            "Move 1 {}Energy from this creature to 1 of your Benched creatures.",
+            if basic_only { "Basic " } else { "" }
+        ),
+        Instr::PlaceCountersOnEachOppSlot { counters } => {
+            format!("Place {counters} damage counters on each of opponent's creatures.")
+        }
+        Instr::SelfAttackDamage { damage } => {
+            format!("Deal {damage} damage to this creature.")
+        }
+        Instr::DealRawActiveDamage {
+            base,
+            ignore_defender_effects,
+        } => format!(
+            "Deal {base} damage to opponent's Active creature (ignoring Weakness and Resistance{}).",
+            if ignore_defender_effects { " and defender effects" } else { "" }
         ),
     };
     Some(text)
@@ -607,6 +678,7 @@ fn render_pick_from_zone(
         PickDest::ActorTopDeckOrdered => format!("and put {pronoun} on top of your deck in any order"),
         PickDest::ZoneOwnerDiscard => format!("and discard {pronoun} from that player's zone"),
         PickDest::AttachToSelectedSlot => format!("and attach {pronoun} to the chosen creature"),
+        PickDest::AttachToHost => format!("and attach {pronoun} to this creature"),
         PickDest::SplitHandAndAttach => {
             "put 1 into your hand and attach 1 to the chosen creature".to_string()
         }

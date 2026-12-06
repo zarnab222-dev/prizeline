@@ -320,11 +320,35 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
             Instr::DiscardTools { max: 0, .. } => {
                 return Err(VerifyError::NonPositiveCount { pc, op: "DiscardTools" });
             }
+            Instr::DiscardTools { min, max, .. } if min > max => {
+                return Err(VerifyError::InvalidPickBounds { pc, min, max });
+            }
             Instr::DiscardOwnBoardEnergy { max: 0, .. } => {
                 return Err(VerifyError::NonPositiveCount { pc, op: "DiscardOwnBoardEnergy" });
             }
             Instr::MoveOppDamageCounters { max_counters: 0 } => {
                 return Err(VerifyError::NonPositiveCount { pc, op: "MoveOppDamageCounters" });
+            }
+            Instr::DrawUntilHandSize { count: 0 } => {
+                return Err(VerifyError::NonPositiveCount {
+                    pc,
+                    op: "DrawUntilHandSize",
+                });
+            }
+            Instr::HealBoard { amount: 0, .. } => {
+                return Err(VerifyError::NonPositiveCount { pc, op: "HealBoard" });
+            }
+            Instr::PlaceCountersOnEachOppSlot { counters: 0 } => {
+                return Err(VerifyError::NonPositiveCount {
+                    pc,
+                    op: "PlaceCountersOnEachOppSlot",
+                });
+            }
+            Instr::SelfAttackDamage { damage: 0 } => {
+                return Err(VerifyError::NonPositiveCount {
+                    pc,
+                    op: "SelfAttackDamage",
+                });
             }
             Instr::Jump { target_pc }
             | Instr::JumpIf { target_pc, .. }
@@ -476,7 +500,9 @@ fn hidden_zone_read_by_condition(cond: Condition) -> Option<PickZone> {
         | Condition::BoardCountAtLeast { .. }
         | Condition::LastCountPositive
         | Condition::HostIsActive
-        | Condition::HostHasCondition(_) => None,
+        | Condition::HostHasCondition(_)
+        | Condition::HostDamaged
+        | Condition::HandSizeBelow(_) => None,
     }
 }
 
@@ -490,8 +516,13 @@ fn filter_fits_dest(filter: CardFilter, dest: PickDest) -> bool {
                 | CardFilter::StageCreature {
                     stage: Stage::Basic
                 }
+                | CardFilter::SameSpeciesAsSource
         ),
-        PickDest::AttachToMatchingActorSlots(_) | PickDest::AttachToChosenActorSlots | PickDest::AttachToSelectedSlot | PickDest::SplitHandAndAttach => {
+        PickDest::AttachToMatchingActorSlots(_)
+        | PickDest::AttachToChosenActorSlots
+        | PickDest::AttachToSelectedSlot
+        | PickDest::AttachToHost
+        | PickDest::SplitHandAndAttach => {
             matches!(filter, CardFilter::BasicEnergy | CardFilter::AnyEnergy | CardFilter::BasicEnergyOfElement(_))
         }
         PickDest::ActorHand

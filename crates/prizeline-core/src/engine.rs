@@ -1530,13 +1530,27 @@ impl MatchState {
     }
 
     pub(crate) fn attack_effect_shield(&self, spec: &MatchSpec, slot: usize) -> bool {
+        if !self.board[slot].is_occupied() {
+            return false;
+        }
+        let host_elem = spec.def_of(CardId(self.board[slot].root_card)).element;
         self.has_lasting_effect(
             EffectKind::PreventDamageAndEffectsHost,
             slot_owner(slot),
             self.board[slot].incarnation,
-        ) || self
-            .host_passives(spec, slot)
-            .any(|p| p == PassiveEffect::PreventOppAttackEffects)
+        ) || self.host_passives(spec, slot).any(|p| match p {
+            PassiveEffect::PreventOppAttackEffects
+            | PassiveEffect::PreventOppAttackAndAbilityEffects => true,
+            PassiveEffect::PreventOppAttackEffectsIfElement { element } => host_elem == element,
+            _ => false,
+        })
+    }
+
+    pub(crate) fn ability_effect_shield(&self, spec: &MatchSpec, slot: usize) -> bool {
+        self.board[slot].is_occupied()
+            && self
+                .host_passives(spec, slot)
+                .any(|p| p == PassiveEffect::PreventOppAttackAndAbilityEffects)
     }
 
     pub(crate) fn deal_attack_damage(
@@ -1546,6 +1560,18 @@ impl MatchState {
         target: usize,
         base: u16,
         ignore_defender_effects: bool,
+    ) {
+        self.deal_attack_damage_opts(spec, actor, target, base, ignore_defender_effects, false);
+    }
+
+    pub(crate) fn deal_attack_damage_opts(
+        &mut self,
+        spec: &MatchSpec,
+        actor: Seat,
+        target: usize,
+        base: u16,
+        ignore_defender_effects: bool,
+        ignore_weakness_resistance: bool,
     ) {
         let source = active_slot(actor);
         if base == 0 || !self.board[source].is_occupied() || !self.board[target].is_occupied() {
@@ -1593,11 +1619,20 @@ impl MatchState {
                 if self.root_is_concealed(s) {
                     continue;
                 }
-                if let PassiveEffect::DamageBoostForTrait { trait_mask, amount } =
-                    self.root_passive(spec, s)
-                    && attacker.trait_mask & trait_mask != 0
-                {
-                    damage = damage.saturating_add(amount);
+                match self.root_passive(spec, s) {
+                    PassiveEffect::DamageBoostForTrait { trait_mask, amount }
+                        if attacker.trait_mask & trait_mask != 0 =>
+                    {
+                        damage = damage.saturating_add(amount);
+                    }
+                    PassiveEffect::DamageBoostForTraitExcludingSelf { trait_mask, amount }
+                        if attacker.trait_mask & trait_mask != 0
+                            && spec.def_of(CardId(self.board[s].root_card)).species_id
+                                != attacker.species_id =>
+                    {
+                        damage = damage.saturating_add(amount);
+                    }
+                    _ => {}
                 }
             }
             for p in self.host_passives(spec, source) {
@@ -1607,20 +1642,30 @@ impl MatchState {
                     damage = damage.saturating_add(amount);
                 }
             }
-            let weakness = (0..self.board.len())
-                .find_map(|s| match self.root_passive(spec, s) {
-                    PassiveEffect::WeaknessOverrideTo {
-                        target_element,
-                        new_weakness,
-                    } if target_element == defender.element => Some(new_weakness),
-                    _ => None,
-                })
-                .or(defender.weakness);
-            if weakness == Some(attacker.element) {
-                damage = damage.saturating_mul(2);
-            }
-            if defender.resistance == Some(attacker.element) {
-                damage = damage.saturating_sub(30);
+            if !ignore_weakness_resistance {
+                let weakness = (0..self.board.len())
+                    .find_map(|s| match self.root_passive(spec, s) {
+                        PassiveEffect::WeaknessOverrideTo {
+                            target_element,
+                            new_weakness,
+                        } if target_element == defender.element => Some(new_weakness),
+                        PassiveEffect::OppWeaknessOverrideTo {
+                            target_element,
+                            new_weakness,
+                        } if target_element == defender.element
+                            && slot_owner(s) != slot_owner(target) =>
+                        {
+                            Some(new_weakness)
+                        }
+                        _ => None,
+                    })
+                    .or(defender.weakness);
+                if weakness == Some(attacker.element) {
+                    damage = damage.saturating_mul(2);
+                }
+                if defender.resistance == Some(attacker.element) {
+                    damage = damage.saturating_sub(30);
+                }
             }
         }
         let hp = self.effective_hp(spec, target);
@@ -1644,7 +1689,8 @@ impl MatchState {
         !self.abilities_locked(spec, slot)
             && (def.ability.is_some()
                 || def.passive != PassiveEffect::None
-                || def.trigger.is_some())
+                || def.trigger.is_some()
+                || def.hand_bench_condition.is_some())
     }
 
     pub(crate) fn is_bench_attack_damage_prevented(
@@ -2338,23 +2384,27 @@ pub(crate) fn encode_filter(filter: CardFilter) -> (u8, u32) {
         CardFilter::Stadium => (18, 0),
         CardFilter::HasTrait(mask) => (19, mask),
         CardFilter::SameSpeciesAsSource => (20, 0),
+        CardFilter::CreatureWithTraitOrBasicEnergyOfElement(mask, elem) => {
+            (21 + elem as u8, mask)
+        }
     }
 }
 
 pub(crate) fn decode_filter(tag: u8, param: u32) -> CardFilter {
     use crate::spec::Element;
-    let element = match param {
-                1 => Element::Grass,
-                2 => Element::Fire,
-                3 => Element::Water,
-                4 => Element::Lightning,
-                5 => Element::Psychic,
-                6 => Element::Fighting,
-                7 => Element::Darkness,
-                8 => Element::Metal,
-                9 => Element::Dragon,
-                _ => Element::Colorless,
-            };
+    let element_of = |code: u32| match code {
+        1 => Element::Grass,
+        2 => Element::Fire,
+        3 => Element::Water,
+        4 => Element::Lightning,
+        5 => Element::Psychic,
+        6 => Element::Fighting,
+        7 => Element::Darkness,
+        8 => Element::Metal,
+        9 => Element::Dragon,
+        _ => Element::Colorless,
+    };
+    let element = element_of(param);
     match tag {
         1 => CardFilter::AnyCreature,
         2 => CardFilter::BasicCreature {
@@ -2386,6 +2436,10 @@ pub(crate) fn decode_filter(tag: u8, param: u32) -> CardFilter {
         18 => CardFilter::Stadium,
         19 => CardFilter::HasTrait(param),
         20 => CardFilter::SameSpeciesAsSource,
+        21..=30 => CardFilter::CreatureWithTraitOrBasicEnergyOfElement(
+            param,
+            element_of(u32::from(tag - 21)),
+        ),
         _ => CardFilter::Any,
     }
 }

@@ -233,6 +233,26 @@ pub enum EffectStmt {
         seat: RelSeat,
         filter: BoardFilter,
     },
+    DrawUntilHandSize {
+        count: u8,
+    },
+    HealBoard {
+        seat: RelSeat,
+        amount: u16,
+    },
+    MoveHostEnergyToBench {
+        basic_only: bool,
+    },
+    PlaceCountersOnEachOppSlot {
+        counters: u8,
+    },
+    SelfAttackDamage {
+        damage: u16,
+    },
+    DealRawActiveDamage {
+        base: u16,
+        ignore_defender_effects: bool,
+    },
     Raw(Instr),
 }
 
@@ -618,6 +638,25 @@ impl ProgramBuilder {
             max,
             filter,
             rest_dest,
+            reveal_public: false,
+        })
+    }
+
+    pub fn top_deck_pick_revealed(
+        &mut self,
+        look: u8,
+        min: u8,
+        max: u8,
+        filter: CardFilter,
+        rest_dest: TopDeckRest,
+    ) -> &mut Self {
+        self.emit(Instr::TopDeckPick {
+            look,
+            min,
+            max,
+            filter,
+            rest_dest,
+            reveal_public: true,
         })
     }
 
@@ -695,13 +734,43 @@ impl ProgramBuilder {
             max,
             filter,
             rest_dest,
+            reveal_public: false,
+        })
+    }
+
+    pub fn bottom_deck_pick_revealed(
+        &mut self,
+        look: u8,
+        min: u8,
+        max: u8,
+        filter: CardFilter,
+        rest_dest: TopDeckRest,
+    ) -> &mut Self {
+        self.emit(Instr::BottomDeckPick {
+            look,
+            min,
+            max,
+            filter,
+            rest_dest,
+            reveal_public: true,
         })
     }
 
     pub fn discard_tools(&mut self, seat: RelSeat, both_players: bool, max: u8) -> &mut Self {
+        self.discard_tools_range(seat, both_players, 0, max)
+    }
+
+    pub fn discard_tools_range(
+        &mut self,
+        seat: RelSeat,
+        both_players: bool,
+        min: u8,
+        max: u8,
+    ) -> &mut Self {
         self.emit(Instr::DiscardTools {
             seat,
             both_players,
+            min,
             max,
         })
     }
@@ -730,7 +799,54 @@ impl ProgramBuilder {
         seat: RelSeat,
         filter: BoardFilter,
     ) -> &mut Self {
-        self.emit(Instr::HealSlotAndDiscardAttachedEnergy { seat, filter })
+        self.emit(Instr::HealSlotAndDiscardAttachedEnergy {
+            seat,
+            filter,
+            return_to_hand: false,
+        })
+    }
+
+    pub fn heal_slot_and_return_attached_energy(
+        &mut self,
+        seat: RelSeat,
+        filter: BoardFilter,
+    ) -> &mut Self {
+        self.emit(Instr::HealSlotAndDiscardAttachedEnergy {
+            seat,
+            filter,
+            return_to_hand: true,
+        })
+    }
+
+    pub fn draw_until_hand_size(&mut self, count: u8) -> &mut Self {
+        self.emit(Instr::DrawUntilHandSize { count })
+    }
+
+    pub fn heal_board(&mut self, seat: RelSeat, amount: u16) -> &mut Self {
+        self.emit(Instr::HealBoard { seat, amount })
+    }
+
+    pub fn move_host_energy_to_bench(&mut self, basic_only: bool) -> &mut Self {
+        self.emit(Instr::MoveHostEnergyToBench { basic_only })
+    }
+
+    pub fn place_counters_on_each_opp_slot(&mut self, counters: u8) -> &mut Self {
+        self.emit(Instr::PlaceCountersOnEachOppSlot { counters })
+    }
+
+    pub fn self_attack_damage(&mut self, damage: u16) -> &mut Self {
+        self.emit(Instr::SelfAttackDamage { damage })
+    }
+
+    pub fn deal_raw_active_damage(
+        &mut self,
+        base: u16,
+        ignore_defender_effects: bool,
+    ) -> &mut Self {
+        self.emit(Instr::DealRawActiveDamage {
+            base,
+            ignore_defender_effects,
+        })
     }
 
     /// Lower a single declarative `EffectStmt` into this builder.
@@ -848,6 +964,19 @@ impl ProgramBuilder {
             EffectStmt::HealSlotAndDiscardAttachedEnergy { seat, filter } => {
                 self.heal_slot_and_discard_attached_energy(*seat, *filter)
             }
+            EffectStmt::DrawUntilHandSize { count } => self.draw_until_hand_size(*count),
+            EffectStmt::HealBoard { seat, amount } => self.heal_board(*seat, *amount),
+            EffectStmt::MoveHostEnergyToBench { basic_only } => {
+                self.move_host_energy_to_bench(*basic_only)
+            }
+            EffectStmt::PlaceCountersOnEachOppSlot { counters } => {
+                self.place_counters_on_each_opp_slot(*counters)
+            }
+            EffectStmt::SelfAttackDamage { damage } => self.self_attack_damage(*damage),
+            EffectStmt::DealRawActiveDamage {
+                base,
+                ignore_defender_effects,
+            } => self.deal_raw_active_damage(*base, *ignore_defender_effects),
             EffectStmt::Raw(instr) => self.emit(*instr),
         }
     }

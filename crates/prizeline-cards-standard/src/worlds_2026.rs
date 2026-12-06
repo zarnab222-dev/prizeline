@@ -800,6 +800,10 @@ fn render_passive(p: PassiveEffect) -> Option<String> {
         PassiveEffect::RetreatCostIncreaseWhileActive { amount, both_actives } => return Some(format!("While the host is Active, {} Retreat Cost is {amount} more.", if both_actives { "each Active creature's" } else { "the opposing Active creature's" })),
         PassiveEffect::DamageBoostForTrait { trait_mask, amount } => return Some(format!("Your creatures with a trait in mask {trait_mask:#x} deal {amount} more damage to the opposing Active.")),
         PassiveEffect::PreventBenchDamageToSelf => Some("Prevent all attack damage done to this creature while it is on the Bench."),
+        PassiveEffect::OppWeaknessOverrideTo { target_element, new_weakness } => return Some(format!("Opponent's {target_element:?} creatures have {new_weakness:?} Weakness.")),
+        PassiveEffect::PreventOppAttackEffectsIfElement { element } => return Some(format!("Prevent all effects of opponent's attacks (except damage) done to this {element:?} host.")),
+        PassiveEffect::PreventOppAttackAndAbilityEffects => Some("Prevent all effects of opponent's attacks and Abilities (except damage) done to this creature."),
+        PassiveEffect::DamageBoostForTraitExcludingSelf { trait_mask, amount } => return Some(format!("Your other creatures with a trait in mask {trait_mask:#x} deal {amount} more damage to the opposing Active.")),
     }.map(str::to_owned)
 }
 

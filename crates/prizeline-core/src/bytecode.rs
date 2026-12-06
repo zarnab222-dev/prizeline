@@ -50,6 +50,8 @@ pub enum PickDest {
     /// the held cards are placed, so authors must not emit a separate `ShuffleDeck`.
     /// Requires `zone_owner == Actor`.
     ActorTopDeckOrdered = 9,
+    /// Attach picked Energy card(s) directly to the program's host board slot.
+    AttachToHost = 10,
 }
 
 /// Predicate over in-play board slots.
@@ -76,6 +78,16 @@ pub enum BoardFilter {
     RuleBoxWithoutTrait(u32),
     /// Creature whose `trait_mask` intersects the mask and whose element matches.
     HasTraitAndElement(u32, Element),
+    /// Creature that currently has at least one Tool attached.
+    HasTool,
+    /// Benched creature whose `trait_mask` intersects the mask.
+    BenchWithTrait(u32),
+    /// Benched creature of `Element` whose species differs from the program source's species.
+    BenchOfElementExcludingSourceSpecies(Element),
+    /// Damaged creature (`damage > 0`) whose `trait_mask` intersects the mask.
+    DamagedWithTrait(u32),
+    /// Benched creature matching the specified species id.
+    BenchHasSpecies(u16),
 }
 
 /// Pure boolean predicate checked both at legality time (`preconditions`) and runtime (`JumpIf`).
@@ -121,6 +133,11 @@ pub enum Condition {
     HostIsActive,
     /// The effect host has at least one Special Condition bit in the mask (e.g. `COND_POISONED`).
     HostHasCondition(u8),
+    /// The effect host has at least 1 damage counter (`damage > 0`).
+    HostDamaged,
+    /// Public hand-size check: actor's hand (excluding a Trainer currently being played from hand)
+    /// contains strictly fewer than `count` cards.
+    HandSizeBelow(u8),
 }
 
 /// Reactive trigger timing windows (pinned to Standard2026_02 deferral semantics).
@@ -165,6 +182,8 @@ pub enum DamageScale {
     /// Attached Energy units across the actor's board: units providing the element
     /// (plus any-type units), or all units for `None` / `Some(Colorless)`.
     OwnBoardEnergyOfElement(Option<Element>),
+    /// Attached Energy units on the opponent's Active slot.
+    OppActiveAttachedEnergy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -212,6 +231,7 @@ pub enum Instr {
         max: u8,
         filter: CardFilter,
         rest_dest: TopDeckRest,
+        reveal_public: bool,
     },
     MoveOppActiveEnergyToBench,
     MoveAttachedEnergy {
@@ -349,12 +369,15 @@ pub enum Instr {
         max: u8,
         filter: CardFilter,
         rest_dest: TopDeckRest,
+        reveal_public: bool,
     },
-    /// Discard up to `max` attached Tools, one chosen board slot at a time (`Done` stops early),
-    /// from `seat`'s board or from both boards; writes the discarded count to `last_count`.
+    /// Discard `min..=max` attached Tools, one chosen board slot at a time (`Done` stops early
+    /// once at least `min` have been discarded), from `seat`'s board or from both boards;
+    /// writes the discarded count to `last_count`.
     DiscardTools {
         seat: RelSeat,
         both_players: bool,
+        min: u8,
         max: u8,
     },
     /// Discard up to `max` Energy cards attached anywhere on the actor's board (`Done` stops
@@ -374,16 +397,46 @@ pub enum Instr {
         max_counters: u8,
     },
     /// Choose 1 of `seat`'s creatures matching `filter`, heal all its damage, then discard
-    /// all Energy attached to it; writes the discarded count to `last_count`.
+    /// (or return to owner's hand when `return_to_hand`) all Energy attached to it;
+    /// writes the moved Energy count to `last_count`.
     HealSlotAndDiscardAttachedEnergy {
         seat: RelSeat,
         filter: BoardFilter,
+        return_to_hand: bool,
+    },
+    /// Draw cards until the actor has `count` cards in hand (no-op if already `>= count`);
+    /// writes actual drawn count to `last_count`.
+    DrawUntilHandSize {
+        count: u8,
+    },
+    /// Heal `amount` damage from every occupied creature on `seat`'s board.
+    HealBoard {
+        seat: RelSeat,
+        amount: u16,
+    },
+    /// Move 1 attached Energy (or Basic Energy only) from the effect host to 1 of actor's Benched creatures.
+    MoveHostEnergyToBench {
+        basic_only: bool,
+    },
+    /// Place `counters` damage counters on every opposing creature in play (respecting effect shields
+    /// and bench counter Stadium).
+    PlaceCountersOnEachOppSlot {
+        counters: u8,
+    },
+    /// Deal `damage` attack recoil damage to the effect host (ignores W/R and opponent-only triggers).
+    SelfAttackDamage {
+        damage: u16,
+    },
+    /// Deal active attack damage ignoring Weakness and Resistance (and defender effects when flagged).
+    DealRawActiveDamage {
+        base: u16,
+        ignore_defender_effects: bool,
     },
 }
 
 impl Instr {
     /// Number of distinct opcodes; every `opcode_id()` is `< OPCODE_COUNT`.
-    pub const OPCODE_COUNT: u8 = 47;
+    pub const OPCODE_COUNT: u8 = 53;
 
     /// Dense opcode index (`0..OPCODE_COUNT`) for op-saturation tracking.
     pub const fn opcode_id(&self) -> u8 {
@@ -435,13 +488,24 @@ impl Instr {
             Self::SwitchOwnMatchingBenchToActive { .. } => 44,
             Self::MoveOppDamageCounters { .. } => 45,
             Self::HealSlotAndDiscardAttachedEnergy { .. } => 46,
+            Self::DrawUntilHandSize { .. } => 47,
+            Self::HealBoard { .. } => 48,
+            Self::MoveHostEnergyToBench { .. } => 49,
+            Self::PlaceCountersOnEachOppSlot { .. } => 50,
+            Self::SelfAttackDamage { .. } => 51,
+            Self::DealRawActiveDamage { .. } => 52,
         }
     }
 
     /// Statically declared visibility class of this operation.
     pub const fn visibility(&self) -> Visibility {
         match self {
-            Self::TopDeckPick { .. } | Self::BottomDeckPick { .. } | Self::DrawPerLastCount { .. } | Self::Draw { .. } | Self::TopDeckSplit { .. } => Visibility::Hidden,
+            Self::TopDeckPick { .. }
+            | Self::BottomDeckPick { .. }
+            | Self::DrawPerLastCount { .. }
+            | Self::Draw { .. }
+            | Self::DrawUntilHandSize { .. }
+            | Self::TopDeckSplit { .. } => Visibility::Hidden,
             Self::DealScaledDamage { scale: DamageScale::ZoneCount(_, PickZone::Deck | PickZone::Hand, _), .. } => Visibility::Hidden,
             Self::PickFromZone {
                 src: PickZone::Deck,

@@ -273,6 +273,10 @@ impl ReferenceOracle {
         match filter {
             CardFilter::BasicEnergyOfElement(e) => def.energy_kind == Some(EnergyKind::Basic) && def.element == e,
             CardFilter::BasicCreatureOrBasicEnergyOfElement(e) => (def.stage == Some(Stage::Basic) || def.energy_kind == Some(EnergyKind::Basic)) && def.element == e,
+            CardFilter::CreatureWithTraitOrBasicEnergyOfElement(mask, e) => {
+                (def.supertype == Supertype::Creature && (def.trait_mask & mask != 0))
+                    || (def.energy_kind == Some(EnergyKind::Basic) && def.element == e)
+            }
             CardFilter::RuleBoxCreature => def.supertype == Supertype::Creature && def.has_rule_box,
             CardFilter::Tool => def.trainer_kind == Some(TrainerKind::Tool),
             CardFilter::Stadium => def.trainer_kind == Some(TrainerKind::Stadium),

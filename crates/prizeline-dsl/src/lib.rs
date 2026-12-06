@@ -357,6 +357,7 @@ mod tests {
                 max: 3,
                 filter: CardFilter::Any,
                 rest_dest: TopDeckRest::Bottom,
+                reveal_public: false,
             },
             Instr::PickFromZone {
                 zone_owner: RelSeat::Actor,
@@ -1730,8 +1731,12 @@ mod tests {
         use prizeline_core::bytecode::{DamageScale, TopDeckRest};
         let check = |instr: Instr| verify_program(&CompiledProgram::from_instrs(vec![], vec![instr, Instr::Halt]));
         assert_eq!(
-            check(Instr::DiscardTools { seat: RelSeat::Actor, both_players: false, max: 0 }),
+            check(Instr::DiscardTools { seat: RelSeat::Actor, both_players: false, min: 0, max: 0 }),
             Err(VerifyError::NonPositiveCount { pc: 0, op: "DiscardTools" })
+        );
+        assert_eq!(
+            check(Instr::DiscardTools { seat: RelSeat::Actor, both_players: false, min: 2, max: 1 }),
+            Err(VerifyError::InvalidPickBounds { pc: 0, min: 2, max: 1 })
         );
         assert_eq!(
             check(Instr::DiscardOwnBoardEnergy { max: 0, basic_only: false }),
@@ -1742,7 +1747,7 @@ mod tests {
             Err(VerifyError::NonPositiveCount { pc: 0, op: "MoveOppDamageCounters" })
         );
         assert_eq!(
-            check(Instr::BottomDeckPick { look: 1, min: 0, max: 2, filter: CardFilter::Any, rest_dest: TopDeckRest::Discard }),
+            check(Instr::BottomDeckPick { look: 1, min: 0, max: 2, filter: CardFilter::Any, rest_dest: TopDeckRest::Discard, reveal_public: false }),
             Err(VerifyError::InvalidPickBounds { pc: 0, min: 0, max: 2 })
         );
         for src in [PickZone::Discard, PickZone::Deck] {
