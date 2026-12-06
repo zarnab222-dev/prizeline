@@ -5,22 +5,24 @@
 //! every printed effect maps exactly onto an existing IR primitive.
 //!
 //! Left out pending missing IR primitives:
-//! - Wellspring Mask Ogerpon ex (TWM/64): Torrential Pump needs attack damage to a chosen
-//!   opposing *Benched* creature only; `BenchSnipeDamage` offers every opposing slot
-//!   (Active included) and there is no damage-to-selected-slot instruction.
-//! - Iron Crown ex (TEF/81): Twin Shotels needs attack damage to 2 distinct chosen opposing
-//!   creatures that ignores Weakness/Resistance and effects on them; only the Active has a
-//!   raw-damage instruction (`DealRawActiveDamage`).
-//! - Koraidon ex (ASC/121): Orichalcum Fang needs "one of your creatures was Knocked Out by
-//!   damage from an attack during the opponent's last turn"; `Condition::OppKoLastTurn`
-//!   is set by every opponent-turn Knock Out (e.g. damage counters from Abilities).
+//! - Fan Rotom (SCR/118): Fan Call searches for Colorless creatures of *any* Stage with
+//!   100 HP or less; `CardFilter::BasicCreatureMaxHpOfElement` admits Basics only, and
+//!   the registered pool already holds a Colorless Stage 1 with exactly 100 HP. Needs an
+//!   any-Stage `CardFilter` with element + HP cap.
+//! - Clemont's Quick Wit (SSP/167): `HealBoardFiltered` covers the effect, but a card
+//!   that would do nothing cannot be played, so the precondition needs "own damaged
+//!   Lightning creature in play"; there is no `BoardFilter` combining `Damaged` with an
+//!   element.
 
-use crate::author::{CardDraft, attack, cost_c, prog, trigger};
-use crate::traits::TRAIT_FUTURE;
+use crate::author::{CardDraft, attack, cost_c, cost_p, pick, plain_attack, prog, trigger};
+use crate::traits::{TRAIT_FUTURE, TRAIT_TERA};
 use crate::{CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry};
 use prizeline_core::TriggerKind;
 use prizeline_core::bytecode::HostLockKind;
-use prizeline_core::{BoardFilter, CardFilter, Condition, Element, EnergyCost, PickZone, RelSeat};
+use prizeline_core::{
+    BoardFilter, CardFilter, Condition, Element, EnergyCost, PassiveEffect, PickDest, PickZone,
+    RelSeat,
+};
 use prizeline_dsl::{
     BuildError, CardSupertype, CreatureStage, EffectCategory, ElementType, RulingRef, TrainerKind,
 };
@@ -57,6 +59,19 @@ const UNTIL_END_OF_NEXT_OWN_TURN: u8 = 3;
 
 /// Hand size Wish Granter draws up to.
 const WISH_GRANTER_HAND_SIZE: u8 = 7;
+
+/// A lock placed on the opposing Active lasts through the opponent's next turn only.
+const UNTIL_END_OF_OPP_NEXT_TURN: u8 = 2;
+
+/// Energy cards Torrential Pump shuffles back as its optional cost.
+const TORRENTIAL_PUMP_SHUFFLE: u8 = 3;
+
+/// Orichalcum Fang base damage and its bonus after a Knock Out by attack damage.
+const ORICHALCUM_FANG_BASE: u16 = 50;
+const ORICHALCUM_FANG_BONUS: u16 = 120;
+
+/// Cards Aarune may take from the deck.
+const AARUNE_MAX_PICKS: u8 = 3;
 
 pub const ENTRIES: &[StandardCardEntry] = &[
     StandardCardEntry {
@@ -128,6 +143,112 @@ pub const ENTRIES: &[StandardCardEntry] = &[
         ),
         ..BASIC_CREATURE
     },
+    StandardCardEntry {
+        canonical_name: "Wellspring Mask Ogerpon ex",
+        canonical_set: "TWM",
+        canonical_number: "64",
+        element: Some(ElementType::Water),
+        hp: 210,
+        prize_value: 2,
+        trait_mask: TRAIT_TERA,
+        has_rule_box: true,
+        is_tera: true,
+        categories: &[
+            EffectCategory::PreventBenchAttackDamage,
+            EffectCategory::ActiveAttackDamage,
+            EffectCategory::PlayRestrictionLock,
+            EffectCategory::SelfBounceOrShuffle,
+            EffectCategory::BenchSnipeDamage,
+        ],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/TWM/64",
+            "Basic Water Tera ex, 210 HP, weak Lightning, retreat 1; the Tera rule shields it from all attack damage while Benched. [C] deals 20 and the defending Active cannot retreat during the opponent's next turn. [W][C][C] deals 100, then the attacker may return 3 of its attached Energy cards to its owner's deck (shuffled); only if it does, 120 more goes to one chosen opposing Benched creature (no Weakness/Resistance on the Bench). Aliases TWM/194, TWM/213, PRE/27, PRE/152 checked identical.",
+        ),
+        ..BASIC_CREATURE
+    },
+    StandardCardEntry {
+        canonical_name: "Iron Crown ex",
+        canonical_set: "TEF",
+        canonical_number: "81",
+        element: Some(ElementType::Psychic),
+        hp: 220,
+        prize_value: 2,
+        trait_mask: TRAIT_FUTURE,
+        has_rule_box: true,
+        categories: &[
+            EffectCategory::ContinuousStatModifier,
+            EffectCategory::BenchSnipeDamage,
+        ],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/TEF/81; https://pkmncards.com/card/iron-crown-ex-temporal-forces-tef-191/ (Future tag)",
+            "Future Basic Psychic ex, 220 HP, weak Darkness, resists Fighting, retreat 2. Ability: attacks by the owner's Future creatures other than any copy of this card deal 20 more to the opposing Active before Weakness/Resistance (each copy in play adds its own 20). [P][C][C] deals 50 to each of 2 different chosen opposing creatures, ignoring Weakness, Resistance, and every effect on those targets. Aliases SVP/146, TEF/191, TEF/206, TEF/216, PRE/158 checked identical.",
+        ),
+        ..BASIC_CREATURE
+    },
+    StandardCardEntry {
+        canonical_name: "Koraidon ex",
+        canonical_set: "ASC",
+        canonical_number: "121",
+        element: Some(ElementType::Fighting),
+        hp: 230,
+        prize_value: 2,
+        trait_mask: TRAIT_TERA,
+        has_rule_box: true,
+        is_tera: true,
+        categories: &[
+            EffectCategory::PreventBenchAttackDamage,
+            EffectCategory::ActiveAttackDamage,
+        ],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/ASC/121; https://pkmncards.com/?s=koraidon+ex+ascended (tags: ex, Tera; no Ancient)",
+            "Basic Fighting Tera ex, 230 HP, weak Psychic, retreat 2; the Tera rule shields it from all attack damage while Benched. [F][C] deals 50, or 170 when one of the attacker's creatures was Knocked Out by attack damage during the opponent's previous turn. [F][F][C] deals 200 and this creature cannot use that same attack during its owner's next turn. No other English printing.",
+        ),
+        ..BASIC_CREATURE
+    },
+    StandardCardEntry {
+        canonical_name: "Zeraora",
+        canonical_set: "DRI",
+        canonical_number: "78",
+        element: Some(ElementType::Lightning),
+        hp: 100,
+        categories: &[
+            EffectCategory::ActiveAttackDamage,
+            EffectCategory::EnergyRemoval,
+            EffectCategory::BenchSnipeDamage,
+        ],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/DRI/78",
+            "Basic Lightning, 100 HP, weak Fighting, retreat 1. [C] deals 20. [L][L][L] discards every Energy attached to the attacker, then deals 210 to one chosen opposing Benched ex (no Weakness/Resistance on the Bench; Bench protection still applies). Every rule-box creature in the registered pool is an ex. No other English printing.",
+        ),
+        ..BASIC_CREATURE
+    },
+    StandardCardEntry {
+        canonical_name: "Elgyem",
+        canonical_set: "BLK",
+        canonical_number: "40",
+        element: Some(ElementType::Psychic),
+        hp: 60,
+        categories: &[EffectCategory::ActiveAttackDamage],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/BLK/40",
+            "Basic Psychic, 60 HP, weak Darkness, resists Fighting, retreat 1. [P] relocates one Energy attached to an opposing creature onto a different opposing creature (mandatory when possible, no damage). [C][C][C] deals 40. Alias BLK/120 checked identical.",
+        ),
+        ..BASIC_CREATURE
+    },
+    StandardCardEntry {
+        canonical_name: "Aarune",
+        canonical_set: "DLR",
+        canonical_number: "89",
+        supertype: CardSupertype::Trainer,
+        stage: None,
+        trainer_kind: Some(TrainerKind::Supporter),
+        categories: &[EffectCategory::DeckSearchAndShuffle],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/DLR/89",
+            "Supporter: look through the deck for up to 3 cards, each a Supporter or a Stadium in any mix, show them, add them to hand, and shuffle the deck. Aliases DLR/125, DLR/139 checked identical.",
+        ),
+        ..BASIC_CREATURE
+    },
 ];
 
 const fn alias(
@@ -160,10 +281,26 @@ pub const PRINTING_ALIASES: &[PrintingAlias] = &[
     alias("PRE", "110", "SCR", "135"),
     // Jirachi ex
     alias("30C", "155", "30C", "102"),
+    // Wellspring Mask Ogerpon ex
+    alias("TWM", "194", "TWM", "64"),
+    alias("TWM", "213", "TWM", "64"),
+    alias("PRE", "27", "TWM", "64"),
+    alias("PRE", "152", "TWM", "64"),
+    // Iron Crown ex
+    alias("SVP", "146", "TEF", "81"),
+    alias("TEF", "191", "TEF", "81"),
+    alias("TEF", "206", "TEF", "81"),
+    alias("TEF", "216", "TEF", "81"),
+    alias("PRE", "158", "TEF", "81"),
+    // Elgyem
+    alias("BLK", "120", "BLK", "40"),
+    // Aarune
+    alias("DLR", "125", "DLR", "89"),
+    alias("DLR", "139", "DLR", "89"),
 ];
 
 pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildError>> {
-    use Element::{Fire, Grass, Metal, Water};
+    use Element::{Darkness, Fighting, Fire, Grass, Lightning, Metal, Psychic, Water};
     use RelSeat::Actor;
 
     let built: Result<Option<CardDraft>, BuildError> = (|| {
@@ -246,6 +383,133 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
                 ],
                 ..CardDraft::default()
             },
+            ("TWM", "64") => CardDraft {
+                weakness: Some(Lightning),
+                retreat: 1,
+                attacks: vec![
+                    attack(cost_c(1), 20, |b| {
+                        b.deal_active_damage(20).apply_host_lock(
+                            HostLockKind::CantRetreatOppActive,
+                            UNTIL_END_OF_OPP_NEXT_TURN,
+                        );
+                    })?,
+                    attack(EnergyCost::single(Water, 1, 2), 100, |b| {
+                        // Mode 0 declines; mode 1 (offered only while 3 Energy cards are
+                        // attached) pays the shuffle and earns the Bench hit.
+                        let decline = b.declare_label();
+                        let pump = b.declare_label();
+                        let done = b.declare_label();
+                        b.deal_active_damage(100)
+                            .choose_mode_to_when(&[
+                                (None, decline),
+                                (
+                                    Some(Condition::HostAttachedEnergyCardsAtLeast {
+                                        filter: CardFilter::AnyEnergy,
+                                        min: TORRENTIAL_PUMP_SHUFFLE,
+                                    }),
+                                    pump,
+                                ),
+                            ])
+                            .bind_label(decline)
+                            .jump_to(done)
+                            .bind_label(pump)
+                            .move_host_energy(
+                                TORRENTIAL_PUMP_SHUFFLE,
+                                TORRENTIAL_PUMP_SHUFFLE,
+                                CardFilter::AnyEnergy,
+                                false,
+                                true,
+                            )
+                            .bench_snipe_filtered(120, BoardFilter::BenchOnly, false, 1)
+                            .bind_label(done);
+                    })?,
+                ],
+                ..CardDraft::default()
+            },
+            ("TEF", "81") => CardDraft {
+                weakness: Some(Darkness),
+                resistance: Some(Fighting),
+                retreat: 2,
+                // Excluding the source's species skips every copy of this card.
+                passive: PassiveEffect::DamageBoostForTraitExcludingSelf {
+                    trait_mask: TRAIT_FUTURE,
+                    amount: 20,
+                },
+                attacks: vec![attack(EnergyCost::single(Psychic, 1, 2), 0, |b| {
+                    b.bench_snipe_filtered(50, BoardFilter::Any, true, 2);
+                })?],
+                ..CardDraft::default()
+            },
+            ("ASC", "121") => CardDraft {
+                weakness: Some(Psychic),
+                retreat: 2,
+                attacks: vec![
+                    attack(
+                        EnergyCost::single(Fighting, 1, 1),
+                        ORICHALCUM_FANG_BASE,
+                        |b| {
+                            b.if_else(
+                                Condition::OppAttackDamageKoLastTurn,
+                                |b| {
+                                    b.deal_active_damage(
+                                        ORICHALCUM_FANG_BASE + ORICHALCUM_FANG_BONUS,
+                                    );
+                                },
+                                |b| {
+                                    b.deal_active_damage(ORICHALCUM_FANG_BASE);
+                                },
+                            );
+                        },
+                    )?,
+                    attack(EnergyCost::single(Fighting, 2, 1), 200, |b| {
+                        b.deal_active_damage(200).apply_host_lock(
+                            HostLockKind::CantUseAttackSlot,
+                            UNTIL_END_OF_NEXT_OWN_TURN,
+                        );
+                    })?,
+                ],
+                ..CardDraft::default()
+            },
+            ("DRI", "78") => CardDraft {
+                weakness: Some(Fighting),
+                retreat: 1,
+                attacks: vec![
+                    plain_attack(cost_c(1), 20)?,
+                    attack(EnergyCost::single(Lightning, 3, 0), 0, |b| {
+                        b.move_host_energy(0, u8::MAX, CardFilter::AnyEnergy, false, false)
+                            .bench_snipe_filtered(210, BoardFilter::BenchAndRuleBox, false, 1);
+                    })?,
+                ],
+                ..CardDraft::default()
+            },
+            ("BLK", "40") => CardDraft {
+                weakness: Some(Darkness),
+                resistance: Some(Fighting),
+                retreat: 1,
+                attacks: vec![
+                    attack(cost_p(), 0, |b| {
+                        b.move_opp_energy_between_opp_slots();
+                    })?,
+                    plain_attack(cost_c(3), 40)?,
+                ],
+                ..CardDraft::default()
+            },
+            ("DLR", "89") => CardDraft {
+                trainer: Some(prog(|b| {
+                    b.precondition(Condition::DeckNonEmpty(Actor));
+                    pick(
+                        b,
+                        PickZone::Deck,
+                        CardFilter::SupporterOrStadium,
+                        0,
+                        AARUNE_MAX_PICKS,
+                        PickDest::ActorHand,
+                        true,
+                    );
+                    b.shuffle_deck(Actor);
+                })?),
+                ..CardDraft::default()
+            },
             _ => return Ok(None),
         }))
     })();
@@ -264,7 +528,8 @@ mod tests {
     use prizeline_core::{
         Action, CardDefId, EffectKind, FormatConfig, Instr, MAX_BOARD_SLOTS, MatchSpec, MatchState,
         Phase, PlayerView, ProgramId, PromptKind, Seat, SettledBoardSlot, SettledEffect,
-        SettledMainSnapshot, Stage, Supertype, TrainerKind as CoreTrainerKind, active_slot,
+        SettledMainHistory, SettledMainSnapshot, Stage, Supertype, TrainerKind as CoreTrainerKind,
+        active_slot,
     };
     use prizeline_dsl::{render_program_text, verify_program, verify_ruling_ref};
 
@@ -298,6 +563,8 @@ mod tests {
         discard: &'a [(CardDefId, i32)],
         effects: &'a [SettledEffect],
         stadium: Option<(CardDefId, i32, Seat)>,
+        flags: [u8; 2],
+        history: SettledMainHistory,
     }
 
     impl Game {
@@ -362,7 +629,7 @@ mod tests {
                 turn: 3,
                 first_seat: Seat::P0,
                 active_seat: Seat::P0,
-                flags: [0; 2],
+                flags: zones.flags,
                 bench_limit: [5; 2],
                 ability_group_used: [0; 2],
                 effects: zones.effects,
@@ -376,7 +643,12 @@ mod tests {
                 deck: [&pile0, &pile1],
                 prizes: [&prize_cards, &prize_cards],
             };
-            let (state, _) = MatchState::from_settled_main_snapshot(&spec, &snapshot).unwrap();
+            let (state, _) = MatchState::from_settled_main_snapshot_with_history(
+                &spec,
+                &snapshot,
+                zones.history,
+            )
+            .unwrap();
             state.verify_invariants().unwrap();
             Self { spec, state }
         }
@@ -395,6 +667,21 @@ mod tests {
                 .apply_action(&self.spec, action)
                 .unwrap_or_else(|e| panic!("{action:?} rejected ({e:?}); legal: {legal:?}"));
             self.state.verify_invariants().unwrap();
+        }
+
+        /// Resolve every pending chance node (deck shuffles) with outcome 0.
+        fn settle(&mut self) {
+            while self.state.phase() == Phase::AwaitChance {
+                self.state.apply_chance(&self.spec, 0).unwrap();
+                self.state.verify_invariants().unwrap();
+            }
+        }
+
+        fn fork(&self) -> Self {
+            Self {
+                spec: self.spec.clone(),
+                state: self.state.snapshot(),
+            }
         }
 
         fn slot_def(&self, slot: usize) -> Option<CardDefId> {
@@ -498,7 +785,7 @@ mod tests {
             }
         }
 
-        assert_eq!(PRINTING_ALIASES.len(), 10);
+        assert_eq!(PRINTING_ALIASES.len(), 22);
         for a in PRINTING_ALIASES {
             let target = lookup_card(&PrintingId::new(a.set, a.number))
                 .unwrap_or_else(|| panic!("alias {} {} unresolved", a.set, a.number));
@@ -508,7 +795,7 @@ mod tests {
             );
         }
         // Blocked printings stay unregistered rather than approximated.
-        for (set, number) in [("TWM", "64"), ("TEF", "81"), ("ASC", "121")] {
+        for (set, number) in [("SCR", "118"), ("SSP", "167")] {
             assert!(lookup_card(&PrintingId::new(set, number)).is_none());
         }
     }
@@ -1096,5 +1383,848 @@ mod tests {
             game.act(Action::Attack { attack_idx: 1 });
             assert_eq!(game.damage(OPP_ACTIVE), 150);
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Wave 5d (M7b) printings: shared helpers
+    // -----------------------------------------------------------------------
+
+    fn leak(names: &[&str]) -> &'static [(CardDefId, i32)] {
+        Box::leak(
+            names
+                .iter()
+                .map(|n| card(n))
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        )
+    }
+
+    fn with_energy(name: &str, energy: &[&str]) -> SettledBoardSlot<'static> {
+        SettledBoardSlot {
+            attached_energy: leak(energy),
+            ..basic(name)
+        }
+    }
+
+    fn slots(v: &[usize]) -> Vec<String> {
+        sorted_actions(
+            v.iter()
+                .map(|&slot| Action::ChooseSlot { slot: slot as u8 })
+                .collect(),
+        )
+    }
+
+    fn defs(names: &[&str]) -> Vec<String> {
+        sorted_actions(
+            names
+                .iter()
+                .map(|n| Action::ChooseCardDef { def_id: id(n) })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn wave5d_printings_enter_a_standard_deck_with_their_aliases() {
+        let deck = parse_and_validate_standard_deck(
+            "\
+1 Wellspring Mask Ogerpon ex TWM 64
+1 Wellspring Mask Ogerpon ex TWM 194
+1 Wellspring Mask Ogerpon ex PRE 27
+1 Wellspring Mask Ogerpon ex PRE 152
+2 Iron Crown ex TEF 81
+1 Iron Crown ex SVP 146
+1 Iron Crown ex PRE 158
+4 Koraidon ex ASC 121
+4 Zeraora DRI 78
+3 Elgyem BLK 40
+1 Elgyem BLK 120
+2 Aarune DLR 89
+1 Aarune DLR 125
+1 Aarune DLR 139
+36 Psychic Energy SVE 5",
+        )
+        .unwrap();
+        let ids = resolved_deck_def_ids(&deck);
+        for name in [
+            "Wellspring Mask Ogerpon ex",
+            "Iron Crown ex",
+            "Koraidon ex",
+            "Zeraora",
+            "Elgyem",
+            "Aarune",
+        ] {
+            assert_eq!(count(&ids, id(name)), 4, "{name}");
+        }
+        for (set, number) in [
+            ("TWM", "213"),
+            ("TEF", "191"),
+            ("TEF", "206"),
+            ("TEF", "216"),
+        ] {
+            assert!(lookup_card(&PrintingId::new(set, number)).is_some());
+        }
+        assert!(matches!(
+            parse_and_validate_standard_deck(
+                "4 Iron Crown ex TEF 81\n1 Iron Crown ex TEF 216\n55 Psychic Energy SVE 5"
+            ),
+            Err(crate::DecklistError::TooManyCopies { .. })
+        ));
+    }
+
+    #[test]
+    fn wave5d_compiled_stats_match_the_printings() {
+        use Element::{Darkness, Fighting, Lightning, Psychic, Water};
+        let pool = compile_standard_card_pool().unwrap();
+        for (name, element, hp, weakness, resistance, retreat, prizes, traits, tera, attacks) in [
+            (
+                "Wellspring Mask Ogerpon ex",
+                Water,
+                210,
+                Some(Lightning),
+                None,
+                1,
+                2,
+                TRAIT_TERA,
+                true,
+                vec![
+                    (EnergyCost::colorless(1), 20),
+                    (EnergyCost::single(Water, 1, 2), 100),
+                ],
+            ),
+            (
+                "Iron Crown ex",
+                Psychic,
+                220,
+                Some(Darkness),
+                Some(Fighting),
+                2,
+                2,
+                TRAIT_FUTURE,
+                false,
+                vec![(EnergyCost::single(Psychic, 1, 2), 0)],
+            ),
+            (
+                "Koraidon ex",
+                Fighting,
+                230,
+                Some(Psychic),
+                None,
+                2,
+                2,
+                TRAIT_TERA,
+                true,
+                vec![
+                    (EnergyCost::single(Fighting, 1, 1), 50),
+                    (EnergyCost::single(Fighting, 2, 1), 200),
+                ],
+            ),
+            (
+                "Zeraora",
+                Lightning,
+                100,
+                Some(Fighting),
+                None,
+                1,
+                1,
+                0,
+                false,
+                vec![
+                    (EnergyCost::colorless(1), 20),
+                    (EnergyCost::single(Lightning, 3, 0), 0),
+                ],
+            ),
+            (
+                "Elgyem",
+                Psychic,
+                60,
+                Some(Darkness),
+                Some(Fighting),
+                1,
+                1,
+                0,
+                false,
+                vec![
+                    (EnergyCost::single(Psychic, 1, 0), 0),
+                    (EnergyCost::colorless(3), 40),
+                ],
+            ),
+        ] {
+            let def = &pool.card_defs[id(name).0 as usize];
+            assert_eq!(def.supertype, Supertype::Creature, "{name}");
+            assert_eq!(def.stage, Some(Stage::Basic), "{name}");
+            assert_eq!(def.element, element, "{name}");
+            assert_eq!(def.hp, hp, "{name}");
+            assert_eq!(def.weakness, weakness, "{name}");
+            assert_eq!(def.resistance, resistance, "{name}");
+            assert_eq!(def.retreat_cost, retreat, "{name}");
+            assert_eq!(def.prize_value, prizes, "{name}");
+            assert_eq!(def.has_rule_box, prizes == 2, "{name}");
+            assert_eq!(def.trait_mask, traits, "{name}");
+            assert_eq!(def.is_tera, tera, "{name}");
+            assert!(
+                !def.is_ace_spec && def.evolves_from_species.is_none(),
+                "{name}"
+            );
+            assert!(def.ability.is_none() && def.trigger.is_none(), "{name}");
+            let got: Vec<_> = def
+                .attacks
+                .iter()
+                .flatten()
+                .map(|a| (a.cost, a.base_damage))
+                .collect();
+            assert_eq!(got, attacks, "{name}");
+        }
+        let crown = &pool.card_defs[id("Iron Crown ex").0 as usize];
+        assert_eq!(
+            crown.passive,
+            PassiveEffect::DamageBoostForTraitExcludingSelf {
+                trait_mask: TRAIT_FUTURE,
+                amount: 20,
+            }
+        );
+        for name in [
+            "Wellspring Mask Ogerpon ex",
+            "Koraidon ex",
+            "Zeraora",
+            "Elgyem",
+        ] {
+            let def = &pool.card_defs[id(name).0 as usize];
+            assert_eq!(def.passive, PassiveEffect::None, "{name}");
+        }
+        let aarune = &pool.card_defs[id("Aarune").0 as usize];
+        assert_eq!(aarune.supertype, Supertype::Trainer);
+        assert_eq!(aarune.trainer_kind, Some(CoreTrainerKind::Supporter));
+        assert!(!aarune.is_ace_spec && aarune.trainer_program.is_some());
+
+        // Torrential Pump's shuffle mode is gated on 3 attached Energy cards.
+        let pump = program_of(
+            pool.card_defs[id("Wellspring Mask Ogerpon ex").0 as usize].attacks[1]
+                .unwrap()
+                .program,
+        );
+        assert!(pump.iter().any(|i| matches!(
+            i,
+            Instr::ChooseMode {
+                count: 2,
+                mode_conds: [
+                    None,
+                    Some(Condition::HostAttachedEnergyCardsAtLeast {
+                        filter: CardFilter::AnyEnergy,
+                        min: 3,
+                    }),
+                    None
+                ],
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn zeraora_benched_ex_filter_relies_on_rule_box_meaning_ex() {
+        // `BenchAndRuleBox` selects exactly the printed "Benched ex" targets only while
+        // every registered rule-box creature is an ex; a new rule-box class breaks this.
+        for e in all_standard_cards()
+            .iter()
+            .filter(|e| e.supertype == CardSupertype::Creature)
+        {
+            assert_eq!(
+                e.has_rule_box,
+                e.canonical_name.ends_with(" ex"),
+                "{}",
+                e.canonical_name
+            );
+        }
+    }
+
+    #[test]
+    fn fan_call_stays_blocked_because_a_colorless_evolution_has_100_hp() {
+        // Fan Call admits Colorless creatures of any Stage with HP <= 100; a Basic-only
+        // filter would wrongly exclude this pool member.
+        let pool = compile_standard_card_pool().unwrap();
+        assert!(
+            pool.card_defs
+                .iter()
+                .any(|d| d.supertype == Supertype::Creature
+                    && d.element == Element::Colorless
+                    && d.stage != Some(Stage::Basic)
+                    && d.hp <= 100)
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Wellspring Mask Ogerpon ex
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn sob_hits_20_and_pins_the_defender_through_the_opponents_next_turn_only() {
+        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        board[0] = with_energy("Wellspring Mask Ogerpon ex", &["Water Energy"]);
+        board[OPP_ACTIVE] = with_energy("Chien-Pao", &["Water Energy"]);
+        board[OPP_ACTIVE + 1] = basic("Dunsparce");
+        let mut game = Game::new(&board, Zones::default());
+        game.act(Action::Attack { attack_idx: 0 });
+        assert_eq!(game.damage(OPP_ACTIVE), 20);
+        assert_eq!(game.view().active_seat, Seat::P1);
+        let retreat = Action::Retreat {
+            bench_slot: (OPP_ACTIVE + 1) as u8,
+        };
+        assert!(!game.legal().contains(&retreat));
+        game.act(Action::EndTurn);
+        game.act(Action::EndTurn);
+        assert_eq!(game.view().active_seat, Seat::P1);
+        assert!(game.legal().contains(&retreat));
+    }
+
+    fn pump_game() -> Game {
+        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        board[0] = with_energy(
+            "Wellspring Mask Ogerpon ex",
+            &[
+                "Water Energy",
+                "Water Energy",
+                "Psychic Energy",
+                "Grass Energy",
+            ],
+        );
+        board[OPP_ACTIVE] = basic("Lillie's Clefairy ex");
+        board[OPP_ACTIVE + 1] = basic("Iron Leaves ex");
+        board[OPP_ACTIVE + 2] = basic("Teal Mask Ogerpon ex");
+        let mut game = Game::new(&board, Zones::default());
+        game.act(Action::Attack { attack_idx: 1 });
+        assert_eq!(game.damage(OPP_ACTIVE), 100);
+        assert_eq!(game.view().prompt_kind, PromptKind::VmChooseCount);
+        assert_eq!(
+            game.legal(),
+            vec![
+                Action::ChooseCount { count: 0 },
+                Action::ChooseCount { count: 1 }
+            ]
+        );
+        game
+    }
+
+    #[test]
+    fn torrential_pump_declined_keeps_energy_and_skips_the_bench_hit() {
+        let mut game = pump_game();
+        let deck_before = game.view().own_deck_len;
+        game.act(Action::ChooseCount { count: 0 });
+        assert_eq!(game.view().active_seat, Seat::P1);
+        assert_eq!(game.energy(0).len(), 4);
+        let view = game.state.player_view(&game.spec, Seat::P0);
+        assert_eq!(view.own_deck_len, deck_before);
+        assert_eq!(game.damage(OPP_ACTIVE + 1), 0);
+        assert_eq!(game.damage(OPP_ACTIVE + 2), 0);
+    }
+
+    /// Accept the shuffle, return Water + Psychic + Grass, then report the Bench choices.
+    fn pump_accept(game: &mut Game) -> Vec<String> {
+        game.act(Action::ChooseCount { count: 1 });
+        for name in ["Water Energy", "Psychic Energy", "Grass Energy"] {
+            assert_eq!(game.view().prompt_kind, PromptKind::VmChooseCardDef);
+            assert!(!game.legal().contains(&Action::Done), "exactly 3 must go");
+            game.act(Action::ChooseCardDef { def_id: id(name) });
+            game.settle();
+        }
+        assert_eq!(game.view().prompt_kind, PromptKind::VmChooseSlot);
+        sorted_actions(game.legal())
+    }
+
+    #[test]
+    fn torrential_pump_shuffles_exactly_three_then_hits_one_benched_creature_for_120() {
+        let mut game = pump_game();
+        let deck_before = game.view().own_deck_len;
+        // The opposing Active is never a legal Bench target.
+        assert_eq!(
+            pump_accept(&mut game),
+            slots(&[OPP_ACTIVE + 1, OPP_ACTIVE + 2])
+        );
+        assert_eq!(game.energy(0), vec![id("Water Energy")]);
+        assert_eq!(game.view().own_deck_len, deck_before + 3);
+        game.act(Action::ChooseSlot {
+            slot: (OPP_ACTIVE + 1) as u8,
+        });
+        assert_eq!(game.view().active_seat, Seat::P1);
+        assert_eq!(game.damage(OPP_ACTIVE), 100);
+        assert_eq!(game.damage(OPP_ACTIVE + 1), 120);
+        assert_eq!(game.damage(OPP_ACTIVE + 2), 0);
+    }
+
+    #[test]
+    fn torrential_pump_bench_hit_is_prevented_on_a_benched_tera() {
+        let mut game = pump_game();
+        pump_accept(&mut game);
+        game.act(Action::ChooseSlot {
+            slot: (OPP_ACTIVE + 2) as u8,
+        });
+        assert_eq!(game.damage(OPP_ACTIVE + 2), 0);
+        assert_eq!(game.damage(OPP_ACTIVE + 1), 0);
+        assert_eq!(game.energy(0).len(), 1, "the cost is still paid");
+    }
+
+    #[test]
+    fn torrential_pump_may_still_shuffle_with_no_opposing_bench() {
+        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        board[0] = with_energy(
+            "Wellspring Mask Ogerpon ex",
+            &["Water Energy", "Water Energy", "Water Energy"],
+        );
+        board[OPP_ACTIVE] = basic("Lillie's Clefairy ex");
+        let mut game = Game::new(&board, Zones::default());
+        game.act(Action::Attack { attack_idx: 1 });
+        game.act(Action::ChooseCount { count: 1 });
+        while game.view().prompt_kind == PromptKind::VmChooseCardDef {
+            game.act(Action::ChooseCardDef {
+                def_id: id("Water Energy"),
+            });
+            game.settle();
+        }
+        assert_eq!(game.view().active_seat, Seat::P1);
+        assert!(game.energy(0).is_empty());
+        assert_eq!(game.damage(OPP_ACTIVE), 100);
+    }
+
+    // -----------------------------------------------------------------------
+    // Iron Crown ex
+    // -----------------------------------------------------------------------
+
+    fn crown_board(
+        active: SettledBoardSlot<'static>,
+        crowns_on_bench: usize,
+    ) -> [SettledBoardSlot<'static>; MAX_BOARD_SLOTS] {
+        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        board[0] = active;
+        for slot in board.iter_mut().skip(1).take(crowns_on_bench) {
+            *slot = basic("Iron Crown ex");
+        }
+        board[OPP_ACTIVE] = basic("Koraidon ex");
+        board
+    }
+
+    fn crown_active() -> SettledBoardSlot<'static> {
+        with_energy(
+            "Iron Crown ex",
+            &["Psychic Energy", "Psychic Energy", "Psychic Energy"],
+        )
+    }
+
+    #[test]
+    fn cobalt_command_adds_20_per_copy_to_other_future_attackers_only() {
+        let leaves = || {
+            with_energy(
+                "Iron Leaves ex",
+                &["Grass Energy", "Grass Energy", "Water Energy"],
+            )
+        };
+        let pao = || {
+            with_energy(
+                "Chien-Pao",
+                &["Water Energy", "Water Energy", "Water Energy"],
+            )
+        };
+        for (active, crowns, expected) in [
+            (leaves(), 0, 180),
+            (leaves(), 1, 200),
+            (leaves(), 2, 220),
+            (pao(), 2, 120),
+        ] {
+            let mut game = Game::new(&crown_board(active, crowns), Zones::default());
+            game.act(Action::Attack { attack_idx: 0 });
+            assert_eq!(game.damage(OPP_ACTIVE), expected, "{crowns} crowns");
+        }
+    }
+
+    #[test]
+    fn cobalt_command_never_boosts_an_iron_crown() {
+        let mut board = crown_board(crown_active(), 1);
+        board[OPP_ACTIVE + 1] = basic("Chien-Pao");
+        let mut game = Game::new(&board, Zones::default());
+        game.act(Action::Attack { attack_idx: 0 });
+        game.act(Action::ChooseSlot {
+            slot: OPP_ACTIVE as u8,
+        });
+        game.act(Action::ChooseSlot {
+            slot: (OPP_ACTIVE + 1) as u8,
+        });
+        assert_eq!(game.damage(OPP_ACTIVE), 50);
+        assert_eq!(game.damage(OPP_ACTIVE + 1), 50);
+    }
+
+    #[test]
+    fn twin_shotels_hits_two_distinct_targets_through_weakness_and_defender_effects() {
+        let mut board = crown_board(crown_active(), 0);
+        board[OPP_ACTIVE + 1] = basic("Teal Mask Ogerpon ex");
+        board[OPP_ACTIVE + 2] = basic("Chien-Pao");
+        // The Active is weak to Psychic and carries a lasting 30 reduction; the Benched
+        // Tera would normally be shielded. None of that applies.
+        let def = &compile_standard_card_pool().unwrap().card_defs[id("Koraidon ex").0 as usize];
+        assert_eq!(def.weakness, Some(Element::Psychic));
+        let reduction = [SettledEffect {
+            kind: EffectKind::ReduceDamageTakenHost,
+            subject_seat: Seat::P1,
+            subject_slot: Some(OPP_ACTIVE as u8),
+            expiry_turn: 10,
+            expiry_phase: Phase::TurnStartDraw,
+            param: 30,
+            extra: 0,
+            source_slot: None,
+        }];
+        let mut game = Game::new(
+            &board,
+            Zones {
+                effects: &reduction,
+                ..Zones::default()
+            },
+        );
+        game.act(Action::Attack { attack_idx: 0 });
+        assert_eq!(
+            sorted_actions(game.legal()),
+            slots(&[OPP_ACTIVE, OPP_ACTIVE + 1, OPP_ACTIVE + 2])
+        );
+        game.act(Action::ChooseSlot {
+            slot: OPP_ACTIVE as u8,
+        });
+        // Damage resolves only after both picks, and a target cannot repeat.
+        assert_eq!(game.damage(OPP_ACTIVE), 0);
+        assert_eq!(
+            sorted_actions(game.legal()),
+            slots(&[OPP_ACTIVE + 1, OPP_ACTIVE + 2])
+        );
+        game.act(Action::ChooseSlot {
+            slot: (OPP_ACTIVE + 1) as u8,
+        });
+        assert_eq!(game.view().active_seat, Seat::P1);
+        assert_eq!(game.damage(OPP_ACTIVE), 50);
+        assert_eq!(game.damage(OPP_ACTIVE + 1), 50);
+        assert_eq!(game.damage(OPP_ACTIVE + 2), 0);
+    }
+
+    #[test]
+    fn twin_shotels_hits_once_when_only_one_target_exists() {
+        let board = crown_board(crown_active(), 0);
+        let mut game = Game::new(&board, Zones::default());
+        game.act(Action::Attack { attack_idx: 0 });
+        game.act(Action::ChooseSlot {
+            slot: OPP_ACTIVE as u8,
+        });
+        assert_eq!(game.view().active_seat, Seat::P1);
+        assert_eq!(game.damage(OPP_ACTIVE), 50);
+    }
+
+    // -----------------------------------------------------------------------
+    // Koraidon ex
+    // -----------------------------------------------------------------------
+
+    fn koraidon_slot() -> SettledBoardSlot<'static> {
+        with_energy(
+            "Koraidon ex",
+            &["Fighting Energy", "Fighting Energy", "Water Energy"],
+        )
+    }
+
+    fn koraidon_game(flags: [u8; 2], history: SettledMainHistory) -> Game {
+        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        board[0] = koraidon_slot();
+        board[1] = basic("Dunsparce");
+        board[OPP_ACTIVE] = basic("Iron Leaves ex");
+        Game::new(
+            &board,
+            Zones {
+                flags,
+                history,
+                ..Zones::default()
+            },
+        )
+    }
+
+    #[test]
+    fn orichalcum_fang_adds_120_only_after_a_knock_out_by_attack_damage() {
+        use prizeline_core::state::SEAT_FLAG_KO_DURING_OPP_LAST_TURN as KO;
+        let by_attack = SettledMainHistory {
+            ko_by_attack: [true, false],
+            ..SettledMainHistory::default()
+        };
+        for (flags, history, expected) in [
+            ([0, 0], SettledMainHistory::default(), 50),
+            // A Knock Out last turn that did not come from attack damage.
+            ([KO, 0], SettledMainHistory::default(), 50),
+            ([KO, 0], by_attack, 170),
+        ] {
+            let mut game = koraidon_game(flags, history);
+            game.act(Action::Attack { attack_idx: 0 });
+            assert_eq!(game.damage(OPP_ACTIVE), expected, "{flags:?} {history:?}");
+        }
+    }
+
+    #[test]
+    fn orichalcum_fang_reads_a_real_attack_knock_out_from_the_previous_turn() {
+        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        board[0] = basic("Dunsparce");
+        board[1] = koraidon_slot();
+        board[OPP_ACTIVE] = with_energy(
+            "Iron Leaves ex",
+            &["Grass Energy", "Grass Energy", "Water Energy"],
+        );
+        board[OPP_ACTIVE + 1] = basic("Dunsparce");
+        let mut game = Game::new(&board, Zones::default());
+        game.act(Action::EndTurn);
+        // The opposing attack knocks out the Active; Koraidon is the only promotion.
+        game.act(Action::Attack { attack_idx: 0 });
+        let legal = game.legal();
+        assert_eq!(legal, vec![Action::ChooseSlot { slot: 1 }], "{legal:?}");
+        game.act(Action::ChooseSlot { slot: 1 });
+        game.settle();
+        assert_eq!(game.view().active_seat, Seat::P0);
+        assert_eq!(game.view().phase, Phase::Main);
+        assert_eq!(game.slot_def(0), Some(id("Koraidon ex")));
+        let mut no_bonus_next_turn = game.fork();
+        game.act(Action::Attack { attack_idx: 0 });
+        assert_eq!(game.damage(OPP_ACTIVE), 170);
+
+        // The window covers only the opponent's previous turn.
+        no_bonus_next_turn.act(Action::EndTurn);
+        no_bonus_next_turn.act(Action::EndTurn);
+        assert_eq!(no_bonus_next_turn.view().active_seat, Seat::P0);
+        no_bonus_next_turn.act(Action::Attack { attack_idx: 0 });
+        assert_eq!(no_bonus_next_turn.damage(OPP_ACTIVE), 50);
+    }
+
+    #[test]
+    fn impact_blow_hits_200_then_locks_only_itself_for_the_next_own_turn() {
+        let mut game = koraidon_game([0, 0], SettledMainHistory::default());
+        game.act(Action::Attack { attack_idx: 1 });
+        assert_eq!(game.damage(OPP_ACTIVE), 200);
+        game.act(Action::EndTurn);
+        assert_eq!(game.view().active_seat, Seat::P0);
+        let legal = game.legal();
+        assert!(!legal.contains(&Action::Attack { attack_idx: 1 }));
+        assert!(legal.contains(&Action::Attack { attack_idx: 0 }));
+        game.act(Action::EndTurn);
+        game.act(Action::EndTurn);
+        assert!(game.legal().contains(&Action::Attack { attack_idx: 1 }));
+    }
+
+    // -----------------------------------------------------------------------
+    // Zeraora
+    // -----------------------------------------------------------------------
+
+    fn zeraora_game(bench: &[&str]) -> Game {
+        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        board[0] = with_energy(
+            "Zeraora",
+            &[
+                "Lightning Energy",
+                "Lightning Energy",
+                "Lightning Energy",
+                "Water Energy",
+            ],
+        );
+        board[OPP_ACTIVE] = basic("Iron Leaves ex");
+        for (i, name) in bench.iter().enumerate() {
+            board[OPP_ACTIVE + 1 + i] = basic(name);
+        }
+        let mut game = Game::new(&board, Zones::default());
+        game.act(Action::Attack { attack_idx: 1 });
+        assert!(
+            game.energy(0).is_empty(),
+            "every attached Energy is discarded"
+        );
+        let discard = game.state.player_view(&game.spec, Seat::P0).own_discard;
+        assert_eq!(count(&discard, id("Lightning Energy")), 3);
+        assert_eq!(count(&discard, id("Water Energy")), 1);
+        game
+    }
+
+    #[test]
+    fn thunder_raid_offers_only_benched_ex_and_deals_210_there() {
+        let mut game = zeraora_game(&["Iron Crown ex", "Chien-Pao", "Koraidon ex"]);
+        // Neither the Active ex nor the Benched non-ex is offered.
+        assert_eq!(
+            sorted_actions(game.legal()),
+            slots(&[OPP_ACTIVE + 1, OPP_ACTIVE + 3])
+        );
+        let mut tera = game.fork();
+        game.act(Action::ChooseSlot {
+            slot: (OPP_ACTIVE + 1) as u8,
+        });
+        assert_eq!(game.view().active_seat, Seat::P1);
+        assert_eq!(game.damage(OPP_ACTIVE + 1), 210);
+        assert_eq!(game.damage(OPP_ACTIVE), 0);
+        assert_eq!(game.damage(OPP_ACTIVE + 2), 0);
+        // A Benched Tera ex is a legal target but its Bench shield still applies.
+        tera.act(Action::ChooseSlot {
+            slot: (OPP_ACTIVE + 3) as u8,
+        });
+        assert_eq!(tera.damage(OPP_ACTIVE + 3), 0);
+    }
+
+    #[test]
+    fn thunder_raid_still_discards_energy_without_a_benched_ex() {
+        let game = zeraora_game(&["Chien-Pao"]);
+        assert_eq!(game.view().active_seat, Seat::P1);
+        assert_eq!(game.damage(OPP_ACTIVE), 0);
+        assert_eq!(game.damage(OPP_ACTIVE + 1), 0);
+    }
+
+    #[test]
+    fn zeraora_scratch_deals_20_and_keeps_energy() {
+        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        board[0] = with_energy("Zeraora", &["Water Energy"]);
+        board[OPP_ACTIVE] = basic("Iron Leaves ex");
+        let mut game = Game::new(&board, Zones::default());
+        game.act(Action::Attack { attack_idx: 0 });
+        assert_eq!(game.damage(OPP_ACTIVE), 20);
+        assert_eq!(game.energy(0), vec![id("Water Energy")]);
+    }
+
+    // -----------------------------------------------------------------------
+    // Elgyem
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn slight_shift_moves_one_chosen_opposing_energy_to_another_opposing_creature() {
+        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        board[0] = with_energy("Elgyem", &["Psychic Energy"]);
+        board[OPP_ACTIVE] = with_energy("Chien-Pao", &["Water Energy", "Grass Energy"]);
+        board[OPP_ACTIVE + 1] = with_energy("Dunsparce", &["Psychic Energy"]);
+        board[OPP_ACTIVE + 2] = basic("Iron Leaves ex");
+        let mut game = Game::new(&board, Zones::default());
+        game.act(Action::Attack { attack_idx: 0 });
+        // Mandatory: any opposing creature with Energy may be the source, no `Done`.
+        assert_eq!(game.view().prompt_kind, PromptKind::VmChooseSlot);
+        assert_eq!(
+            sorted_actions(game.legal()),
+            slots(&[OPP_ACTIVE, OPP_ACTIVE + 1])
+        );
+        game.act(Action::ChooseSlot {
+            slot: OPP_ACTIVE as u8,
+        });
+        assert_eq!(
+            sorted_actions(game.legal()),
+            defs(&["Water Energy", "Grass Energy"])
+        );
+        game.act(Action::ChooseCardDef {
+            def_id: id("Grass Energy"),
+        });
+        // Any other opposing creature, never the source itself.
+        assert_eq!(
+            sorted_actions(game.legal()),
+            slots(&[OPP_ACTIVE + 1, OPP_ACTIVE + 2])
+        );
+        game.act(Action::ChooseSlot {
+            slot: (OPP_ACTIVE + 2) as u8,
+        });
+        assert_eq!(game.view().active_seat, Seat::P1);
+        assert_eq!(game.energy(OPP_ACTIVE), vec![id("Water Energy")]);
+        assert_eq!(game.energy(OPP_ACTIVE + 2), vec![id("Grass Energy")]);
+        assert_eq!(game.energy(OPP_ACTIVE + 1), vec![id("Psychic Energy")]);
+        assert_eq!(game.damage(OPP_ACTIVE), 0);
+    }
+
+    #[test]
+    fn slight_shift_does_nothing_against_a_lone_opposing_active() {
+        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        board[0] = with_energy("Elgyem", &["Psychic Energy"]);
+        board[OPP_ACTIVE] = with_energy("Chien-Pao", &["Water Energy"]);
+        let mut game = Game::new(&board, Zones::default());
+        game.act(Action::Attack { attack_idx: 0 });
+        assert_eq!(game.view().active_seat, Seat::P1);
+        assert_eq!(game.energy(OPP_ACTIVE), vec![id("Water Energy")]);
+    }
+
+    #[test]
+    fn elgyem_beam_deals_40() {
+        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        board[0] = with_energy("Elgyem", &["Water Energy", "Water Energy", "Water Energy"]);
+        board[OPP_ACTIVE] = basic("Iron Leaves ex");
+        let mut game = Game::new(&board, Zones::default());
+        game.act(Action::Attack { attack_idx: 1 });
+        assert_eq!(game.damage(OPP_ACTIVE), 40);
+    }
+
+    // -----------------------------------------------------------------------
+    // Aarune
+    // -----------------------------------------------------------------------
+
+    fn aarune_game() -> Game {
+        let mut board = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        board[0] = basic("Dunsparce");
+        board[OPP_ACTIVE] = basic("Iron Leaves ex");
+        let deck_top = leak(&[
+            "Boss's Orders",
+            "Buddy-Buddy Poffin",
+            "Forest of Vitality",
+            "Lillie's Determination",
+            "Boss's Orders",
+        ]);
+        let hand = leak(&["Aarune"]);
+        let mut game = Game::new(
+            &board,
+            Zones {
+                deck_top,
+                hand,
+                ..Zones::default()
+            },
+        );
+        game.act(Action::PlayTrainer {
+            def_id: id("Aarune"),
+        });
+        game
+    }
+
+    #[test]
+    fn aarune_takes_up_to_three_supporters_or_stadiums_in_any_mix() {
+        let mut game = aarune_game();
+        assert_eq!(game.view().prompt_kind, PromptKind::VmChooseCardDef);
+        let mut offered = defs(&[
+            "Boss's Orders",
+            "Forest of Vitality",
+            "Lillie's Determination",
+        ]);
+        offered.push(format!("{:?}", Action::Done));
+        offered.sort();
+        // Items and Energy are never offered.
+        assert_eq!(sorted_actions(game.legal()), offered);
+        for name in ["Boss's Orders", "Forest of Vitality", "Boss's Orders"] {
+            game.act(Action::ChooseCardDef { def_id: id(name) });
+        }
+        game.settle();
+        let view = game.view();
+        assert_eq!(view.phase, Phase::Main);
+        assert_eq!(
+            sorted(view.own_hand.clone()),
+            sorted(vec![
+                id("Boss's Orders"),
+                id("Boss's Orders"),
+                id("Forest of Vitality")
+            ])
+        );
+        assert_eq!(view.own_discard, vec![id("Aarune")]);
+    }
+
+    #[test]
+    fn aarune_may_stop_early() {
+        let mut game = aarune_game();
+        game.act(Action::ChooseCardDef {
+            def_id: id("Lillie's Determination"),
+        });
+        game.act(Action::Done);
+        game.settle();
+        let view = game.view();
+        assert_eq!(view.phase, Phase::Main);
+        assert_eq!(view.own_hand, vec![id("Lillie's Determination")]);
+    }
+
+    #[test]
+    fn aarune_requires_a_nonempty_deck_and_shuffles() {
+        let pool = compile_standard_card_pool().unwrap();
+        let pid = pool.card_defs[id("Aarune").0 as usize].trainer_program;
+        let prog = &pool.programs[pid.unwrap().0 as usize];
+        assert_eq!(
+            prog.preconditions,
+            vec![Condition::DeckNonEmpty(RelSeat::Actor)]
+        );
+        assert!(prog.instrs.contains(&Instr::ShuffleDeck {
+            seat: RelSeat::Actor
+        }));
     }
 }
