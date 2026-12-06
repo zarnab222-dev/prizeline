@@ -4,9 +4,5 @@ Cargo.lock
 *.pdb
 .DS_Store
 Thumbs.db
-.venv/
-__pycache__/
-*.pyc
-.pytest_cache/
 runs/
 local/

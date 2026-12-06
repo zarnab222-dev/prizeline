@@ -85,12 +85,13 @@ pub enum StepOutcome {
 
 ---
 
-## 5. league runtime & zero-copy python interface (v0.2)
+## 5. pure-rust league runtime & optional c abi (v0.2)
 
+- **100% rust stack:** no Python interpreter, GIL, PyO3, or wheel packaging inside `prizeline`. callers interact through native Rust traits and flat caller-owned slices (`&mut [f32]` / `&mut [i16]` / `&mut [u8]`).
 - **worker-owned envs:** each Rust worker owns a slice of continuous-refill `MatchEnv` lanes fed from immutable `EpisodeTicket`s `(episode_id, decks, seeds, frozen_opp_version)`.
 - **in-process opponent inference shard:** workers submit inference requests over bounded channels (benchmark `crossbeam`/bounded ring before custom lock-free queues) grouped by `(model_id, obs_shape)` and routed back by `(episode, decision, generation)`. workers step other ready lanes while requests are in flight.
 - **Amdahl discipline:** benchmark FP32 vs INT8 CPU inference at real `1M–10M` param batch shapes with pinned threads (no rayon/BLAS oversubscription). validate legal-action ranking and paired game outcomes before substituting INT8.
-- **zero-copy Python / DLPack:** PyO3 writes into caller-owned NumPy buffers with GIL released; any `DLPack` export uses a **leased slab** whose DLPack deleter releases ownership (never recycled on Python return; verified by a slow-consumer test + copying baseline).
+- **optional external FFI:** if an external trainer (e.g., `ditto`) later binds from outside Rust, expose a narrow `extern "C"` slab-copy / leased-buffer FFI crate isolated outside `prizeline-core`, verified under `miri` and a slow-consumer test.
 - **determinism at episode boundary:** fixed RNG derivation `(run_seed, episode_id, domain, counter)`, frozen PFSP weights per epoch reduced in ticket order, verified bit-identical at `1` vs `N` workers.
 
 ---

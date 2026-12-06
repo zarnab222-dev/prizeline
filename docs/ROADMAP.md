@@ -14,10 +14,10 @@ build **prizeline** as a verified, high-throughput Rust imperfect-information ga
 
 | topic | Astra (`gpt-6.2-astra`) | Fable (`claude-fable-5-2`) | synthesized call |
 |---|---|---|---|
-| **v0.1 scope** | 2 complete real tournament decklists + replay/rewind + small puzzle pack + 1 in-process opp benchmark; defer CFR/JIT/custom rings | synthetic micro-TCG + CFR+/DCFR + OpenSpiel `.efg` + `df-pn` + Python wheel in v0.1; defer real decks to v0.2 | **v0.1 ships the rules kernel + Tier 0a synthetic micro-set + 2 complete real tournament decklists + rewind + puzzles + snapshot/journal bench.** real decks surface hard rules interactions immediately (bench shrink, triggers, multi-step search) before abstractions calcify, while Tier 0a keeps the IP-free test/solver fixture alive from day 1. defer CFR/OpenSpiel to v0.3 and PyO3/league runtime to v0.2. |
+| **v0.1 scope** | 2 complete real tournament decklists + replay/rewind + small puzzle pack + 1 in-process opp benchmark; defer CFR/JIT/custom rings | synthetic micro-TCG + CFR+/DCFR + OpenSpiel `.efg` + `df-pn` + Python wheel in v0.1; defer real decks to v0.2 | **v0.1 ships the rules kernel + Tier 0a synthetic micro-set + 2 complete real tournament decklists + rewind + puzzles + snapshot/journal bench.** real decks surface hard rules interactions immediately (bench shrink, triggers, multi-step search) before abstractions calcify, while Tier 0a keeps the IP-free test/solver fixture alive from day 1. defer CFR/OpenSpiel to v0.3 and the pure-Rust league runtime to v0.2 (100% Rust; no Python required). |
 | **state layout** | ordered piles (`CardRow8[120]` + `Pile4[16]` + `InPlay16[18]`, ~2,816 B) as single source of truth; derive `u128` masks only if profiled | flat `Clone` target `<= 4 KB`; did not detail ordered-zone layout | **adopt Astra's ordered-pile flat struct** (`#[repr(C, align(64))]`) with incarnation IDs in play. `u128` bitmasks lose deck/prize/evolution order and attachment hosts. |
 | **league speedup target** | Amdahl check: if Python is `81.7%` of end-to-end wall time, removing Python alone caps speedup at `1 / (1 - 0.817) = 5.46x` (~`7.7k–12.6k` SPS) unless inference cost also drops | gate: `>= 10x` over `1.4k–2.3k` SPS baseline (`>= 14k–23k` SPS) | **adopt Astra's Amdahl decomposition.** measure bare step -> obs packing -> batched Python opp -> native FP32 opp -> native INT8 opp on one pinned host; optimize whichever term actually dominates instead of guessing a `10x` target. |
-| **workspace granularity** | lean core first; avoid premature lock-free/JIT/web sprawl | 11 crates up front | **start with 5 crates** (`core`, `dsl`, `cards-micro`, `cards-standard`, `cli`), preserving the IP firewall on day 1; add `env`/`py` at v0.2, `infoset`/`belief` at v0.3, `wasm` at v0.4. |
+| **workspace granularity** | lean core first; avoid premature lock-free/JIT/web sprawl | 11 crates up front | **start with 5 crates** (`core`, `dsl`, `cards-micro`, `cards-standard`, `cli`), preserving the IP firewall on day 1; add `env` at v0.2, `infoset`/`belief` at v0.3, `wasm` at v0.4 (100% Rust, no Python runtime). |
 | **clean-room framing** | disclose prior exposure to `MatchLogic.dll` in private work; don't over-claim a legal Chinese wall | strict per-card provenance + `ruling_ref` + no other simulator source in agent context | **combine both:** strict independent authoring from public rules/rulings (`ruling_ref` required per mechanic/card, zero copied schemas/names/prose/scans/AGPL) + transparent provenance disclosure in `docs/PROVENANCE.md`. |
 
 ---
@@ -60,19 +60,19 @@ timelines assume ~20–30 focused hours/week with agent-assisted implementation 
   - zero reference-oracle, visibility, canary, or undo mismatches on the v0.1 corpus.
   - deterministic replay verified across `1` vs `N` threads and native targets.
   - undo journal retained **only** if it wins `>= 20%` over snapshot restore in full search backtracking.
-- **public artifact:** clean repo launch (when ready to flip public) + technical post 1: *"designing a 2.8 KB zero-alloc pokemon tcg rules kernel and catching leaks with noninterference fuzzing"*.
+- **public artifact (internal until public flip):** internal milestone checkpoint + draft technical post 1: *"designing a 2.8 KB zero-alloc pokemon tcg rules kernel and catching leaks with noninterference fuzzing"* (repo stays private until v0.4 TCGMasters.net parity gate clears).
 
-### v0.2 — killing the python league cliff & rl runtime (weeks 6–11)
+### v0.2 — pure-rust vectorized runtime & in-process league engine (weeks 6–11)
 - **deliverables:**
-  - `prizeline-env` + `prizeline-py`: worker-owned continuous-refill `VecEnvPool`, caller-owned NumPy buffers + leased-slab `DLPack` export (with slow-consumer test), Gymnasium & PufferLib adapters, `snapshot()`/`restore()`.
-  - in-process Rust CPU opponent inference (FP32 and INT8 benchmarked at real `1M–10M` param shapes, pinned thread pools, legal-action ranking & paired-outcome parity check before INT8 adoption).
-  - `loom` (queue publication), `shuttle` (schedule stress), and `miri` (unsafe buffer/lease paths).
+  - `prizeline-env` (100% Rust, zero Python dependency): worker-owned continuous-refill `VecEnvPool`, caller-owned flat observation/action-mask buffers, deterministic episode-ticket scheduler, `snapshot()`/`restore()`, and an optional thin C ABI (`prizeline-ffi`) only if an external learner needs to bind later.
+  - in-process Rust CPU opponent inference (FP32 and INT8 benchmarked at real `1M–10M` param shapes via `ort`/Candle or hand-tuned SIMD kernels, pinned thread pools, legal-action ranking & paired-outcome parity check before INT8 adoption).
+  - `loom` (queue publication), `shuttle` (schedule stress), and `miri` (any unsafe buffer/FFI paths).
   - **empirical Limitless coverage-curve report** + Tier 1b expansion (top 4–6 archetypes, ~100–160 unique cards) + `cargo xtask card-check` mechanical PR gate.
 - **exit gates:**
   - identical episode trace hashes at `1` vs `N` workers in deterministic mode.
-  - full Amdahl wall-time decomposition published (`bare step` / `obs pack` / `batched Python opp` / `native FP32` / `native INT8`) on a pinned host with paired randomized runs and intervals.
+  - full Amdahl wall-time decomposition published (`bare step` / `obs pack` / `native FP32 opp` / `native INT8 opp` + optional IPC comparison) on a pinned host with paired randomized runs and intervals.
   - `1M` fuzz games across Tier 1b with `0` panics, `0` conservation errors, `0` noninterference failures.
-- **public artifact:** `pip install prizeline` abi3 wheel + CI-checked `BENCHMARKS.md` + technical post 2: *"dissecting a 180x rl league bottleneck with Amdahl roofs and in-process rust inference"*.
+- **milestone artifact (internal until public flip):** CI-checked `BENCHMARKS.md` + draft technical post 2: *"dissecting an rl league throughput ceiling with Amdahl roofs and pure-rust in-process inference"*.
 
 ### v0.3 — exact solver, belief tracking, and search ladder (weeks 12–19)
 - **deliverables:**
@@ -89,25 +89,27 @@ timelines assume ~20–30 focused hours/week with agent-assisted implementation 
   - belief Layer 2 beats Layer 1 uniform-consistent baseline on held-out NLL/Brier.
 - **public artifact:** technical post 3: *"what determinization costs: measuring strategy fusion from an exactly solved micro-tcg to standard"* + `crates.io` release.
 
-### v0.4+ — tcgmasters.net parity, wasm viewer, and jit frontier (gated)
-- **entry gate:** proceed to full parity push only if the v0.2 coverage curve is tractable (`<= ~500–600` unique cards for `90%` full-list coverage, else cap at top 8 archetypes) and op-saturation is `< 1` new op per `20` cards.
+### v0.4+ — tcgmasters.net parity, wasm viewer, public release, and jit frontier
+- **public-release gate (owner-locked 2026-12-05):** `zarnab222-dev/prizeline` stays **private** until TCGMasters.net competitive Standard parity + all correctness/benchmark gates clear here. measure the empirical Limitless coverage curve in v0.2 and op-saturation (`< 1` new op per `20` cards) to size the exact card budget before entering v0.4.
 - **deliverables:**
-  - Tier 2 Standard coverage push (`>= 90%` top-cut full-list coverage or top-8 cap) with external contributor PR passing `cargo xtask card-check` unmodified.
+  - Tier 2 Standard coverage push (`>= 90%` frequency-weighted trailing-90-day top-cut complete decklists playable) + external contributor `cargo xtask card-check` PR gate.
   - `prizeline-wasm` + static browser replay / branching rewind / puzzle viewer using **deutan-safe typographic SVG cards** (letter glyph + shape + luminance-separated fills, zero copyrighted art) and zstd URL-fragment replay links.
+  - public launch (`crates.io`, standalone CLI binary, hosted WASM demo, benchmark suite, and technical posts).
   - **Cranelift JIT backend** *only if* `perf stat` shows bytecode dispatch dominating full decisions and a prototype beats the bytecode VM end-to-end on the frozen corpus.
 
 ---
 
-## 4. owner decisions (v0.1 locked + open calls)
+## 4. owner decisions (locked 2026-12-05)
 
-### locked
-- **v0.1 two-deck tournament pair (locked 2026-12-05):** the **2026 Pokemon TCG World Championships Masters Finals** (San Francisco):
-  - **1st Place — Andrew Hedrick (Dragapult ex)**
-  - **2nd Place — Diego Cassiraga (Alakazam / Dudunsparce)**
-  - *why this pair is an ideal v0.1 stress test:* forces ordered-deck top/bottom manipulation (Drakloak), self-shuffle-to-deck incarnation resets (Dudunsparce), damage vs bench-counter prevention (Dragapult ex + Munkidori vs Battle Cage / Shaymin), turn-scoped item lock & last-turn-KO triggers (Budew, Fezandipiti ex, Unfair Stamp), opponent hand reveal/discard (Eri), coin-flip `Chance` nodes (Crushing Hammer), evolution skip (Rare Candy), continuous tool modifiers (Air Balloon / Lucky Helmet), and ACE SPEC limits. exact 60-card `(set, collector_number)` imports will be pinned directly from Limitless TCG before card implementation.
+all initial scope, priority, evaluation, and release decisions are locked:
 
-### still open before v0.1 code starts
-1. **v0.1 priority tie-breaker:** when rules-fidelity ergonomics (rewind, puzzles, exact tournament rulings) and maximum league decisions/s conflict on schedule, which gets the hard release gate first? *(current draft: rules fidelity first in v0.1, league throughput runtime in v0.2.)*
-2. **search rung estimand & generalization split (v0.3):** is Tier 0a `NashConv` + paired head-to-head CI the promotion rule for search rungs, and is Tier 1b generalization evaluated on held-out **archetypes** or held-out **cards**?
-3. **parity commitment (v0.4):** keep Tier 2 TCGMasters parity gated on the v0.2 Limitless coverage curve, or hard-commit regardless of card count?
-4. **visibility flip trigger:** keep this repository private until `v0.1` clears all correctness + benchmark gates, then flip public (or extract into a fresh public repo after scrubbing any private scratch history)?
+1. **v0.1 priority tie-breaker (locked):** **rules adherence and correctness strictly win** every schedule or design conflict ("without proper rules adherence games are literally worthless as training data"). v0.1 nails rules fidelity, rewind, puzzles, and reference-oracle verification; league throughput optimization follows in v0.2.
+2. **v0.1 two-deck tournament pair (locked):** the **2026 Pokemon TCG World Championships Masters Finals** (San Francisco):
+   - **1st Place — Andrew Hedrick (Dragapult ex)**
+   - **2nd Place — Diego Cassiraga (Alakazam / Dudunsparce)**
+   - *why this pair is an ideal v0.1 stress test:* forces ordered-deck top/bottom manipulation (`Drakloak`), self-shuffle-to-deck incarnation resets (`Dudunsparce`), damage vs bench-counter prevention (`Dragapult ex` + `Munkidori` vs `Battle Cage` / `Shaymin`), turn-scoped item lock & last-turn-KO triggers (`Budew`, `Fezandipiti ex`, `Unfair Stamp`), opponent hand reveal/discard (`Eri`), coin-flip `Chance` nodes (`Crushing Hammer`), evolution skip (`Rare Candy`), continuous tool modifiers (`Air Balloon` / `Lucky Helmet`), and ACE SPEC limits. exact 60-card `(set, collector_number)` imports will be pinned directly from Limitless TCG before card implementation.
+3. **search & generalization evaluation surfaces (locked):** **implement both and let users choose per experiment.**
+   - *search evaluation:* expose both exact Tier 0a `NashConv` exploitability and paired seat-swapped head-to-head win-rate CIs as first-class configurable benchmark suites.
+   - *RL generalization splits:* support both **held-out archetypes** and **held-out individual cards** in the evaluation harness.
+4. **TCGMasters.net parity & public release gate (locked):** **TCGMasters.net competitive Standard parity gates going public.** the repository remains private through v0.1–v0.3 and flips public once competitive Standard full-list parity, rewind/puzzles, and all correctness/benchmark gates pass in v0.4. *(tradeoff noted: the repo stays off public GitHub during near-term job applications unless a separate writeup or read-only preview is shared earlier.)*
+5. **language boundary (locked):** **100% Rust, no Python required.** the entire engine, DSL/VM, vectorized runtime, in-process CPU inference, belief tracker, and search stack live in pure Rust (with an optional isolated C ABI only if an external learner ever binds to it).

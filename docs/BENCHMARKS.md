@@ -11,7 +11,7 @@ no numbers in this file are measured yet. every engineering optimization or algo
 | **undo / snapshot identity** | apply -> unapply and clone -> resume at every prompt suspension point (including rejected illegal actions and shuffles) | any canonical state divergence |
 | **visibility noninterference** | permute all zones hidden from seat `p`; assert byte-identical observations, legal-action masks, and seeded search outputs along continued play | any leakage |
 | **canary mutation tests** | inject deliberate bugs (wrong chooser, dropped trigger, hidden-card leak, stale buffer reuse, flipped value sign) | canary fails to break CI |
-| **concurrency & unsafe** | `loom` on reduced queue ownership/publication models, `shuttle` schedule stress, `miri` on any unsafe buffer/DLPack lease code | any race, UB, or leak |
+| **concurrency & unsafe** | `loom` on reduced queue ownership/publication models, `shuttle` schedule stress, `miri` on any unsafe buffer/FFI code | any race, UB, or leak |
 | **puzzle regression** | CI re-solves every committed tactical puzzle; verify value + PV validity and log expanded nodes | any value change |
 | **multi-target determinism** | replay golden corpus on `1` vs `N` threads and across native (and `wasm32` at v0.4) | any state-hash drift |
 
@@ -29,7 +29,7 @@ no numbers in this file are measured yet. every engineering optimization or algo
 |---|---|---|
 | **undo journal vs snapshot** | does worker-local before-image journaling beat `2,816 B` snapshot restore on representative full search backtracking? | retain journaling **only** if `>= 20%` faster at equal expanded edges and within agreed per-worker RAM budget; otherwise delete journal code. |
 | **hardware ceiling (`perf stat`)** | on a pinned Linux host, compare observed decisions/s against copy-bandwidth and INT8/FP32 FLOP ceilings from measured bytes/decision and ops/decision | publish cycles/decision, IPC, branch misses, L1d/LLC misses, unavailable counters, and queue-idle vs execution split. |
-| **league runtime & Amdahl roof** | compare `bare step` -> `replay + obs pack` -> `batched Python opp` -> `native FP32 opp` -> `native INT8 opp` at equal policy precision and action equivalence | retain custom lock-free ring buffers **only** if they beat a standard bounded channel on full-league throughput or p99 latency under a preregistered target. adopt INT8 only after verifying legal-action ranking and paired game-outcome parity. |
+| **league runtime & Amdahl roof** | compare `bare step` -> `replay + obs pack` -> `native FP32 opp` -> `native INT8 opp` (plus optional external-IPC baseline) at equal policy precision and action equivalence | retain custom lock-free ring buffers **only** if they beat a standard bounded channel on full-league throughput or p99 latency under a preregistered target. adopt INT8 only after verifying legal-action ranking and paired game-outcome parity. |
 | **Cranelift JIT (v0.4+)** | does JIT compilation beat the flat bytecode VM on the frozen deck corpus? | do not start unless `perf` proves bytecode dispatch dominates full decision time; retain only if end-to-end throughput improves and trace equivalence passes 100%. |
 
 ---
