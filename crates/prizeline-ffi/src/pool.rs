@@ -269,6 +269,9 @@ pub unsafe extern "C" fn prizeline_pool_priv_bags(
     unsafe {
         boundary(|g| {
             POOLS.with(pool, |p| {
+                if !p.env.config().ctde_priv {
+                    return Err(invalid("privileged bags disabled"));
+                }
                 p.reserve(g)?;
                 let slots = g.read(slots, n as usize)?;
                 let (h, w) = (max_hand as usize, max_prizes as usize);

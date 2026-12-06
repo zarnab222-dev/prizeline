@@ -72,6 +72,7 @@ struct Search {
     env: SearchPool,
     schema: SchemaDescriptor,
     format: FormatConfig,
+    card_defs: Vec<prizeline_core::CardDef>,
     live_hands: std::collections::HashMap<i64, (u32, Vec<i32>)>,
 }
 
@@ -194,10 +195,12 @@ pub unsafe extern "C" fn prizeline_search_create(
             let out = g.output(out, 1)?;
             out.set(create(g, reg, cfg, schema, vocab, |r, s, v, c| {
                 let format = r.format;
+                let card_defs = r.card_defs.clone();
                 SEARCH.insert(Search {
                     env: SearchPool::new(r, s.clone(), v, c.adapter, c.obs_mode)?,
                     schema: s,
                     format,
+                    card_defs,
                     live_hands: Default::default(),
                 })
             })?)

@@ -301,6 +301,26 @@ fn live_main(
             flags[active as usize] |= mask
         }
     }
+    let mut bench_limit = [s.format.bench_limit; 2];
+    if let Some((stad_def, _, _)) = stadium
+        && let Some(def) = s.card_defs.get(usize::from(stad_def.0))
+        && let prizeline_core::spec::PassiveEffect::ExpandedBenchIfTeraInPlay { limit } =
+            def.passive
+    {
+        for (seat_idx, seat_limit) in bench_limit.iter_mut().enumerate() {
+            let base = seat_idx * 9;
+            let has_tera = board[base..base + 9].iter().any(|slot| {
+                slot.root.is_some_and(|(d, _)| {
+                    s.card_defs
+                        .get(usize::from(d.0))
+                        .is_some_and(|cd| cd.is_tera)
+                })
+            });
+            if has_tera {
+                *seat_limit = (*seat_limit).max(limit.min(8));
+            }
+        }
+    }
     let snapshot = SettledMainSnapshot {
         run_seed: snap.seed,
         episode_id: 0,
@@ -308,7 +328,7 @@ fn live_main(
         first_seat: first,
         active_seat: active,
         flags,
-        bench_limit: [s.format.bench_limit; 2],
+        bench_limit,
         ability_group_used: [0; 2],
         effects: &[],
         stadium,

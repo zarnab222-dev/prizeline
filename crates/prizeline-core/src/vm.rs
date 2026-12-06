@@ -1055,13 +1055,18 @@ impl MatchState {
                                 .filter(|&s| self.slot_matches_board_filter(spec, s, filter))
                                 .count() as u8
                         }
-                        DamageScale::ZoneCount(seat, zone, filter) => self.count_pick_available(
-                            spec,
-                            pick_zone_pile(resolve_seat(actor, seat), zone),
-                            filter,
-                            false,
-                            0,
-                        ),
+                        DamageScale::ZoneCount(seat, zone, filter) => {
+                            if matches!(zone, PickZone::Hand | PickZone::Deck) {
+                                self.scratch[crate::state::HIDDEN_CONDITION_READ] = 1;
+                            }
+                            self.count_pick_available(
+                                spec,
+                                pick_zone_pile(resolve_seat(actor, seat), zone),
+                                filter,
+                                false,
+                                0,
+                            )
+                        }
                     };
                     self.deal_attack_damage(
                         spec,
