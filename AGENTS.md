@@ -1,9 +1,7 @@
 # AGENTS.md — prizeline
 
-run `cargo test --workspace` before reporting changes complete.
+run `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` before reporting work complete.
 
-- **provenance and ip firewall:** author every rule, mechanic, and card independently from public official rules, printed cards, and cited public rulings (`ruling_ref`). never copy or mirror decompiled `MatchLogic.dll` schemas/enums, AGPL Deckpal code, copyrighted card scans, or verbatim card prose. keep real-card names strictly inside `prizeline-cards-standard`.
-- **correctness before speed:** never weaken or skip noninterference, conservation, reference-oracle, or canary leak tests to hit a throughput target. any optimization (undo journal, custom ring buffers, INT8 inference, JIT) must clear its pre-registered gate in `docs/BENCHMARKS.md` or be reverted.
-- **empirical honesty:** distinguish measurements from predictions and unverified hypotheses. pin CPU/host, ruleset revision, seeds, and deck corpus on every benchmark claim.
-- **owner decisions & visibility:** follow locked scope/eval decisions in `docs/ROADMAP.md` §4 (rules fidelity > speed in v0.1; repo is public — building in public per owner decision 2026-12-05). never change consequential scientific/eval assumptions without asking first.
-- **cross-family audit:** audit non-Codex engine/search/math work with `gpt-6.2-astra` and verify Anthropic technical/math outputs independently.
+- **provenance:** author every rule, mechanic, and card independently from public official rules, printed cards, and cited public rulings (`ruling_ref`). never copy decompiled clients, third-party simulator source, copyrighted card scans, or verbatim card text. (name isolation is enforced mechanically by `ip_firewall`.)
+- **correctness before speed:** never weaken or skip conservation, noninterference, oracle, or canary tests. optimizations must clear their pre-registered gate in `docs/BENCHMARKS.md` or be reverted.
+- **empirical honesty:** tag numbers as measurement, prediction, or simulation, and pin CPU/OS/toolchain/commit/seed/corpus on measurements.
