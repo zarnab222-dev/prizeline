@@ -121,6 +121,83 @@ fn visible_card_refs_and_both_obs_modes_are_noninterfering() {
     assert!(f1b_rows_seen > 10_000);
 }
 
+#[test]
+fn shuffle_transitions_preserve_opponent_view_noninterference() {
+    let mut shuffle_checks = 0usize;
+    for g in 0..32u64 {
+        let mut game = Game::new(0x540F_F1E0 + g);
+        let mut step = 0usize;
+        while game.running() && step < MAX_STEPS {
+            step += 1;
+            let legal = game.st.legal_actions(&game.spec);
+            if legal.is_empty() {
+                break;
+            }
+            let idx = ((g.wrapping_mul(31) ^ step as u64) as usize) % legal.len();
+            let act = legal.as_slice()[idx];
+            let mut out = game.st.apply_action(&game.spec, act).unwrap();
+            while let prizeline_core::StepOutcome::Chance { spec: chance_spec, outcomes } = out {
+                let choice = if outcomes <= 1 { 0 } else { (step as u16) % outcomes };
+                let is_shuffle = outcomes == 1
+                    && matches!(chance_spec, prizeline_core::ChanceSpec::MacroShuffle { .. });
+                let mut perms = is_shuffle.then(|| {
+                    [Seat::P0, Seat::P1].map(|viewer| {
+                        (
+                            viewer,
+                            game.st.clone_with_permuted_hidden(
+                                &game.spec,
+                                viewer,
+                                g * 9_973 + step as u64 * 2 + viewer as u64,
+                            ),
+                        )
+                    })
+                });
+                out = game.st.apply_chance(&game.spec, choice).unwrap();
+                if let Some(perms) = perms.as_mut() {
+                    for (viewer, perm) in perms.iter_mut() {
+                        perm.apply_chance(&game.spec, choice).unwrap();
+                        perm.verify_invariants().unwrap();
+                        let a = game.st.player_view(&game.spec, *viewer);
+                        let b = perm.player_view(&game.spec, *viewer);
+                        let opp = viewer.opponent() as usize;
+                        assert_eq!(
+                            (
+                                &a.phase,
+                                &a.prompt_kind,
+                                &a.opp_hand_len,
+                                &a.opp_revealed_hand,
+                                &a.opp_deck_len,
+                                &a.opp_deck_known_top,
+                                &a.opp_deck_known_bottom_groups,
+                                &a.known_prizes[opp],
+                                &a.known_prize_groups[opp],
+                                &a.public_events,
+                                &a.board,
+                            ),
+                            (
+                                &b.phase,
+                                &b.prompt_kind,
+                                &b.opp_hand_len,
+                                &b.opp_revealed_hand,
+                                &b.opp_deck_len,
+                                &b.opp_deck_known_top,
+                                &b.opp_deck_known_bottom_groups,
+                                &b.known_prizes[opp],
+                                &b.known_prize_groups[opp],
+                                &b.public_events,
+                                &b.board,
+                            ),
+                            "shuffle-transition leak g{g} s{step} {viewer:?} {chance_spec:?}"
+                        );
+                        shuffle_checks += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(shuffle_checks > 50, "too few shuffle checks: {shuffle_checks}");
+}
+
 /// Canary 1: an observation that appends one privileged hidden card (the
 /// opponent's lowest hand card) must be caught by the permutation harness.
 #[test]

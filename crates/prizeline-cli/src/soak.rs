@@ -471,7 +471,7 @@ fn run_episode(
                 stats.games += 1;
                 return Ok(());
             }
-            StepOutcome::Chance { outcomes, .. } => {
+            StepOutcome::Chance { spec: chance_spec, outcomes } => {
                 let idx = if outcomes <= 1 {
                     0
                 } else {
@@ -482,9 +482,66 @@ fn run_episode(
                         (u64::from(dec) << 16) ^ ep_chance_steps,
                     ) % u64::from(outcomes)) as u16
                 };
+                let check_shuffle_ni = check_ni_this_game
+                    && outcomes == 1
+                    && matches!(chance_spec, prizeline_core::ChanceSpec::MacroShuffle { .. });
+                let mut shuffle_perms = if check_shuffle_ni {
+                    Some([Seat::P0, Seat::P1].map(|viewer| {
+                        let perm_seed = keyed_u64(
+                            seed ^ 0x55aa_55aa_9e37_79b9,
+                            ep,
+                            RngDomain::DrawChoice,
+                            (u64::from(dec) << 16) ^ (ep_chance_steps * 2 + u64::from(viewer as u8)),
+                        );
+                        (viewer, state.clone_with_permuted_hidden(spec, viewer, perm_seed))
+                    }))
+                } else {
+                    None
+                };
                 step = state
                     .apply_chance(spec, idx)
                     .map_err(|e| format!("ep={ep} dec={dec} chance error: {e:?}"))?;
+                if let Some(perms) = shuffle_perms.as_mut() {
+                    for (viewer, perm) in perms.iter_mut() {
+                        perm.apply_chance(spec, idx)
+                            .map_err(|e| format!("ep={ep} dec={dec} shuffle perm chance error: {e:?}"))?;
+                        perm.verify_invariants()
+                            .map_err(|e| format!("ep={ep} dec={dec} shuffle perm invariant error: {e:?}"))?;
+                        let a = state.player_view(spec, *viewer);
+                        let b = perm.player_view(spec, *viewer);
+                        let opp_idx = viewer.opponent() as usize;
+                        if (
+                            &a.phase,
+                            &a.prompt_kind,
+                            &a.opp_hand_len,
+                            &a.opp_revealed_hand,
+                            &a.opp_deck_len,
+                            &a.opp_deck_known_top,
+                            &a.opp_deck_known_bottom_groups,
+                            &a.known_prizes[opp_idx],
+                            &a.known_prize_groups[opp_idx],
+                            &a.public_events,
+                            &a.board,
+                        ) != (
+                            &b.phase,
+                            &b.prompt_kind,
+                            &b.opp_hand_len,
+                            &b.opp_revealed_hand,
+                            &b.opp_deck_len,
+                            &b.opp_deck_known_top,
+                            &b.opp_deck_known_bottom_groups,
+                            &b.known_prizes[opp_idx],
+                            &b.known_prize_groups[opp_idx],
+                            &b.public_events,
+                            &b.board,
+                        ) {
+                            return Err(format!(
+                                "ep={ep} dec={dec} viewer={viewer:?} shuffle-transition leak ({chance_spec:?})"
+                            ));
+                        }
+                        stats.noninterference_checks += 1;
+                    }
+                }
                 ep_chance_steps += 1;
                 stats.chance_steps += 1;
             }

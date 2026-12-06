@@ -744,7 +744,6 @@ impl ReferenceOracle {
             announced_species: None,
             own_guess_card: None,
             known_prizes: Default::default(),
-            mixed_prize_groups: Default::default(),
             known_prize_groups: Default::default(),
             own_prizes_len: self.prizes[viewer as usize].len() as u8,
             own_discard,

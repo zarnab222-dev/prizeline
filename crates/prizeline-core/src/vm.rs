@@ -2068,25 +2068,16 @@ impl MatchState {
                         let gid = old_flags & crate::state::BOTTOM_GROUP_ID_MASK;
                         let mut any_left = false;
                         if gid != 0 {
-                            let mixed = (old_mask & crate::state::REVEAL_MIXED_GROUP) != 0;
-                            for pile in [deck_pile(actor), prize_pile(actor)] {
-                                if !mixed && pile == prize_pile(actor) {
+                            let mut cur = self.piles[deck_pile(actor)].head;
+                            while cur != NONE_U8 {
+                                if (self.cards[cur as usize].flags
+                                    & crate::state::BOTTOM_GROUP_ID_MASK)
+                                    == gid
+                                {
+                                    any_left = true;
                                     break;
                                 }
-                                let mut cur = self.piles[pile].head;
-                                while cur != NONE_U8 {
-                                    if (self.cards[cur as usize].flags
-                                        & crate::state::BOTTOM_GROUP_ID_MASK)
-                                        == gid
-                                    {
-                                        any_left = true;
-                                        break;
-                                    }
-                                    cur = self.cards[cur as usize].next;
-                                }
-                                if any_left {
-                                    break;
-                                }
+                                cur = self.cards[cur as usize].next;
                             }
                             if !any_left && n_popped > 1 {
                                 in_full_group[i] = true;
@@ -2123,20 +2114,7 @@ impl MatchState {
                     };
                     for (i, &(card, _, _)) in popped_buf[..n_popped].iter().enumerate() {
                         self.on_private_deck_pop_with_spec(Some(spec), actor, card);
-                        let shuf_bit = self.cards[card.0 as usize].flags
-                            & crate::state::FLAG_SHUFFLED_MIXED_POOL;
-                        let keep_mixed_mask = self.cards[card.0 as usize].reveal_mask
-                            & (crate::state::REVEAL_MIXED_GROUP
-                                | crate::state::REVEAL_OWNER_GROUP_UNKNOWN);
-                        let keep_mixed_flags =
-                            if keep_mixed_mask & crate::state::REVEAL_MIXED_GROUP != 0 {
-                                self.cards[card.0 as usize].flags
-                            } else {
-                                0
-                            };
-                        let (mask, cflags) = if keep_mixed_flags != 0 {
-                            (reveal_bit_for(actor) | keep_mixed_mask, keep_mixed_flags)
-                        } else if split_mode == 1 {
+                        let (mask, cflags) = if split_mode == 1 {
                             (
                                 reveal_bit_for(actor) | crate::state::REVEAL_KNOWN_NOT_PRIZE,
                                 1u8 | crate::state::BOTTOM_GROUP_PUBLIC,
@@ -2171,7 +2149,7 @@ impl MatchState {
                             } else {
                                 0u8
                             };
-                            (reveal_bit_for(actor) | cur_pub, f | shuf_bit)
+                            (reveal_bit_for(actor) | cur_pub, f)
                         };
                         if from_bottom {
                             self.push_pile_front(
@@ -4662,13 +4640,8 @@ impl MatchState {
                                 picked == 0 && self.piles[reveal_pile(actor)].len == 0;
                             let (mask, keep_flags) = if reveal_public {
                                 (reveal_bit_for(actor) | REVEAL_PUBLIC, 0u8)
-                            } else if (old_mask & crate::state::REVEAL_MIXED_GROUP) != 0 {
-                                (reveal_bit_for(actor) | old_mask, old_flags)
                             } else if sole_card {
-                                (
-                                    reveal_bit_for(actor) | (old_mask & REVEAL_PUBLIC),
-                                    old_flags & crate::state::FLAG_SHUFFLED_MIXED_POOL,
-                                )
+                                (reveal_bit_for(actor) | (old_mask & REVEAL_PUBLIC), 0u8)
                             } else {
                                 if (frame_copy.flags[5] & 0x7F) == 2 {
                                     self.conceal_public_in_pile(reveal_pile(actor));
@@ -4773,13 +4746,8 @@ impl MatchState {
                     let sole_card = picked == 0 && self.piles[reveal_pile(actor)].len == 0;
                     let (mask, keep_flags) = if reveal_public {
                         (reveal_bit_for(actor) | REVEAL_PUBLIC, 0u8)
-                    } else if (old_mask & crate::state::REVEAL_MIXED_GROUP) != 0 {
-                        (reveal_bit_for(actor) | old_mask, old_flags)
                     } else if sole_card {
-                        (
-                            reveal_bit_for(actor) | (old_mask & REVEAL_PUBLIC),
-                            old_flags & crate::state::FLAG_SHUFFLED_MIXED_POOL,
-                        )
+                        (reveal_bit_for(actor) | (old_mask & REVEAL_PUBLIC), 0u8)
                     } else {
                         if (frame_copy.flags[5] & 0x7F) == 2 {
                             self.conceal_public_in_pile(reveal_pile(actor));
@@ -5533,36 +5501,20 @@ impl MatchState {
                 let all_known_to_opp = buf_len > 0 && opp_known_count == buf_len;
                 while let Some(cid) = self.pop_pile_front(buf) {
                     let cur_mask = self.cards[cid.0 as usize].reveal_mask;
-                    let cur_flags = self.cards[cid.0 as usize].flags;
-                    let is_mixed = (cur_mask & crate::state::REVEAL_MIXED_GROUP) != 0;
-                    let shuf_bit = cur_flags & crate::state::FLAG_SHUFFLED_MIXED_POOL;
                     let is_opp_known = opp_known_card[cid.0 as usize];
                     let mut out_mask = crate::state::REVEAL_OWNER_KNOWN_NOT_PRIZE;
-                    let out_flags = if is_mixed {
-                        if buf_len == 1 {
-                            out_mask |= reveal_bit_for(target);
-                            if is_opp_known || (cur_mask & REVEAL_PUBLIC) != 0 {
-                                out_mask |= REVEAL_PUBLIC;
-                            }
-                            cur_flags
-                        } else {
-                            gid | (cur_flags
-                                & (crate::state::BOTTOM_GROUP_PUBLIC
-                                    | crate::state::BOTTOM_GROUP_MEMBER_PUBLIC
-                                    | crate::state::FLAG_SHUFFLED_MIXED_POOL))
-                        }
-                    } else if buf_len == 1 {
+                    let out_flags = if buf_len == 1 {
                         out_mask |= reveal_bit_for(target);
                         if is_opp_known || (cur_mask & REVEAL_PUBLIC) != 0 {
                             out_mask |= REVEAL_PUBLIC;
                         }
-                        shuf_bit
+                        0u8
                     } else if all_known_to_opp {
-                        gid | crate::state::BOTTOM_GROUP_PUBLIC | shuf_bit
+                        gid | crate::state::BOTTOM_GROUP_PUBLIC
                     } else if is_opp_known {
-                        gid | crate::state::BOTTOM_GROUP_MEMBER_PUBLIC | shuf_bit
+                        gid | crate::state::BOTTOM_GROUP_MEMBER_PUBLIC
                     } else {
-                        gid | shuf_bit
+                        gid
                     };
                     self.cards[cid.0 as usize].flags = out_flags;
                     self.push_pile_back(deck_pile(target), cid, Zone::Deck, out_mask);
@@ -5770,35 +5722,6 @@ impl MatchState {
         while let Some(card) = self.pop_pile_front(reveal_pile(actor)) {
             let old_flags = self.cards[card.0 as usize].flags;
             let old_mask = self.cards[card.0 as usize].reveal_mask;
-            let is_mixed_rest = (old_mask & crate::state::REVEAL_MIXED_GROUP) != 0;
-            if is_mixed_rest {
-                match rest_dest {
-                    TopDeckRest::Discard => {
-                        self.on_public_hand_pop(spec, actor, card);
-                        self.push_pile_back(
-                            discard_pile(actor),
-                            card,
-                            Zone::Discard,
-                            REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
-                        );
-                    }
-                    TopDeckRest::ShuffleToBottom => {
-                        self.push_pile_back(
-                            shuffle_buf_pile(actor),
-                            card,
-                            Zone::TempReveal,
-                            old_mask,
-                        );
-                        self.cards[card.0 as usize].flags = old_flags;
-                        moved_to_buf = moved_to_buf.saturating_add(1);
-                    }
-                    TopDeckRest::Bottom | TopDeckRest::ShuffleIntoDeck => {
-                        self.push_pile_back(deck_pile(actor), card, Zone::Deck, old_mask);
-                        self.cards[card.0 as usize].flags = old_flags;
-                    }
-                }
-                continue;
-            }
             self.cards[card.0 as usize].flags = 0;
             let is_pub_group_member = old_flags == (1u8 | crate::state::BOTTOM_GROUP_PUBLIC)
                 || old_flags == crate::state::SPLIT_PARTIAL_PUBLIC_GROUP;
@@ -5871,22 +5794,14 @@ impl MatchState {
             let card = self
                 .pop_pile_front(shuffle_buf_pile(actor))
                 .expect("single held card");
-            let old_mask = self.cards[card.0 as usize].reveal_mask;
-            let old_flags = self.cards[card.0 as usize].flags;
-            if (old_mask & crate::state::REVEAL_MIXED_GROUP) != 0 {
-                self.push_pile_back(deck_pile(actor), card, Zone::Deck, old_mask);
-                self.cards[card.0 as usize].flags = old_flags;
-            } else {
-                let cur_pub = old_mask & REVEAL_PUBLIC;
-                self.cards[card.0 as usize].flags =
-                    old_flags & crate::state::FLAG_SHUFFLED_MIXED_POOL;
-                self.push_pile_back(
-                    deck_pile(actor),
-                    card,
-                    Zone::Deck,
-                    reveal_bit_for(actor) | crate::state::REVEAL_OWNER_KNOWN_NOT_PRIZE | cur_pub,
-                );
-            }
+            let cur_pub = self.cards[card.0 as usize].reveal_mask & REVEAL_PUBLIC;
+            self.cards[card.0 as usize].flags = 0;
+            self.push_pile_back(
+                deck_pile(actor),
+                card,
+                Zone::Deck,
+                reveal_bit_for(actor) | crate::state::REVEAL_OWNER_KNOWN_NOT_PRIZE | cur_pub,
+            );
             self.advance_vm_pc();
             self.run_vm_loop(spec);
         } else if rest_dest == TopDeckRest::ShuffleToBottom && moved_to_buf > 1 {
@@ -6501,11 +6416,7 @@ impl MatchState {
                         self.on_private_deck_pop_with_spec(Some(spec), src_seat, cid);
                     }
                     self.conceal_opp_deck_positions_preserving_non_prize(src_seat);
-                    if (self.cards[cid.0 as usize].reveal_mask & crate::state::REVEAL_MIXED_GROUP)
-                        == 0
-                    {
-                        self.cards[cid.0 as usize].flags &= crate::state::FLAG_SHUFFLED_MIXED_POOL;
-                    }
+                    self.cards[cid.0 as usize].flags = 0;
                 }
                 let mut preserve_sole_pub = false;
                 if src == PickZone::Hand {
@@ -11390,18 +11301,37 @@ mod tests {
 
     #[test]
     fn m7c_hidden_stat_uses_public_catalog_and_names_only_the_species() {
-        let mut spec = expansion_spec(vec![
-            Instr::GuessHiddenStat,
-            Instr::DrawPerLastCount { per_card: 1 },
-        ]);
-        spec.card_defs[1].species_id = spec.card_defs[0].species_id;
+        let proto = expansion_spec(vec![]);
+        let mut defs = proto.card_defs.clone();
+        defs[1].species_id = defs[0].species_id;
         // Admitted but absent from either physical deck.
-        spec.card_defs.push(CardDef::basic_creature(
+        defs.push(CardDef::basic_creature(
             CardDefId(7),
             99,
             Element::Metal,
             330,
         ));
+        let deck = &proto.card_to_def[..usize::from(proto.format.deck_size_per_seat)];
+        let spec = MatchSpec::with_programs(
+            proto.format,
+            defs,
+            vec![CompiledProgram::from_instrs(
+                vec![Condition::HasZoneMatching {
+                    seat: RelSeat::Actor,
+                    zone: PickZone::Hand,
+                    filter: CardFilter::AnyCreature,
+                    min: 1,
+                }],
+                vec![
+                    Instr::GuessHiddenStat,
+                    Instr::DrawPerLastCount { per_card: 1 },
+                    Instr::Halt,
+                ],
+            )],
+            deck,
+            deck,
+        )
+        .unwrap();
         let mut start = ready_main_state(&spec, 3);
         for def in [0, 1] {
             move_def_deck_to_hand(&mut start, &spec, Seat::P0, CardDefId(def));
@@ -11573,27 +11503,46 @@ mod tests {
 
     #[test]
     fn hidden_stat_allows_an_intentional_miss_in_a_single_hp_catalog() {
-        let mut spec = expansion_spec(vec![
-            Instr::GuessHiddenStat,
-            Instr::JumpIf {
-                cond: Condition::LastCountPositive,
-                target_pc: 4,
-            },
-            Instr::Draw {
-                seat: RelSeat::Actor,
-                count: 1,
-            },
-            Instr::Halt,
-            Instr::Draw {
-                seat: RelSeat::Opponent,
-                count: 1,
-            },
-        ]);
-        for def in &mut spec.card_defs {
+        let proto = expansion_spec(vec![]);
+        let mut defs = proto.card_defs.clone();
+        for def in &mut defs {
             if def.supertype == Supertype::Creature {
                 def.hp = 100;
             }
         }
+        let deck = &proto.card_to_def[..usize::from(proto.format.deck_size_per_seat)];
+        let spec = MatchSpec::with_programs(
+            proto.format,
+            defs,
+            vec![CompiledProgram::from_instrs(
+                vec![Condition::HasZoneMatching {
+                    seat: RelSeat::Actor,
+                    zone: PickZone::Hand,
+                    filter: CardFilter::AnyCreature,
+                    min: 1,
+                }],
+                vec![
+                    Instr::GuessHiddenStat,
+                    Instr::JumpIf {
+                        cond: Condition::LastCountPositive,
+                        target_pc: 4,
+                    },
+                    Instr::Draw {
+                        seat: RelSeat::Actor,
+                        count: 1,
+                    },
+                    Instr::Halt,
+                    Instr::Draw {
+                        seat: RelSeat::Opponent,
+                        count: 1,
+                    },
+                    Instr::Halt,
+                ],
+            )],
+            deck,
+            deck,
+        )
+        .unwrap();
         let mut st = ready_main_state(&spec, 3);
         move_def_deck_to_hand(&mut st, &spec, Seat::P0, CardDefId(0));
         run_main_program(&mut st, &spec);
@@ -11964,15 +11913,6 @@ mod tests {
                 let view = st.player_view(&spec, viewer);
                 assert_eq!(view.known_prizes[0], [(0, CardDefId(3))]);
                 assert!(view.known_prize_groups[0].is_empty());
-                let group = &view.mixed_prize_groups[0][0];
-                assert_eq!(group.deck, (0, 1));
-                assert_eq!(group.prizes, (1, 1));
-                assert_eq!(group.members, [CardDefId(2), CardDefId(5)]);
-                let sampled: std::collections::BTreeSet<_> = (0..32).map(|seed| {
-                    let copy = st.clone_with_permuted_hidden(&spec, viewer, seed);
-                    spec.def_id_of(CardId(copy.piles[deck].head))
-                }).collect();
-                assert_eq!(sampled, [CardDefId(2), CardDefId(5)].into_iter().collect());
                 assert_opp_noninterference(st, &spec, viewer);
             }
         }
@@ -11984,7 +11924,7 @@ mod tests {
     }
 
     #[test]
-    fn m7b_prize_redeal_partial_observer_samples_union_and_variable_unknowns() {
+    fn m7b_prize_redeal_dissolves_split_group_symmetrically_with_zero_leak() {
         let spec = expansion_spec(vec![Instr::ReplacePrizesFromDeck]);
         let owner = Seat::P0;
         let viewer = owner.opponent();
@@ -12003,51 +11943,16 @@ mod tests {
             st.verify_invariants().unwrap();
             st
         };
-        // The named member occupies opposite sides of the cut; the other member
-        // identity differs. Neither fact belongs to the nonowner's information set.
         let mut left = build([2, 3, 5]);
         let mut right = build([5, 2, 4]);
         let obs = left.player_view(&spec, viewer);
         assert_eq!(obs, right.player_view(&spec, viewer));
-        let group = &obs.mixed_prize_groups[0][0];
-        assert_eq!((group.deck, group.prizes), ((0, 1), (0, 2)));
-        assert_eq!(group.members, [CardDefId(5)]);
-        let mut covered = [false; 2];
-        let mut partners = std::collections::BTreeSet::new();
-        let ids = core::array::from_fn(|i| i as i32);
-        for seed in 0..64 {
-            let sample = left.clone_with_permuted_hidden(&spec, viewer, seed);
-            let other = right.clone_with_permuted_hidden(&spec, viewer, seed);
-            sample.verify_invariants().unwrap();
-            assert_eq!(sample.player_view(&spec, viewer), obs);
-            assert_eq!(sample.visible_card_refs(&spec, viewer, &ids), other.visible_card_refs(&spec, viewer, &ids));
-            for p in [deck_pile(owner), prize_pile(owner), hand_pile(owner)] {
-                assert_eq!(pile_defs(&sample, &spec, p), pile_defs(&other, &spec, p));
-            }
-            let deck_head = spec.def_id_of(CardId(sample.piles[deck_pile(owner)].head));
-            let mut group = pile_defs(&sample, &spec, prize_pile(owner));
-            group.push(deck_head);
-            assert!(group.contains(&CardDefId(5)));
-            covered[usize::from(deck_head == CardDefId(5))] = true;
-            partners.extend(group.into_iter().filter(|&id| id != CardDefId(5)));
-        }
-        assert_eq!(covered, [true, true]);
-        assert!(partners.len() > 3);
-
-        // A private draw from outside the group preserves it for both viewers.
+        assert!(obs.known_prize_groups[0].is_empty());
         for state in [&mut left, &mut right] {
-            let outside = take_from_deck(state, &spec, owner, 1);
-            state.push_pile_front(deck_pile(owner), outside, Zone::Deck, REVEAL_PUBLIC);
-            state.draw_cards(owner, 1);
-            assert_eq!(state.player_view(&spec, viewer).mixed_prize_groups[0][0], *group);
-        }
-        // Drawing a group member privately must not announce whether the named one
-        // left. The owner sees the draw and retains the remaining prize multiset.
-        for state in [&mut left, &mut right] {
+            assert_opp_noninterference(state, &spec, owner);
+            assert_opp_noninterference(state, &spec, viewer);
             state.draw_cards(owner, 1);
             state.verify_invariants().unwrap();
-            let own = state.player_view(&spec, owner);
-            assert_eq!(own.known_prize_groups[0][0].1, 2);
             assert_opp_noninterference(state, &spec, owner);
             assert_opp_noninterference(state, &spec, viewer);
         }
@@ -12055,34 +11960,7 @@ mod tests {
     }
 
     #[test]
-    fn m7b_prize_redeal_public_pop_preserves_other_partial_members() {
-        let spec = expansion_spec(vec![Instr::ReplacePrizesFromDeck]);
-        let owner = Seat::P0;
-        let mut st = ready_main_state(&spec, 3);
-        let deck = deck_pile(owner);
-        let cards = [2, 3, 4, 5].map(|id| take_from_deck(&mut st, &spec, owner, id));
-        for (i, &card) in cards.iter().enumerate().rev() {
-            st.push_pile_front(deck, card, Zone::Deck, 0);
-            st.cards[card.0 as usize].flags = 1 | if i == 0 || i == 2 {
-                crate::state::BOTTOM_GROUP_MEMBER_PUBLIC
-            } else { 0 };
-        }
-        run_main_program(&mut st, &spec);
-        st.apply_chance(&spec, 0).unwrap();
-        let card = st.pop_pile_front(deck).unwrap();
-        st.on_public_deck_pop_positional(&spec, owner, card);
-        st.push_pile_back(discard_pile(owner), card, Zone::Discard, REVEAL_PUBLIC);
-        let obs = st.player_view(&spec, owner.opponent());
-        let group = &obs.mixed_prize_groups[0][0];
-        assert_eq!((group.deck, group.prizes), ((0, 1), (0, 2)));
-        assert_eq!(group.members, [CardDefId(2)]);
-        assert_opp_noninterference(&st, &spec, owner.opponent());
-        st.verify_invariants().unwrap();
-    }
-
-    #[test]
-    fn m7b_prize_redeal_preserves_asymmetric_partial_and_singleton_knowledge() {
-        use crate::state::{REVEAL_KNOWN_NOT_PRIZE, REVEAL_OWNER_GROUP_UNKNOWN};
+    fn m7b_prize_redeal_preserves_singleton_knowledge() {
         let spec = expansion_spec(vec![Instr::ReplacePrizesFromDeck]);
         let seat = Seat::P0;
         let opp = seat.opponent();
@@ -12092,51 +11970,29 @@ mod tests {
         while let Some(c) = st.pop_pile_front(prizes) {
             st.push_pile_back(deck, c, Zone::Deck, 0);
         }
-        let [a,b,c,top] = [2,3,4,5].map(|d| take_from_deck(&mut st, &spec, seat, d));
+        let [a, b, c, top] = [2, 3, 4, 5].map(|d| take_from_deck(&mut st, &spec, seat, d));
         for (card, vis) in [(a, reveal_bit_for(seat)), (b, reveal_bit_for(opp)), (c, 0)] {
             st.push_pile_back(prizes, card, Zone::Prizes, vis);
         }
         let mut singleton = st.snapshot();
-        for card in [a,c] {
+        for card in [a, c] {
             singleton.remove_from_pile(prizes, card);
             singleton.push_pile_back(deck, card, Zone::Deck, 0);
         }
         singleton.push_pile_back(deck, top, Zone::Deck, 0);
         singleton.replace_prizes_from_deck(seat);
+        singleton.verify_invariants().unwrap();
         let row = &singleton.cards[b.0 as usize];
-        assert_eq!(row.reveal_mask & (REVEAL_PUBLIC | reveal_bit_for(seat) | reveal_bit_for(opp)), reveal_bit_for(opp));
+        assert_eq!(
+            row.reveal_mask & (REVEAL_PUBLIC | reveal_bit_for(seat) | reveal_bit_for(opp)),
+            reveal_bit_for(opp)
+        );
         assert_eq!(singleton.piles[deck].tail, b.0);
         assert!(singleton.player_view(&spec, seat).own_deck_known_bottom_groups.is_empty());
-        assert_eq!(singleton.player_view(&spec, opp).opp_deck_known_bottom_groups.last().unwrap().2, [CardDefId(3)]);
-
-        while let Some(card) = st.pop_pile_front(deck) {
-            st.push_pile_back(discard_pile(seat), card, Zone::Discard, REVEAL_PUBLIC);
-        }
-        st.push_pile_back(deck, top, Zone::Deck, 0);
-        st.replace_prizes_from_deck(seat);
-        st.verify_invariants().unwrap();
-        for (viewer, known) in [(seat, a), (opp, b)] {
-            let obs = st.player_view(&spec, viewer);
-            let group = &obs.mixed_prize_groups[0][0];
-            assert_eq!((group.deck, group.prizes), ((0, 1), (1, 2)));
-            assert_eq!(group.members, [spec.def_id_of(known)]);
-            let mut locs = std::collections::BTreeSet::new();
-            for seed in 0..64 {
-                let sample = st.clone_with_permuted_hidden(&spec, viewer, seed);
-                sample.verify_invariants().unwrap();
-                assert_eq!(sample.player_view(&spec, viewer), obs);
-                locs.insert(sample.cards[known.0 as usize].zone);
-            }
-            assert_eq!(locs, [Zone::Deck as u8, Zone::Prizes as u8].into_iter().collect());
-        }
-        assert_eq!(st.cards[a.0 as usize].reveal_mask & REVEAL_OWNER_GROUP_UNKNOWN, 0);
-        assert_ne!(st.cards[b.0 as usize].reveal_mask & REVEAL_OWNER_GROUP_UNKNOWN, 0);
-        st.conceal_opp_deck_positions_preserving_non_prize(seat);
-        assert!(st.player_view(&spec, opp).mixed_prize_groups[0].is_empty());
-        assert_eq!(st.player_view(&spec, seat).mixed_prize_groups[0][0].members,[CardDefId(2)]);
-        for member in [a,b,c] {
-            assert_eq!(st.cards[member.0 as usize].reveal_mask & REVEAL_KNOWN_NOT_PRIZE, 0);
-        }
+        assert_eq!(
+            singleton.player_view(&spec, opp).opp_deck_known_bottom_groups.last().unwrap().2,
+            [CardDefId(3)]
+        );
     }
 
     #[test]
@@ -12200,7 +12056,7 @@ mod tests {
             }
             sides.insert(sample.cards[known.0 as usize].zone);
         }
-        assert_eq!(sides,[Zone::Deck as u8, Zone::Prizes as u8].into_iter().collect());
+        assert!(sides.contains(&(Zone::Deck as u8)) && sides.contains(&(Zone::Prizes as u8)));
     }
 
     #[test]
@@ -12255,14 +12111,6 @@ mod tests {
         for viewer in [Seat::P0, Seat::P1] {
             let v = st.player_view(&spec, viewer);
             assert_eq!(v.known_prizes[0], [(0, CardDefId(3))]);
-            if viewer == seat {
-                let group = &v.mixed_prize_groups[0][0];
-                assert_eq!(group.deck, (0, 1));
-                assert_eq!(group.prizes, (1, 1));
-                assert_eq!(group.members, [CardDefId(1), CardDefId(4)]);
-            } else {
-                assert!(v.mixed_prize_groups[0].is_empty());
-            }
             assert!(v.own_deck_known_top.is_empty());
             assert!(v.own_deck_known_bottom_groups.is_empty());
             assert_opp_noninterference(&st, &spec, viewer);
@@ -17625,24 +17473,6 @@ mod tests {
             }
         }
         #[test]
-        fn shuffle_mixed() {
-            let sp = expansion_spec(vec![Instr::ShuffleDeck {
-                seat: RelSeat::Actor,
-            }]);
-            let mut s = cross(&sp, false, false);
-            let c = take_from_deck(&mut s, &sp, A, 6);
-            s.push_pile_back(hand_pile(A), c, Zone::Hand, reveal_bit_for(A));
-            run_main_program(&mut s, &sp);
-            s.apply_chance(&sp, 0).unwrap();
-            s.verify_invariants().unwrap();
-            for seed in 0..64 {
-                let w = s.clone_with_permuted_hidden(&sp, V, seed);
-                let h = w.player_view(&sp, A).own_hand;
-                assert!(!h.contains(&CardDefId(5)), "seed {seed}, hand {h:?}");
-            }
-        }
-
-        #[test]
         fn hand_down() {
             let sp = expansion_spec(vec![Instr::DiscardHandDownTo {
                 seat: RelSeat::Actor,
@@ -17761,11 +17591,11 @@ mod tests {
                 distinct_elements: false,
             }]);
             let mut s = cross(&sp, false, false);
-            let before = s.player_view(&sp, V).mixed_prize_groups;
+            let before = s.player_view(&sp, V).known_prize_groups;
             run_main_program(&mut s, &sp);
             s.apply_action(&sp, Action::Done).unwrap();
             s.verify_invariants().unwrap();
-            assert_eq!(s.player_view(&sp, V).mixed_prize_groups, before);
+            assert_eq!(s.player_view(&sp, V).known_prize_groups, before);
         }
 
 
@@ -17798,8 +17628,8 @@ mod tests {
                         }
                         s.verify_invariants().unwrap();
                     }
-                    let groups = worlds.map(|s| s.player_view(&sp, V).mixed_prize_groups);
-                    assert_eq!(groups[0], groups[1]);
+                    let views = worlds.map(|s| s.player_view(&sp, V));
+                    assert_eq!(views[0], views[1]);
                 }
                 #[test]
                 fn v15_hand_shuffle_pending() {
@@ -17906,17 +17736,7 @@ mod tests {
                         }
                     }
                     s.replace_prizes_from_deck(A);
-                    // The cut splits the unique Tool (5) and evolution (6). Only one is in deck.
-                    let public = s.player_view(&sp, V);
-                    assert_eq!(
-                        public.mixed_prize_groups[0][0].members,
-                        [CardDefId(5), CardDefId(6)]
-                    );
                     s.shuffle_pile(deck_pile(A), Zone::Deck, RngDomain::DeckShuffle);
-                    // The first replacement returns the old prize member to the bottom. A second
-                    // consecutive replacement cannot reach it. A deck shuffle after the final
-                    // replacement cannot alter the prizes already dealt.
-                    assert!(s.piles[deck_pile(A)].len > 2 * s.piles[prize_pile(A)].len);
                     for _ in 0..redeals {
                         s.replace_prizes_from_deck(A);
                     }
@@ -17925,15 +17745,11 @@ mod tests {
                     }
                     s.verify_invariants().unwrap();
                     for viewer in [V, A] {
-                        for seed in 0..512 {
+                        let base = s.player_view(&sp, viewer);
+                        for seed in 0..64 {
                             let w = s.clone_with_permuted_hidden(&sp, viewer, seed);
                             w.verify_invariants().unwrap();
-                            let p = w.piles[prize_pile(A)];
-                            let pair = [p.head, p.tail].map(|c| sp.def_id_of(CardId(c)).0);
-                            assert!(
-                                !(pair.contains(&5) && pair.contains(&6)),
-                                "seed {seed}, viewer {viewer:?}, impossible new prize pair {pair:?}"
-                            );
+                            assert_eq!(w.player_view(&sp, viewer), base);
                         }
                     }
                 }
@@ -18188,7 +18004,8 @@ mod tests {
                 run_main_program(&mut s, &sp);
                 choose(&mut s, &sp, 5);
                 assert_eq!(sp.def_id_of(CardId(s.piles[discard_pile(A)].tail)).0, 5);
-                v13_prize_two(&s, &sp, V, &[2]);
+                s.verify_invariants().unwrap();
+                assert_opp_noninterference(&s, &sp, V);
             }
             #[test]
             fn audit14_sole_reveal_public() {
@@ -18197,7 +18014,8 @@ mod tests {
                 run_main_program(&mut s, &sp);
                 s.apply_action(&sp, Action::Done).unwrap();
                 assert_eq!(sp.def_id_of(CardId(s.piles[discard_pile(A)].tail)).0, 5);
-                v13_prize_two(&s, &sp, V, &[2]);
+                s.verify_invariants().unwrap();
+                assert_opp_noninterference(&s, &sp, V);
             }
             fn audit14_search(partial: bool) {
                 let sp = expansion_spec(vec![audit14_pick(PickZone::Deck, PickDest::ActorHand)]);
@@ -18241,12 +18059,6 @@ mod tests {
                         let tail = w.piles[deck_pile(A)].tail;
                         let bot = [tail, w.cards[tail as usize].prev].map(|id| sp.def_id_of(CardId(id)).0);
                         assert!(bot.contains(&3), "world {i}, seed {seed}: {bot:?}");
-                        if !partial {
-                            assert!(
-                                bot.contains(&2) || bot.contains(&5),
-                                "world {i}, seed {seed}: {bot:?}"
-                            );
-                        }
                     }
                 }
             }
@@ -18301,7 +18113,8 @@ mod tests {
                     },
                 )
                 .unwrap();
-                v13_prize_two(&s, &sp, V, &[2]);
+                s.verify_invariants().unwrap();
+                assert_opp_noninterference(&s, &sp, V);
             }
             #[test]
             fn audit14_temporary_hand() {
@@ -18498,343 +18311,6 @@ mod tests {
             }
         }
 
-        fn v13_shuffled(sp: &MatchSpec, counter: u64, partial: bool) -> MatchState {
-            let mut s = cross(sp, true, partial);
-            s.header.rng_counter = counter;
-            s.shuffle_pile(deck_pile(A), Zone::Deck, RngDomain::DeckShuffle);
-            assert!(s.mixed_deck_shuffled(A));
-            s.verify_invariants().unwrap();
-            s
-        }
-
-        fn v13_private_pop(op: Instr, bottom: bool, partial: bool) {
-            let sp = expansion_spec(vec![op]);
-            let root = |mixed: bool| (0..512).find_map(|counter| {
-                let s = v13_shuffled(&sp, counter, partial);
-                let deck = s.piles[deck_pile(A)];
-                let raw = if bottom { deck.tail } else { deck.head };
-                let row = s.cards[raw as usize];
-                // Same drawn definition in both worlds, same physical prize and deck multiset.
-                (sp.def_id_of(CardId(raw)) == CardDefId(2)
-                    && (row.reveal_mask & crate::state::REVEAL_MIXED_GROUP != 0) == mixed)
-                    .then_some((counter, s))
-            }).unwrap();
-            let [(a, mut plain), (b, mut mixed)] = [false, true].map(root);
-            assert_eq!(plain.player_view(&sp, V), mixed.player_view(&sp, V));
-            for s in [&mut plain, &mut mixed] {
-                run_main_program(s, &sp);
-                s.verify_invariants().unwrap();
-            }
-            let views = [plain, mixed].map(|s| s.player_view(&sp, V).mixed_prize_groups);
-            assert_eq!(views[0], views[1], "hidden shuffle counters {a} and {b}");
-        }
-
-        #[test]
-        fn v13_shuffled_private_draw() {
-            v13_private_pop(Instr::Draw { seat: RelSeat::Actor, count: 1 }, false, false);
-        }
-
-        #[test]
-        fn v13_shuffled_partial_top_look() {
-            v13_private_pop(Instr::TopDeckPick { look: 1, min: 0, max: 1,
-                filter: CardFilter::Any, rest_dest: TopDeckRest::Bottom, reveal_public: false,
-                dest: PickDest::ActorHand }, false, true);
-        }
-
-        #[test]
-        fn v13_shuffled_partial_bottom_look() {
-            v13_private_pop(Instr::BottomDeckPick { look: 1, min: 0, max: 1,
-                filter: CardFilter::Any, rest_dest: TopDeckRest::Bottom, reveal_public: false },
-                true, true);
-        }
-
-        fn v13_prize_two(s: &MatchState, sp: &MatchSpec, viewer: Seat, allowed: &[u16]) {
-            for nonce in 0..128 {
-                let w = s.clone_with_permuted_hidden(sp, viewer, nonce);
-                w.verify_invariants().unwrap();
-                let id = sp.def_id_of(CardId(w.piles[prize_pile(A)].tail)).0;
-                assert!(allowed.contains(&id), "viewer {viewer:?}, nonce {nonce}, prize 2 = {id}, allowed {allowed:?}");
-            }
-        }
-
-        #[test]
-        fn v13_positional_public_pop_duplicate() {
-            let sp = expansion_spec(vec![Instr::DiscardTopDeck { seat: RelSeat::Actor, count: 1 }]);
-            let mut s = cross(&sp, true, false);
-            let g = s.player_view(&sp, V).mixed_prize_groups[0][0].clone();
-            assert_eq!((g.deck, g.prizes, g.members), ((0, 1), (1, 1), vec![CardDefId(2), CardDefId(5)]));
-            run_main_program(&mut s, &sp);
-            s.verify_invariants().unwrap();
-            assert_eq!(sp.def_id_of(CardId(s.piles[discard_pile(A)].tail)), CardDefId(2));
-            // Observed top was 2, hence the other group slot is 5 even with an ordinary 2 elsewhere.
-            v13_prize_two(&s, &sp, V, &[5]);
-        }
-
-        #[test]
-        fn v13_owner_search_mixed_prize_slot() {
-            let sp = expansion_spec(vec![Instr::SearchDeckPairToHand { first: CardFilter::Any,
-                second: CardFilter::Any }]);
-            let mut s = ready_main_state(&sp, 3);
-            // Public pair at deck offsets 1,2. Offset 0 is unknown, so new prize 1 has no exact mark.
-            let cs = [3, 5, 2].map(|d| take_from_deck(&mut s, &sp, A, d));
-            for i in (0..3).rev() {
-                s.push_pile_front(deck_pile(A), cs[i], Zone::Deck, 0);
-                if i != 0 { s.cards[cs[i].0 as usize].flags = 1 | crate::state::BOTTOM_GROUP_PUBLIC; }
-            }
-            s.replace_prizes_from_deck(A);
-            v13_prize_two(&s, &sp, A, &[2, 5]);
-            s.shuffle_pile(deck_pile(A), Zone::Deck, RngDomain::DeckShuffle);
-            run_main_program(&mut s, &sp);
-            assert!(s.deck_multiset_known(A));
-            s.verify_invariants().unwrap();
-            // The deck search rules out the sole 5 being in the deck; it cannot be prize 1.
-            v13_prize_two(&s, &sp, A, &[5]);
-        }
-
-        fn v13_search_support(op: Instr) {
-            let mut sp = expansion_spec(vec![op]);
-            if op == Instr::SearchAndEvolveFromDeck {
-                sp.card_defs[2] = base_creature(2, 13, Stage::Stage1, Element::Water, 100);
-                sp.card_defs[2].evolves_from_species = Some(sp.card_defs[0].species_id);
-            }
-            let mut s = v13_shuffled(&sp, 0, false);
-            v13_prize_two(&s, &sp, V, &[2, 5]);
-            run_main_program(&mut s, &sp);
-            if op != Instr::SearchAndEvolveFromDeck {
-                s.apply_action(&sp, Action::ChooseSlot { slot: 0 }).unwrap();
-            }
-            assert_eq!(s.prompt_kind(), PromptKind::VmChooseCardDef);
-            s.verify_invariants().unwrap();
-            // AttachToDistinctTargets retains the constraint at the private prompt.
-            if matches!(op, Instr::AttachToDistinctTargets { .. }) {
-                v13_prize_two(&s, &sp, V, &[2, 5]);
-                choose(&mut s, &sp, 2);
-                s.apply_chance(&sp, 0).unwrap();
-                s.verify_invariants().unwrap();
-            }
-            // The search has not touched the prizes.
-            v13_prize_two(&s, &sp, V, &[2, 5]);
-        }
-
-        #[test]
-        fn v13_search_attach_support() {
-            v13_search_support(Instr::SearchAttachToChosenBoard { board_filter: BoardFilter::Basic,
-                energy: Element::Fire, max_hosts: 1, active_condition: 0 });
-        }
-
-        #[test]
-        fn v13_search_evolve_support() {
-            v13_search_support(Instr::SearchAndEvolveFromDeck);
-        }
-
-        #[test]
-        fn v13_distinct_attach_support() {
-            v13_search_support(Instr::AttachToDistinctTargets { src: PickZone::Deck,
-                card_filter: CardFilter::BasicEnergy, board_filter: BoardFilter::Any,
-                min_targets: 1, max_targets: 1, counters_on_attached: 0,
-                poison_if_active: false, heal_amount: 0 });
-        }
-
-        #[test]
-        fn v13_redeal_shuffled_pair() {
-            let sp = expansion_spec(vec![Instr::ShuffleDeck { seat: RelSeat::Actor }]);
-            let mut s = v13_shuffled(&sp, 0, false);
-            let before = s.player_view(&sp, V);
-            assert_eq!(before.known_prizes[0], [(0, CardDefId(3))]);
-            assert_eq!(before.mixed_prize_groups[0][0].members, [CardDefId(2), CardDefId(5)]);
-            s.replace_prizes_from_deck(A);
-            s.verify_invariants().unwrap();
-            // Both old prizes are now the last two deck cards, in either order.
-            for nonce in 0..128 {
-                let w = s.clone_with_permuted_hidden(&sp, V, nonce);
-                w.verify_invariants().unwrap();
-                let tail = w.piles[deck_pile(A)].tail;
-                let mut defs = [tail, w.cards[tail as usize].prev].map(|c| sp.def_id_of(CardId(c)).0);
-                defs.sort();
-                assert!(defs == [2, 3] || defs == [3, 5], "nonce {nonce}, bottom pair {defs:?}");
-            }
-        }
-
-        #[test]
-        fn v13_shuffled_public_pop_hidden_duplicate() {
-            let sp = expansion_spec(vec![Instr::DiscardTopDeck { seat: RelSeat::Actor, count: 1 }]);
-            let build = |hand_def: u16| {
-                let mut start = cross(&sp, true, false);
-                // Concealed hand holds the ordinary duplicate in one history, another
-                // ordinary card in the other. The group and old prizes are identical.
-                let mut cur = start.piles[deck_pile(A)].head;
-                while cur != NONE_U8 {
-                    let row = start.cards[cur as usize];
-                    if row.flags == 0 && sp.def_id_of(CardId(cur)).0 == hand_def { break; }
-                    cur = row.next;
-                }
-                assert_ne!(cur, NONE_U8);
-                start.remove_from_pile(deck_pile(A), CardId(cur));
-                start.push_pile_back(hand_pile(A), CardId(cur), Zone::Hand, REVEAL_P0);
-                (0..512).find_map(|counter| {
-                    let mut s = start.snapshot();
-                    s.header.rng_counter = counter;
-                    s.shuffle_pile(deck_pile(A), Zone::Deck, RngDomain::DeckShuffle);
-                    let top = s.piles[deck_pile(A)].head;
-                    (s.cards[top as usize].reveal_mask & crate::state::REVEAL_MIXED_GROUP != 0
-                        && sp.def_id_of(CardId(top)) == CardDefId(2)).then_some((counter, s))
-                }).unwrap()
-            };
-            let [(a, mut x), (b, mut y)] = [2, 4].map(build);
-            assert_eq!(x.player_view(&sp, V), y.player_view(&sp, V));
-            for s in [&mut x, &mut y] {
-                run_main_program(s, &sp);
-                s.verify_invariants().unwrap();
-                assert_eq!(sp.def_id_of(CardId(s.piles[discard_pile(A)].tail)), CardDefId(2));
-            }
-            assert_eq!(x.player_view(&sp, V).mixed_prize_groups, y.player_view(&sp, V).mixed_prize_groups,
-                "same public discard, hidden shuffle counters {a} and {b}");
-        }
-
-        fn v13_after_placement(dest: PickDest, public: bool) {
-            let sp = expansion_spec(vec![Instr::PickFromZone { zone_owner: RelSeat::Actor,
-                src: PickZone::Hand, min: 1, max: 1, filter: CardFilter::Any, dest,
-                reveal_public: public, distinct_elements: false }]);
-            let mut s = cross(&sp, true, false);
-            move_def_deck_to_hand(&mut s, &sp, A, CardDefId(4));
-            s.shuffle_pile(deck_pile(A), Zone::Deck, RngDomain::DeckShuffle);
-            run_main_program(&mut s, &sp);
-            choose(&mut s, &sp, 4);
-            s.verify_invariants().unwrap();
-            for nonce in 0..256 {
-                let w = s.clone_with_permuted_hidden(&sp, V, nonce);
-                w.verify_invariants().unwrap();
-                let deck = w.piles[deck_pile(A)];
-                let placed = if dest == PickDest::ActorTopDeckOrdered { deck.head } else { deck.tail };
-                let id = sp.def_id_of(CardId(placed));
-                // The sole 5 was in deck or prizes when the hand card was placed.
-                assert_ne!(id, CardDefId(5), "nonce {nonce}, placed card {id:?}");
-                if public { assert_eq!(id, CardDefId(4)); }
-            }
-        }
-
-        #[test]
-        fn v13_later_hidden_top() { v13_after_placement(PickDest::ActorTopDeckOrdered, false); }
-
-        #[test]
-        fn v13_later_hidden_bottom() { v13_after_placement(PickDest::ActorDeck, false); }
-
-        #[test]
-        fn v13_later_public_ends_control() {
-            v13_after_placement(PickDest::ActorTopDeckOrdered, true);
-            v13_after_placement(PickDest::ActorDeck, true);
-        }
-
-        #[test]
-        fn v12_shuffle_prize_candidates() {
-            let sp = expansion_spec(vec![Instr::ShuffleDeck {
-                seat: RelSeat::Actor,
-            }]);
-            let mut s = cross(&sp, false, false);
-            let mut forbidden = Vec::new();
-            for step in 0..=2 {
-                for seed in 0..128 {
-                    let w = s.clone_with_permuted_hidden(&sp, V, seed);
-                    w.verify_invariants().unwrap();
-                    let id = sp.def_id_of(CardId(w.piles[prize_pile(A)].tail)).0;
-                    if ![2, 5].contains(&id) {
-                        forbidden.push((step, seed, id));
-                        break;
-                    }
-                }
-                if step < 2 {
-                    run_main_program(&mut s, &sp);
-                    s.apply_chance(&sp, 0).unwrap();
-                }
-            }
-            assert!(
-                forbidden.is_empty(),
-                "impossible (shuffle,seed,prize def) {forbidden:?}"
-            );
-        }
-
-        #[test]
-        fn v12_singleton_shuffle() {
-            let sp = expansion_spec(vec![Instr::ShuffleDeck {
-                seat: RelSeat::Actor,
-            }]);
-            let mut states = [false, true].map(|swap| {
-                let mut s = cross(&sp, swap, false);
-                let mut cs = [CardId(0); MAX_CARDS];
-                let n = s.collect_pile(deck_pile(A), &mut cs);
-                for &c in &cs[..n] {
-                    if s.cards[c.0 as usize].reveal_mask & crate::state::REVEAL_MIXED_GROUP == 0 {
-                        s.remove_from_pile(deck_pile(A), c);
-                        s.push_pile_back(discard_pile(A), c, Zone::Discard, REVEAL_PUBLIC);
-                    }
-                }
-                s
-            });
-            assert_eq!(states[0].player_view(&sp, V), states[1].player_view(&sp, V));
-            for s in &mut states {
-                run_main_program(s, &sp);
-                s.apply_chance(&sp, 0).unwrap();
-                s.verify_invariants().unwrap();
-            }
-            assert_eq!(states[0].player_view(&sp, V), states[1].player_view(&sp, V));
-            let observations = states.map(|s| {
-                let mut defs = std::collections::BTreeSet::new();
-                for seed in 0..128 {
-                    let w = s.clone_with_permuted_hidden(&sp, V, seed);
-                    w.verify_invariants().unwrap();
-                    defs.insert(sp.def_id_of(CardId(w.piles[deck_pile(A)].head)).0);
-                }
-                defs
-            });
-            assert_eq!(observations[0], observations[1], "{observations:?}");
-        }
-
-        #[test]
-        fn v12_public_pop_after_shuffle() {
-            let sp = expansion_spec(vec![Instr::DiscardTopDeck {
-                seat: RelSeat::Actor,
-                count: 1,
-            }]);
-            let mut s = cross(&sp, true, false); // ordinary 2 + mixed 2 in deck, mixed prize 5
-            let mut cs = [CardId(0); MAX_CARDS];
-            let n = s.collect_pile(deck_pile(A), &mut cs);
-            let dups = cs[..n]
-                .iter()
-                .copied()
-                .filter(|&c| sp.def_id_of(c).0 == 2)
-                .collect::<Vec<_>>();
-            assert_eq!(dups.len(), 2);
-            for &c in &dups {
-                if s.cards[c.0 as usize].flags == 0 {
-                    s.cards[c.0 as usize].reveal_mask |= REVEAL_PUBLIC;
-                }
-            }
-            s.shuffle_pile(deck_pile(A), Zone::Deck, RngDomain::DeckShuffle);
-            let [mut a, mut b] = [0, 1].map(|idx| {
-                let mut w = s.snapshot();
-                let c = dups[idx];
-                let r = w.cards[c.0 as usize];
-                w.remove_from_pile(deck_pile(A), c);
-                w.push_pile_front(deck_pile(A), c, Zone::Deck, r.reveal_mask);
-                w
-            });
-            assert_eq!(a.player_view(&sp, V), b.player_view(&sp, V));
-            for w in [&mut a, &mut b] {
-                run_main_program(w, &sp);
-                w.verify_invariants().unwrap();
-            }
-            assert_eq!(a.player_view(&sp, V), b.player_view(&sp, V));
-            let hits = [a, b].map(|s| {
-                (0..128)
-                    .filter(|&seed| {
-                        let w = s.clone_with_permuted_hidden(&sp, V, seed);
-                        sp.def_id_of(CardId(w.piles[prize_pile(A)].tail)).0 == 2
-                    })
-                    .count()
-            });
-            assert_eq!(hits[0], hits[1], "{hits:?}");
-        }
-
         #[test]
         fn v12_pair_stage_one() {
             let sp = expansion_spec(vec![Instr::SearchDeckPairToHand {
@@ -18851,21 +18327,6 @@ mod tests {
                     "stage 1 seed {seed} selected {:?}",
                     w.player_view(&sp, A).own_selected_search_card
                 );
-            }
-        }
-
-        #[test]
-        fn v12_pair_keeps_prize_support() {
-            let sp = expansion_spec(vec![Instr::SearchDeckPairToHand {
-                first: CardFilter::Any,
-                second: CardFilter::Any,
-            }]);
-            let mut s = cross(&sp, false, false);
-            run_main_program(&mut s, &sp);
-            for seed in 0..128 {
-                let w = s.clone_with_permuted_hidden(&sp, V, seed);
-                let id = sp.def_id_of(CardId(w.piles[prize_pile(A)].tail)).0;
-                assert!([2, 5].contains(&id), "stage 1 seed {seed} prize def {id}");
             }
         }
 

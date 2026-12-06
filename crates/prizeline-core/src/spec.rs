@@ -1453,6 +1453,36 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                 if matches!(dest, PickDest::RevealInHand) && (zone_owner != RelSeat::Actor || src != PickZone::Hand)
                     || matches!(dest, PickDest::AttachAllToOneChosenSlot(_)) && (zone_owner != RelSeat::Actor || src != PickZone::Deck)
                 { return Err("invalid source for joint selection"); }
+                if matches!(dest, PickDest::RevealInHand) && min > 0 && filter != CardFilter::Any {
+                    let guarded = prog.preconditions.iter().any(|&c| {
+                        matches!(
+                            c,
+                            Condition::HasZoneMatching {
+                                seat: RelSeat::Actor,
+                                zone: PickZone::Hand,
+                                filter: pf,
+                                min: pm,
+                            } if pf == filter && pm >= min
+                        )
+                    });
+                    if !guarded {
+                        return Err("mandatory filtered hand reveal requires a matching HasZoneMatching precondition");
+                    }
+                    let mandatory_reveals = prog.instrs.iter().filter(|&&i| {
+                        matches!(
+                            i,
+                            Instr::PickFromZone {
+                                dest: PickDest::RevealInHand,
+                                min: m,
+                                filter: f,
+                                ..
+                            } if m > 0 && f != CardFilter::Any
+                        )
+                    }).count();
+                    if mandatory_reveals > 1 {
+                        return Err("program cannot contain multiple mandatory filtered hand reveals");
+                    }
+                }
                 if dest == PickDest::ActorTopDeckOrdered
                     && !reveal_public
                     && (filter != CardFilter::Any || distinct_elements || src == PickZone::Discard)
@@ -1519,6 +1549,25 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                         return Err("attachment destination requires an energy filter");
                     }
                     _ => {}
+                }
+            }
+            Instr::GuessHiddenStat => {
+                let guarded = prog.preconditions.iter().any(|&c| {
+                    matches!(
+                        c,
+                        Condition::HasZoneMatching {
+                            seat: RelSeat::Actor,
+                            zone: PickZone::Hand,
+                            filter: CardFilter::AnyCreature,
+                            min,
+                        } if min >= 1
+                    )
+                });
+                if !guarded {
+                    return Err("GuessHiddenStat requires HasZoneMatching(Actor, Hand, AnyCreature, >=1) precondition");
+                }
+                if prog.instrs.iter().filter(|i| matches!(i, Instr::GuessHiddenStat)).count() > 1 {
+                    return Err("program cannot contain multiple GuessHiddenStat instructions");
                 }
             }
             Instr::DiscardTools { min, max, .. } if min > max => {

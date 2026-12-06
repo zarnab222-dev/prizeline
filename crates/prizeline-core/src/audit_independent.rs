@@ -72,18 +72,13 @@ fn redeal(depth: usize, shuffled: bool, counter: u64, viewer: Seat) {
             pos.is_some(),
             "known original prize 3 missing: depth={depth} shuffled={shuffled} counter={counter} nonce={nonce} viewer={viewer:?} deck={deck:?} prizes={prizes:?}"
         );
-        assert!(
-            !(prizes.contains(&5) && prizes.contains(&6)),
-            "both group members prized at {depth} {counter} {nonce}"
-        );
         let pos = pos.unwrap();
         positions[pos] += 1;
         if !shuffled {
             let start = deck_len - 2 * (depth - 1);
             assert!(
-                (start..start + 2).contains(&pos)
-                    && deck[start..start + 2].iter().any(|&d| d == 5 || d == 6),
-                "old prizes must occupy offsets {start},{}: depth={depth} counter={counter} nonce={nonce} viewer={viewer:?} deck={deck:?}",
+                (start..start + 2).contains(&pos),
+                "old prize 3 must occupy offsets {start},{}: depth={depth} counter={counter} nonce={nonce} viewer={viewer:?} deck={deck:?}",
                 start + 1
             );
         }
@@ -377,5 +372,186 @@ fn hand_bottom_owner_support() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn r17_w1_shuffle_after_split_redeal_has_zero_leak() {
+    let reveal_cond = Condition::HasZoneMatching {
+        seat: RelSeat::Actor,
+        zone: PickZone::Hand,
+        filter: CardFilter::BasicEnergy,
+        min: 1,
+    };
+    let proto = expansion_spec(vec![]);
+    let sp = MatchSpec::with_programs(
+        proto.format,
+        proto.card_defs.clone(),
+        vec![CompiledProgram::from_instrs(
+            vec![reveal_cond],
+            vec![
+                Instr::PickFromZone {
+                    zone_owner: RelSeat::Actor,
+                    src: PickZone::Hand,
+                    filter: CardFilter::BasicEnergy,
+                    min: 1,
+                    max: 1,
+                    distinct_elements: false,
+                    dest: PickDest::RevealInHand,
+                    reveal_public: true,
+                },
+                Instr::ShuffleHandToBottomDeck { seat: RelSeat::Actor },
+                Instr::Draw { seat: RelSeat::Actor, count: 8 },
+                Instr::ReplacePrizesFromDeck,
+                Instr::ShuffleDeck { seat: RelSeat::Actor },
+                Instr::Halt,
+            ],
+        )],
+        &proto.card_to_def[..usize::from(proto.format.deck_size_per_seat)],
+        &proto.card_to_def[..usize::from(proto.format.deck_size_per_seat)],
+    )
+    .unwrap();
+    let mut root = ready_main_state(&sp, 3);
+    for d in [2, 5] {
+        move_def_deck_to_hand(&mut root, &sp, A, CardDefId(d));
+    }
+    run_main_program(&mut root, &sp);
+    root.apply_action(&sp, Action::ChooseCardDef { def_id: CardDefId(2) }).unwrap();
+    let mut prior = None;
+    for counter in [0, 1] {
+        let mut s = root.snapshot();
+        s.header.rng_counter = counter;
+        assert_eq!(s.header.chance_kind, ChanceKind::ShuffleHandToBottom as u8);
+        s.apply_chance(&sp, 0).unwrap();
+        s.verify_invariants().unwrap();
+        assert_eq!(s.header.chance_kind, ChanceKind::ShufflePrizesToBottom as u8);
+        s.apply_chance(&sp, 0).unwrap();
+        s.verify_invariants().unwrap();
+        assert_eq!(s.header.chance_kind, ChanceKind::ShuffleDeck as u8);
+        let before = s.player_view(&sp, V);
+        s.apply_chance(&sp, 0).unwrap();
+        s.verify_invariants().unwrap();
+        let after = s.player_view(&sp, V);
+        if let Some((first_before, first_after)) = &prior {
+            assert_eq!(&before, first_before);
+            assert_eq!(&after, first_after);
+        } else {
+            prior = Some((before, after));
+        }
+    }
+}
+
+#[test]
+fn r17_w2_w3_unpreconditioned_mandatory_hand_reads_rejected_at_admission() {
+    assert!(try_expansion_spec(vec![Instr::GuessHiddenStat]).is_err());
+    let mandatory_reveal = Instr::PickFromZone {
+        zone_owner: RelSeat::Actor,
+        src: PickZone::Hand,
+        filter: CardFilter::BasicEnergy,
+        min: 1,
+        max: 1,
+        distinct_elements: false,
+        dest: PickDest::RevealInHand,
+        reveal_public: true,
+    };
+    assert!(try_expansion_spec(vec![mandatory_reveal]).is_err());
+    // Double GuessHiddenStat or double mandatory RevealInHand also rejected even with precondition.
+    let proto = expansion_spec(vec![]);
+    let deck = &proto.card_to_def[..usize::from(proto.format.deck_size_per_seat)];
+    assert!(MatchSpec::with_programs(
+        proto.format,
+        proto.card_defs.clone(),
+        vec![CompiledProgram::from_instrs(
+            vec![Condition::HasZoneMatching {
+                seat: RelSeat::Actor,
+                zone: PickZone::Hand,
+                filter: CardFilter::AnyCreature,
+                min: 1,
+            }],
+            vec![Instr::GuessHiddenStat, Instr::GuessHiddenStat, Instr::Halt],
+        )],
+        deck,
+        deck,
+    ).is_err());
+    assert!(MatchSpec::with_programs(
+        proto.format,
+        proto.card_defs.clone(),
+        vec![CompiledProgram::from_instrs(
+            vec![Condition::HasZoneMatching {
+                seat: RelSeat::Actor,
+                zone: PickZone::Hand,
+                filter: CardFilter::BasicEnergy,
+                min: 1,
+            }],
+            vec![mandatory_reveal, mandatory_reveal, Instr::Halt],
+        )],
+        deck,
+        deck,
+    ).is_err());
+}
+
+#[test]
+fn r17_w4_guess_couples_equal_public_hand_multisets() {
+    let proto = expansion_spec(vec![]);
+    let mut catalog = proto.card_defs.clone();
+    catalog[1].species_id = catalog[0].species_id;
+    let deck = &proto.card_to_def[..usize::from(proto.format.deck_size_per_seat)];
+    let sp = MatchSpec::with_programs(
+        proto.format,
+        catalog,
+        vec![CompiledProgram::from_instrs(
+            vec![Condition::HasZoneMatching {
+                seat: RelSeat::Actor,
+                zone: PickZone::Hand,
+                filter: CardFilter::AnyCreature,
+                min: 2,
+            }],
+            vec![
+                Instr::PickFromZone {
+                    zone_owner: RelSeat::Actor,
+                    src: PickZone::Hand,
+                    filter: CardFilter::AnyCreature,
+                    min: 2,
+                    max: 2,
+                    distinct_elements: false,
+                    dest: PickDest::RevealInHand,
+                    reveal_public: true,
+                },
+                Instr::GuessHiddenStat,
+                Instr::DrawPerLastCount { per_card: 1 },
+                Instr::Halt,
+            ],
+        )],
+        deck,
+        deck,
+    )
+    .unwrap();
+    let roots = [[0, 1], [1, 0]].map(|order| {
+        let mut s = ready_main_state(&sp, 3);
+        for d in order {
+            move_def_deck_to_hand(&mut s, &sp, A, CardDefId(d));
+        }
+        run_main_program(&mut s, &sp);
+        for d in [0, 1, 0] {
+            s.apply_action(&sp, Action::ChooseCardDef { def_id: CardDefId(d) }).unwrap();
+        }
+        s.verify_invariants().unwrap();
+        s
+    });
+    let observed = roots[0].player_view(&sp, V);
+    assert_eq!(observed, roots[1].player_view(&sp, V));
+    assert_eq!(observed.announced_species, Some(11));
+    assert_eq!(observed.opp_revealed_hand, [CardDefId(0), CardDefId(1)]);
+    for nonce in 0..32 {
+        let revealed = roots.each_ref().map(|s| {
+            let mut w = s.clone_with_permuted_hidden(&sp, V, nonce);
+            w.verify_invariants().unwrap();
+            assert_eq!(w.player_view(&sp, V), observed);
+            w.apply_action(&sp, Action::GuessHp { hp: 200 }).unwrap();
+            w.verify_invariants().unwrap();
+            let view = w.player_view(&sp, V);
+            (view.opp_hand_len, view.public_events)
+        });
+        assert_eq!(revealed[0], revealed[1], "nonce={nonce}");
     }
 }

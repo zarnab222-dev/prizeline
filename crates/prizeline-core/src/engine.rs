@@ -1160,22 +1160,12 @@ impl MatchState {
         if let Some(cid) = self.pop_pile_front(deck_pile(seat)) {
             let keep_pub = self.deterministic_deck_pop_public(seat, cid);
             self.on_private_deck_pop_with_spec(Some(spec), seat, cid);
-            let keep_mixed_mask = self.cards[cid.0 as usize].reveal_mask
-                & (crate::state::REVEAL_MIXED_GROUP | crate::state::REVEAL_OWNER_GROUP_UNKNOWN);
-            let keep_mixed_flags = if keep_mixed_mask & crate::state::REVEAL_MIXED_GROUP != 0 {
-                self.cards[cid.0 as usize].flags
-            } else {
-                0
-            };
             self.push_pile_back(
                 hand_pile(seat),
                 cid,
                 Zone::Hand,
-                reveal_bit_for(seat) | keep_pub | keep_mixed_mask,
+                reveal_bit_for(seat) | keep_pub,
             );
-            if keep_mixed_flags != 0 {
-                self.cards[cid.0 as usize].flags = keep_mixed_flags;
-            }
             self.header.phase = Phase::Main as u8;
             self.header.chooser = seat as u8;
             self.header.prompt_kind = PromptKind::MainAction as u8;
@@ -1200,23 +1190,12 @@ impl MatchState {
             if let Some(cid) = self.pop_pile_front(deck_pile(seat)) {
                 let keep_pub = self.deterministic_deck_pop_public(seat, cid);
                 self.on_private_deck_pop_with_spec(spec, seat, cid);
-                let keep_mixed_mask = self.cards[cid.0 as usize].reveal_mask
-                    & (crate::state::REVEAL_MIXED_GROUP
-                        | crate::state::REVEAL_OWNER_GROUP_UNKNOWN);
-                let keep_mixed_flags = if keep_mixed_mask & crate::state::REVEAL_MIXED_GROUP != 0 {
-                    self.cards[cid.0 as usize].flags
-                } else {
-                    0
-                };
                 self.push_pile_back(
                     hand_pile(seat),
                     cid,
                     Zone::Hand,
-                    reveal_bit_for(seat) | keep_pub | keep_mixed_mask,
+                    reveal_bit_for(seat) | keep_pub,
                 );
-                if keep_mixed_flags != 0 {
-                    self.cards[cid.0 as usize].flags = keep_mixed_flags;
-                }
                 drawn += 1;
             } else {
                 break;

@@ -223,14 +223,6 @@ pub struct BoardSlotView {
 /// Position, span, and known members of an unordered group.
 pub type KnownCardGroup<T> = (u8, u8, Vec<T>);
 
-/// A blind redeal split an unordered multiset between these two intervals.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MixedPrizeGroup<T> {
-    pub deck: (u8, u8),
-    pub prizes: (u8, u8),
-    pub members: Vec<T>,
-}
-
 /// Strictly redacted player observation constructed solely from `MatchState` + `MatchSpec`.
 ///
 /// Guarantees noninterference: permuting any zones hidden from `viewer` produces
@@ -269,7 +261,6 @@ pub struct PlayerView {
     pub own_guess_card: Option<CardDefId>,
     /// Known face-down prize positions, indexed by absolute owner seat.
     pub known_prizes: [Vec<(u8, CardDefId)>; 2],
-    pub mixed_prize_groups: [Vec<MixedPrizeGroup<CardDefId>>; 2],
     pub known_prize_groups: [Vec<KnownCardGroup<CardDefId>>; 2],
     pub own_hand: Vec<CardDefId>,
     pub own_deck_len: u8,
@@ -510,15 +501,6 @@ impl PlayerView {
                 h.write_u16(id.0);
             }
         }
-        for (owner, groups) in self.mixed_prize_groups.iter().enumerate().filter(|(_, g)| !g.is_empty()) {
-            h.write_u8(0xB7);
-            h.write_u8(owner as u8);
-            h.write_u8(groups.len() as u8);
-            for group in groups {
-                h.write_bytes(&[group.deck.0, group.deck.1, group.prizes.0, group.prizes.1, group.members.len() as u8]);
-                for id in &group.members { h.write_u16(id.0); }
-            }
-        }
         for (owner, groups) in self.known_prize_groups.iter().enumerate().filter(|(_, g)| !g.is_empty()) {
             h.write_u8(0xAF);
             h.write_u8(owner as u8);
@@ -754,8 +736,6 @@ impl MatchState {
             },
             announced_species: self.announced_species(spec),
             own_guess_card: self.pending_guess_card(spec).filter(|_| self.chooser() != viewer).map(|c| spec.def_id_of(c)),
-            mixed_prize_groups: [Seat::P0, Seat::P1].map(|seat|
-                self.mixed_prize_groups(seat, viewer, |c| spec.def_id_of(c))),
             known_prize_groups: [Seat::P0, Seat::P1].map(|seat|
                 self.known_order_groups(prize_pile(seat), seat, viewer, false, |c| spec.def_id_of(c))),
             known_prizes: [Seat::P0, Seat::P1].map(|seat| self.known_prize_positions(viewer, seat)
@@ -810,72 +790,6 @@ impl MatchState {
             public_events,
             legal_actions,
         }
-    }
-
-    fn mixed_prize_groups<T: Ord>(&self, owner: Seat, viewer: Seat, card_ref: impl Fn(CardId) -> T) -> Vec<MixedPrizeGroup<T>> {
-        if owner == viewer && self.deck_multiset_known(owner) {
-            return Vec::new();
-        }
-        let shuffled_deck = self.mixed_deck_shuffled(owner);
-        if shuffled_deck {
-            let mut cur = self.piles[deck_pile(owner)].head;
-            while cur != NONE_U8 {
-                let r = self.cards[cur as usize];
-                if (r.reveal_mask & crate::state::REVEAL_MIXED_GROUP) != 0
-                    && (r.flags & crate::state::FLAG_SHUFFLED_MIXED_POOL) == 0
-                    && (r.flags & (crate::state::BOTTOM_GROUP_PUBLIC | crate::state::BOTTOM_GROUP_MEMBER_PUBLIC)) == 0
-                {
-                    return Vec::new();
-                }
-                cur = r.next;
-            }
-        }
-        let mut groups: Vec<(u8, MixedPrizeGroup<T>)> = Vec::new();
-        let piles: &[(bool, usize)] = if shuffled_deck {
-            &[
-                (true, deck_pile(owner)),
-                (true, hand_pile(owner)),
-                (true, reveal_pile(owner)),
-                (true, crate::state::shuffle_buf_pile(owner)),
-                (false, prize_pile(owner)),
-            ]
-        } else {
-            &[(true, deck_pile(owner)), (false, prize_pile(owner))]
-        };
-        for &(in_deck, pile) in piles {
-            let mut cur = self.piles[pile].head;
-            let mut position = 0;
-            while cur != NONE_U8 {
-                let row = self.cards[cur as usize];
-                if row.reveal_mask & crate::state::REVEAL_MIXED_GROUP != 0 {
-                    let gid = if shuffled_deck {
-                        0
-                    } else {
-                        row.flags & crate::state::BOTTOM_GROUP_ID_MASK
-                    };
-                    let idx = groups.iter().position(|(id, _)| *id == gid).unwrap_or_else(|| {
-                        groups.push((gid, MixedPrizeGroup { deck: (0,0), prizes: (0,0), members: Vec::new() }));
-                        groups.len() - 1
-                    });
-                    let group = &mut groups[idx].1;
-                    let interval = if in_deck { &mut group.deck } else { &mut group.prizes };
-                    if interval.1 == 0 { interval.0 = position; }
-                    interval.1 += 1;
-                    if crate::state::group_member_known(owner == viewer, row.reveal_mask, row.flags) {
-                        group.members.push(card_ref(CardId(cur)));
-                    }
-                }
-                position += 1;
-                cur = row.next;
-            }
-        }
-        groups.into_iter().filter(|(_, group)| !group.members.is_empty() && group.prizes.1 > 0).map(|(_, mut group)| {
-            if shuffled_deck && group.deck.1 > 0 {
-                group.deck.0 = u8::MAX;
-            }
-            group.members.sort_unstable();
-            group
-        }).collect()
     }
 
     fn held_pair_card(&self, spec: &MatchSpec, viewer: Seat) -> Option<CardId> {
@@ -992,9 +906,7 @@ impl MatchState {
                     {
                         break;
                     }
-                    if (r.reveal_mask & crate::state::REVEAL_MIXED_GROUP) == 0
-                        && crate::state::group_member_known(owner == viewer, r.reveal_mask, r.flags)
-                    {
+                    if crate::state::group_member_known(owner == viewer, r.reveal_mask, r.flags) {
                         defs.push(card_ref(CardId(cur)));
                     }
                     span_len = span_len.saturating_add(1);
@@ -1066,7 +978,6 @@ pub struct VisibleCardRefs {
     pub group_selection: Vec<VisibleCardRef>,
     pub group_rounds_left: Option<u8>,
     pub known_prizes: [Vec<(u8, VisibleCardRef)>; 2],
-    pub mixed_prize_groups: [Vec<MixedPrizeGroup<VisibleCardRef>>; 2],
     pub known_prize_groups: [Vec<KnownCardGroup<VisibleCardRef>>; 2],
     pub own_hand: Vec<VisibleCardRef>,
     pub own_discard: Vec<VisibleCardRef>,
@@ -1223,8 +1134,6 @@ impl MatchState {
                 cards.sort_unstable();
                 cards
             },
-            mixed_prize_groups: [Seat::P0, Seat::P1].map(|seat|
-                self.mixed_prize_groups(seat, viewer, |c| card_ref(c.0))),
             known_prize_groups: [Seat::P0, Seat::P1].map(|seat|
                 self.known_order_groups(prize_pile(seat), seat, viewer, false, |c| card_ref(c.0))),
             known_prizes: [Seat::P0, Seat::P1].map(|seat| self.known_prize_positions(viewer, seat)

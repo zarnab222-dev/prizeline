@@ -540,15 +540,12 @@ mod tests {
         let view = game.view();
         assert_eq!((view.own_deck_len, view.own_prizes_len), (1, 2));
         assert_eq!(view.active_seat, Seat::P0);
-        let groups = &view.mixed_prize_groups[0];
-        assert_eq!(groups.len(), 1);
-        assert_eq!((groups[0].deck, groups[0].prizes), ((0, 1), (1, 1)));
-        let mut old_prizes = pos.prizes[0].iter().map(|c| c.0).collect::<Vec<_>>();
-        old_prizes.sort();
-        assert_eq!(groups[0].members, old_prizes);
+        // Under B', cross-pile split groups are dissolved symmetrically while single-pile
+        // prize knowledge for the formerly-known short deck remains intact.
+        assert_eq!(view.known_prize_groups[0], vec![(0, 1, vec![card("Water Energy").0])]);
         assert!(view.own_deck_known_multiset.is_empty());
         let opponent = game.state.player_view(&game.spec, Seat::P1);
-        assert!(opponent.known_prizes[0].is_empty() && opponent.mixed_prize_groups[0].is_empty());
+        assert!(opponent.known_prizes[0].is_empty() && opponent.known_prize_groups[0].is_empty());
     }
 
     #[test]

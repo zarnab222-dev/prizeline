@@ -689,7 +689,12 @@ fn guess_rows_include_intentional_miss_and_only_announce_species() {
     }
     pool.card_defs[usize::from(FX_ITEM_COIN_DISCARD.0)].trainer_program = Some(ProgramId(0));
     pool.programs.push(CompiledProgram::from_instrs(
-        vec![],
+        vec![prizeline_core::Condition::HasZoneMatching {
+            seat: prizeline_core::RelSeat::Actor,
+            zone: prizeline_core::PickZone::Hand,
+            filter: prizeline_core::CardFilter::AnyCreature,
+            min: 1,
+        }],
         vec![Instr::GuessHiddenStat, Instr::Halt],
     ));
     let layout = Layout {

@@ -575,6 +575,33 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                 if matches!(dest, PickDest::RevealInHand) && (zone_owner != RelSeat::Actor || src != PickZone::Hand)
                     || matches!(dest, PickDest::AttachAllToOneChosenSlot(_)) && (zone_owner != RelSeat::Actor || src != PickZone::Deck)
                 { return Err(VerifyError::IncompatibleFilterForDest { pc, filter, dest }); }
+                if matches!(dest, PickDest::RevealInHand) && min > 0 && filter != CardFilter::Any {
+                    let guarded = prog.preconditions.iter().any(|&c| {
+                        matches!(
+                            c,
+                            Condition::HasZoneMatching {
+                                seat: RelSeat::Actor,
+                                zone: PickZone::Hand,
+                                filter: pf,
+                                min: pm,
+                            } if pf == filter && pm >= min
+                        )
+                    });
+                    let count = prog.instrs.iter().filter(|&&i| {
+                        matches!(
+                            i,
+                            Instr::PickFromZone {
+                                dest: PickDest::RevealInHand,
+                                min: m,
+                                filter: f,
+                                ..
+                            } if m > 0 && f != CardFilter::Any
+                        )
+                    }).count();
+                    if !guarded || count > 1 {
+                        return Err(VerifyError::ConstrainedPrivateTopDeck { pc });
+                    }
+                }
                 if dest == PickDest::ActorTopDeckOrdered
                     && !reveal_public
                     && (filter != CardFilter::Any || distinct_elements || src == PickZone::Discard)
@@ -608,6 +635,27 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                 }
                 if !filter_fits_dest(filter, dest) {
                     return Err(VerifyError::IncompatibleFilterForDest { pc, filter, dest });
+                }
+            }
+            Instr::GuessHiddenStat => {
+                let guarded = prog.preconditions.iter().any(|&c| {
+                    matches!(
+                        c,
+                        Condition::HasZoneMatching {
+                            seat: RelSeat::Actor,
+                            zone: PickZone::Hand,
+                            filter: CardFilter::AnyCreature,
+                            min,
+                        } if min >= 1
+                    )
+                });
+                let count = prog
+                    .instrs
+                    .iter()
+                    .filter(|i| matches!(i, Instr::GuessHiddenStat))
+                    .count();
+                if !guarded || count > 1 {
+                    return Err(VerifyError::ConstrainedPrivateTopDeck { pc });
                 }
             }
             Instr::DrawPerLastCount { per_card: 0 }
