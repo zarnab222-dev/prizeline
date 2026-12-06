@@ -866,6 +866,22 @@ impl MatchState {
         self.push_frame(frame);
     }
 
+    /// Resolve the current board slot of the VM frame's original host creature by
+    /// incarnation, tracking it across `SwitchActive` swaps and returning `None`
+    /// once it has left play.
+    fn resolve_host_slot(&self, frame: &Frame32) -> Option<usize> {
+        if frame.flags[0] == NONE_U8 {
+            return None;
+        }
+        let inc = frame.actor_incarnation;
+        if inc == 0 {
+            let s = frame.flags[0] as usize;
+            return self.board[s].is_occupied().then_some(s);
+        }
+        (0..self.board.len())
+            .find(|&s| self.board[s].is_occupied() && self.board[s].incarnation == inc)
+    }
+
     /// Execute VM instructions until the top VM frame suspends on a `Decision`/`Chance`
     /// or completes (which drains deferred triggers and runs the KO checkpoint).
     pub(crate) fn run_vm_loop(&mut self, spec: &MatchSpec) {
@@ -911,11 +927,7 @@ impl MatchState {
 
             let ins = prog.instrs[pc];
             let actor = Seat::from_u8(frame_copy.actor_seat);
-            let host_slot = if frame_copy.flags[0] == NONE_U8 {
-                None
-            } else {
-                Some(frame_copy.flags[0] as usize)
-            };
+            let host_slot = self.resolve_host_slot(&frame_copy);
             let selected_slot = frame_copy.flags[1];
             let last_count = frame_copy.flags[2];
             let context = VmContext::from_u8(frame_copy.flags[3]);
@@ -1317,7 +1329,16 @@ impl MatchState {
                 Instr::MoveOppActiveEnergyToBench | Instr::MoveAttachedEnergy { .. } => {
                     let opp = ins == Instr::MoveOppActiveEnergyToBench;
                     let seat = if opp { actor.opponent() } else { actor };
-                    if self.bench_count(seat) > 0
+                    let has_dest = if opp {
+                        seat_slot_range(seat).any(|s| {
+                            !is_active_slot(s)
+                                && self.board[s].is_occupied()
+                                && !self.vm_effect_blocked(spec, s)
+                        })
+                    } else {
+                        self.bench_count(seat) > 0
+                    };
+                    if has_dest
                         && seat_slot_range(seat).any(|s| self.energy_move_source(spec, ins, s))
                     {
                         if opp {
@@ -1618,8 +1639,7 @@ impl MatchState {
                     self.advance_vm_pc();
                 }
                 Instr::SelfAttackDamage { damage } => {
-                    let target = host_slot.unwrap_or_else(|| active_slot(actor));
-                    if self.board[target].is_occupied() {
+                    if let Some(target) = host_slot {
                         self.add_slot_damage(spec, target, damage);
                     }
                     self.advance_vm_pc();
@@ -1946,6 +1966,7 @@ impl MatchState {
                         self.board[s].is_occupied()
                             && s != frame.flags[4] as usize
                             && (!bench_only || !is_active_slot(s))
+                            && !self.vm_effect_blocked(spec, s)
                     };
                     if eligible {
                         list.push(Action::ChooseSlot { slot: s as u8 });
@@ -2307,11 +2328,13 @@ impl MatchState {
                     self.prompt_vm(actor, PromptKind::VmChooseCardDef, 2);
                 } else {
                     let src = frame_copy.flags[4] as usize;
-                    let card = self
-                        .find_attached_energy_by_def(spec, src, CardDefId(frame_copy.regs[0]))
-                        .expect("chosen energy");
-                    self.detach_card_from_slot(src, card);
-                    self.attach_energy_from_zone(spec, slot as usize, card, PickZone::Discard);
+                    if !self.vm_effect_blocked(spec, slot as usize) {
+                        let card = self
+                            .find_attached_energy_by_def(spec, src, CardDefId(frame_copy.regs[0]))
+                            .expect("chosen energy");
+                        self.detach_card_from_slot(src, card);
+                        self.attach_energy_from_zone(spec, slot as usize, card, PickZone::Discard);
+                    }
                     self.advance_vm_pc();
                     self.run_vm_loop(spec);
                 }
@@ -2502,7 +2525,7 @@ impl MatchState {
                                 hand_pile(owner),
                                 card,
                                 Zone::Hand,
-                                reveal_bit_for(owner),
+                                reveal_bit_for(owner) | REVEAL_PUBLIC,
                             );
                         } else {
                             self.discard_attached(slot, card);
@@ -2889,9 +2912,8 @@ impl MatchState {
                         }
                     }
                     PickDest::AttachToHost => {
-                        let host = frame_copy.flags[0];
-                        if host != NONE_U8 && self.board[host as usize].is_occupied() {
-                            self.attach_energy_from_zone(spec, host as usize, cid, src);
+                        if let Some(host) = self.resolve_host_slot(&frame_copy) {
+                            self.attach_energy_from_zone(spec, host, cid, src);
                         } else {
                             let owner = Seat::from_u8(self.cards[cid.0 as usize].owner);
                             self.push_pile_back(
@@ -3008,8 +3030,11 @@ impl MatchState {
                 }
             }
             PickDest::AttachToHost => {
-                let host = self.top_frame().map_or(NONE_U8, |f| f.flags[0]);
-                if host != NONE_U8 && self.board[host as usize].is_occupied() {
+                if self
+                    .top_frame()
+                    .and_then(|f| self.resolve_host_slot(f))
+                    .is_some()
+                {
                     u8::MAX
                 } else {
                     0
@@ -8029,5 +8054,63 @@ mod tests {
         st.apply_action(&spec, Action::Attack { attack_idx: 0 }).unwrap();
         assert_eq!(st.board[9].damage, 0, "hand_bench_condition counts as an Ability for PreventDamageFromOppWithAbility");
         st.verify_invariants().unwrap();
+    }
+
+    #[test]
+    fn m6c_audit_host_incarnation_shielded_energy_move_and_public_return() {
+        // 1a. SwitchActive(Actor) swaps Active with Bench: SelfAttackDamage must follow original
+        // host onto Bench (NOT hit the incoming Active!).
+        let spec_sw = expansion_spec(vec![
+            Instr::SwitchActive { seat: RelSeat::Actor },
+            Instr::SelfAttackDamage { damage: 40 },
+        ]);
+        let mut st_sw = ready_main_state(&spec_sw, 3);
+        let b = move_def_deck_to_bench(&mut st_sw, &spec_sw, Seat::P0, CardDefId(1));
+        run_main_program(&mut st_sw, &spec_sw);
+        st_sw.apply_action(&spec_sw, Action::ChooseSlot { slot: b as u8 }).unwrap();
+        assert_eq!(st_sw.board[0].damage, 0, "incoming Active must not take old host recoil");
+        assert_eq!(st_sw.board[b].damage, 40, "original host on Bench takes its own recoil");
+        st_sw.verify_invariants().unwrap();
+
+        // 1b. BounceOrShuffleHost clears host and promotes replacement: SelfAttackDamage skips.
+        let mut spec_b = expansion_spec(vec![
+            Instr::BounceOrShuffleHost { to_deck: false },
+            Instr::SelfAttackDamage { damage: 40 },
+        ]);
+        spec_b.card_defs[0].attacks[0].as_mut().unwrap().program = Some(ProgramId(0));
+        let mut st_b = ready_main_state(&spec_b, 3);
+        let b1 = move_def_deck_to_bench(&mut st_b, &spec_b, Seat::P0, CardDefId(1));
+        st_b.apply_action(&spec_b, Action::Attack { attack_idx: 0 }).unwrap();
+        st_b.apply_action(&spec_b, Action::ChooseSlot { slot: b1 as u8 }).unwrap();
+        assert_eq!(st_b.board[0].damage, 0, "promoted replacement must not take bounced host recoil");
+        st_b.verify_invariants().unwrap();
+
+        // 2. MoveOppActiveEnergyToBench skips shielded opponent Bench and never detaches Energy.
+        let mut spec_mv = expansion_spec(vec![Instr::MoveOppActiveEnergyToBench]);
+        spec_mv.card_defs[0].attacks[0].as_mut().unwrap().program = Some(ProgramId(0));
+        spec_mv.card_defs[1].passive = PassiveEffect::PreventOppAttackAndAbilityEffects;
+        let mut st_mv = ready_main_state(&spec_mv, 3);
+        let sh_b = move_def_deck_to_bench(&mut st_mv, &spec_mv, Seat::P1, CardDefId(1));
+        attach_from_deck(&mut st_mv, &spec_mv, Seat::P1, 2, 9);
+        st_mv.apply_action(&spec_mv, Action::Attack { attack_idx: 0 }).unwrap();
+        assert!(st_mv.slot_has_attached_energy(&spec_mv, 9, false), "Energy stays on Active");
+        assert!(!st_mv.slot_has_attached_energy(&spec_mv, sh_b, false), "shielded Bench untouched");
+        st_mv.verify_invariants().unwrap();
+
+        // 3. HealSlotAndDiscardAttachedEnergy { return_to_hand: true } exposes returned Energy
+        // publicly in opp_revealed_hand and keeps it fixed in hand across opponent resampling.
+        let spec_ret = expansion_spec(vec![Instr::HealSlotAndDiscardAttachedEnergy {
+            seat: RelSeat::Actor,
+            filter: BoardFilter::Any,
+            return_to_hand: true,
+        }]);
+        let mut st_ret = ready_main_state(&spec_ret, 3);
+        attach_from_deck(&mut st_ret, &spec_ret, Seat::P0, 2, 0);
+        st_ret.board[0].damage = 50;
+        run_main_program(&mut st_ret, &spec_ret);
+        st_ret.apply_action(&spec_ret, Action::ChooseSlot { slot: 0 }).unwrap();
+        assert_eq!(st_ret.player_view(&spec_ret, Seat::P1).opp_revealed_hand, [CardDefId(2)]);
+        assert_opp_noninterference(&st_ret, &spec_ret, Seat::P1);
+        st_ret.verify_invariants().unwrap();
     }
 }
