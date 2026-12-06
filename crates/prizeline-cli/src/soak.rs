@@ -421,6 +421,17 @@ fn record_visible_defs(state: &MatchState, spec: &MatchSpec, seen: &mut [bool]) 
     }
 }
 
+fn should_check_noninterference(ep: u64, every: u64) -> bool {
+    if every == 0 {
+        return false;
+    }
+    if every.is_multiple_of(2) {
+        ep % every == ((ep / every) & 1)
+    } else {
+        ep.is_multiple_of(every)
+    }
+}
+
 fn run_episode(
     spec: &MatchSpec,
     seed: u64,
@@ -432,8 +443,8 @@ fn run_episode(
     let mut state = MatchState::new_initial(spec, seed, ep, first_seat);
     let mut step = state.advance(spec);
     let mut dec = 0u32;
-    let check_ni_this_game =
-        opts.noninterference_every > 0 && ep.is_multiple_of(opts.noninterference_every);
+    let mut ep_chance_steps = 0u64;
+    let check_ni_this_game = should_check_noninterference(ep, opts.noninterference_every);
 
     loop {
         match step {
@@ -468,12 +479,13 @@ fn run_episode(
                         seed,
                         ep,
                         RngDomain::DrawChoice,
-                        (u64::from(dec) << 16) ^ stats.chance_steps,
+                        (u64::from(dec) << 16) ^ ep_chance_steps,
                     ) % u64::from(outcomes)) as u16
                 };
                 step = state
                     .apply_chance(spec, idx)
                     .map_err(|e| format!("ep={ep} dec={dec} chance error: {e:?}"))?;
+                ep_chance_steps += 1;
                 stats.chance_steps += 1;
             }
             StepOutcome::Decision { .. } => {
@@ -688,5 +700,68 @@ mod tests {
             "every compiled standard def must be covered by corpus: {json}"
         );
         assert!(json.contains("\"games\":32"), "unexpected report: {json}");
+    }
+
+    #[test]
+    fn soak_is_thread_count_invariant_and_probes_both_opening_seats() {
+        let strip_timing = |report: &str| -> String {
+            let mut out = String::with_capacity(report.len());
+            for field in report.trim_matches(['{', '}']).split(',') {
+                if field.starts_with("\"threads\":")
+                    || field.starts_with("\"elapsed_s\":")
+                    || field.starts_with("\"games_s\":")
+                    || field.starts_with("\"dec_s\":")
+                {
+                    continue;
+                }
+                if !out.is_empty() {
+                    out.push(',');
+                }
+                out.push_str(field);
+            }
+            out
+        };
+        let run_with_threads = |threads: &str| {
+            let opts = Options::parse(
+                [
+                    "--corpus",
+                    "worlds2026",
+                    "--games",
+                    "64",
+                    "--threads",
+                    threads,
+                    "--seed",
+                    "20261206",
+                    "--decision-limit",
+                    "128",
+                    "--verify-every",
+                    "16",
+                    "--noninterference-every",
+                    "8",
+                ]
+                .into_iter()
+                .map(String::from),
+            )
+            .unwrap();
+            strip_timing(&execute(&opts).unwrap())
+        };
+        assert_eq!(run_with_threads("1"), run_with_threads("4"));
+
+        for every in [1u64, 2, 3, 4, 7, 1_000] {
+            let mut p0_probed = 0u64;
+            let mut p1_probed = 0u64;
+            for ep in 0..(every * 8) {
+                if should_check_noninterference(ep, every) {
+                    if ep & 1 == 0 {
+                        p0_probed += 1;
+                    } else {
+                        p1_probed += 1;
+                    }
+                }
+            }
+            assert_eq!(p0_probed, 4, "every={every} should probe P0 4 times");
+            assert_eq!(p1_probed, 4, "every={every} should probe P1 4 times");
+        }
+        assert!(!should_check_noninterference(0, 0));
     }
 }
