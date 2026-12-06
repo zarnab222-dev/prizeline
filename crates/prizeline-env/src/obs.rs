@@ -3,8 +3,9 @@
 //!
 //! Every row is derived from `MatchState::visible_card_refs` (redacted), public
 //! header accessors, and the chooser's own legal actions, so permuting cards
-//! hidden from the chooser cannot change a single output cell. `F1a` only ever
-//! carries anonymous hidden-zone counts (`card_id = 0`).
+//! hidden from the chooser cannot change a single output cell. `F1a` carries
+//! anonymous hidden-zone counts (`card_id = 0`), plus under the served snapshot
+//! belief the viewer's own looked-at cards a top-deck look returns to the deck.
 
 use prizeline_core::{
     Action, CardDefId, MAX_BOARD_SLOTS, MAX_CARDS, MatchSpec, MatchState, PromptKind, Seat,
@@ -40,6 +41,9 @@ pub mod rec {
     pub const WIDTH: usize = 14;
 }
 
+/// F5 row of the SELECTION token.
+const SELECTION_ROW: usize = 3;
+
 /// CTDE bag widths (`opp_hand[B, 60]`, `own_prizes[B, 6]`).
 pub const PRIV_HAND_WIDTH: usize = 60;
 pub const PRIV_PRIZE_WIDTH: usize = 6;
@@ -72,7 +76,8 @@ pub struct LiveMaskConfig {
     /// which eligible opponent discard id becomes unknown. Draw 1 is reserved
     /// (the reference transform does not consume it either).
     pub unknown_opponent_rate: (u32, u32),
-    /// Emit zero `F3` rows (observed served contract: `F3` family count is 0).
+    /// Emit zero `F3` rows. Off by default: the reference transform keeps every
+    /// body-attack row and only zeroes its cost-met column (a static-zero group).
     pub drop_f3: bool,
 }
 
@@ -85,7 +90,7 @@ impl Default for LiveMaskConfig {
             damage_budget: true,
             text_context_masks: [(3, 23), (12, 23), (20, 817)],
             unknown_opponent_rate: (79, 1659),
-            drop_f3: true,
+            drop_f3: false,
         }
     }
 }
@@ -122,9 +127,14 @@ pub struct SelectionFields {
     pub context: i32,
     /// External id of the effect source (`SelectEffectExtId`).
     pub effect: i32,
+    /// External id of the card the prompt is about (`SelectContextCard`). The
+    /// native encoder never emits one (`0`, invalid); the served transform
+    /// derives it from the effect source.
+    pub card: i32,
     pub valid_type: bool,
     pub valid_context: bool,
     pub valid_effect: bool,
+    pub valid_card: bool,
     pub remain_damage: i32,
     pub valid_remain_damage: bool,
 }
@@ -181,21 +191,36 @@ pub fn served_selection_mask(
     }
     let switch = entity && ctx == sc.switch;
     let promotion = switch || (entity && ctx == sc.promotion);
-    let origin = if switch && effect == 0 { inp.own_active_ext } else { effect };
+    // Origin: the effect source, else the context card, else (switch) the own Active.
+    let origin = if effect != 0 { effect } else { f.card };
+    let origin = if switch && origin == 0 { inp.own_active_ext } else { origin };
     let card_only = entity
         && (promotion || is_ov(origin, ov.card_only_reparent_ext_id) || fetch_attach(origin));
     if switch {
         f.context = sc.promotion;
         f.valid_context = true;
     }
+    // Entity prompts name their origin as both context card and effect; any other
+    // prompt without a context card borrows the effect source.
     if entity {
+        f.card = origin;
         f.effect = origin;
         f.valid_effect = origin != 0;
+    } else if prompt && f.card == 0 {
+        f.card = effect;
+    }
+    if prompt {
+        f.valid_card = f.card != 0;
     }
     let [pair_p, hide_p, act_p] = cfg.text_context_masks.map(ratio);
     let pair = f.effect != 0 && draw0 < pair_p;
     let hide_text_context = pair || draw0 >= hide_p;
     let drop_card = act || prize || (text && !pair);
+    // A card-only prompt keeps its context card and loses only the effect id.
+    if drop_card || setup {
+        f.card = 0;
+        f.valid_card = false;
+    }
     if drop_card || card_only || setup {
         f.effect = 0;
         f.valid_effect = false;
@@ -239,14 +264,19 @@ pub enum Cells {
 pub struct EncodedObs {
     /// Rows per family (`F5, F2, F1a, F1b, F4, F3`).
     pub counts: [u32; 6],
+    /// Sequence rows of the native layout this decision was derived from. The
+    /// served mask can only shrink it (dropped hidden buckets).
+    pub native_seq_rows: u32,
     /// Indexed by `ArrayId`.
     pub cells: Vec<Cells>,
 }
 
 impl EncodedObs {
-    /// Sequence length contribution (`F5 + F2 + F1a + F1b + F4`).
+    /// Sequence length contribution: the emitted `F5 + F2 + F1a + F1b + F4`
+    /// rows, never below the native layout's. The reference mask runs on a
+    /// batch already padded for the native rows and does not shrink it.
     pub fn seq_rows(&self) -> u32 {
-        self.counts[..5].iter().sum()
+        self.counts[..5].iter().sum::<u32>().max(self.native_seq_rows)
     }
 }
 
@@ -340,6 +370,15 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// Overwrite a field and its validity bit: an invalid field reads zero.
+    fn assign(&mut self, row: usize, field: S, v: f64, is_valid: bool) {
+        if let Some((arr, col, valid)) = self.schema.lookup[field as usize] {
+            self.put(arr, row, col as usize, if is_valid { v } else { 0.0 });
+            if let Some((varr, vcol)) = valid {
+                self.put(varr, row, vcol as usize, b(is_valid));
+            }
+        }
+    }
 }
 
 fn b(v: bool) -> f64 {
@@ -349,9 +388,8 @@ fn b(v: bool) -> f64 {
 struct OptionRows<'a> {
     bodies: Vec<(usize, &'a VisibleBoardSlotRefs)>,
     cards: Vec<CardRow>,
-    hidden: Vec<(i32, i32, u8, i32)>,
-    named_base: usize,
-    own_deck_total: u8,
+    /// `(zone, owner, count)` of the five anonymous hidden-zone buckets.
+    hidden: [(i32, i32, u8); 5],
     code: PromptCode,
     effect_ext: i32,
     f4: Vec<F4Row>,
@@ -369,7 +407,6 @@ fn board_row(rows: &[usize; MAX_BOARD_SLOTS], slot: usize) -> Option<RowRef> {
 fn option_rows<'a>(
     d: &crate::SchemaDescriptor,
     vocab: &VocabRemap,
-    masked: Option<LiveMaskConfig>,
     dv: &DecisionView<'_>,
     vis: &'a prizeline_core::VisibleCardRefs,
 ) -> OptionRows<'a> {
@@ -398,20 +435,6 @@ fn option_rows<'a>(
         d.prompt_codes[prompt as usize]
     };
     let effect_ext = vis.prompt_effect_source.map_or(0, |r| r.ext_id);
-    let snapshot = masked.is_some_and(|m| m.snapshot_belief);
-    // Snapshot recon directive: a top-deck look returns to the deck, so its
-    // cards become named own-deck rows (F1a) instead of looking rows (F1b).
-    let recon_ov = d.overrides.recon_directive_ext_id;
-    let recon = snapshot
-        && code.context == d.selection_contexts.recon_context
-        && recon_ov >= 0
-        && effect_ext != 0
-        && effect_ext == recon_ov
-        && vis.revealed_deck_owner.is_none()
-        && dv.map.options.iter().any(|c| {
-            matches!(c, AdapterChoice::Native(Action::ChooseCardDef { .. }))
-        });
-    let named_deck: &[VisibleCardRef] = if recon { &vis.own_revealed } else { &[] };
 
     // ---- F1b seen cards.
     let z = d.zone_codes;
@@ -428,10 +451,8 @@ fn option_rows<'a>(
         }
     };
     push_all(&vis.own_hand, CardSrc::OwnHand, z.hand, 0, None);
-    if !recon {
-        let look_owner = vis.revealed_deck_owner.map_or(0, rel);
-        push_all(&vis.own_revealed, CardSrc::OwnLooking, z.looking, look_owner, None);
-    }
+    let look_owner = vis.revealed_deck_owner.map_or(0, rel);
+    push_all(&vis.own_revealed, CardSrc::OwnLooking, z.looking, look_owner, None);
     push_all(&vis.opp_revealed_hand, CardSrc::OppHand, z.hand, 1, None);
     if let Some((r, owner)) = vis.stadium {
         push_all(&[r], CardSrc::Stadium, z.stadium, rel(owner), None);
@@ -448,24 +469,14 @@ fn option_rows<'a>(
     push_all(&vis.opp_lost, CardSrc::OppLost, z.discard, 1, None);
 
     // ---- F1a anonymous hidden-zone counts (cards already emitted elsewhere excluded).
-    // A full own-deck search shows the whole deck as LOOKING rows, so the snapshot
-    // collapses the viewer's anonymous deck count to zero.
-    let own_deck_shown = if snapshot && vis.revealed_deck_owner == Some(viewer) {
-        0
-    } else {
-        vis.own_deck_len
-    };
     let opp_hand_anon = vis.opp_hand_len.saturating_sub(vis.opp_revealed_hand.len() as u8);
-    // `(zone, owner, count, ext_id)`: five anonymous buckets, then named deck rows.
-    let mut hidden: Vec<(i32, i32, u8, i32)> = vec![
-        (z.deck, 0, own_deck_shown, 0),
-        (z.prizes, 0, vis.own_prizes_len, 0),
-        (z.hand, 1, opp_hand_anon, 0),
-        (z.deck, 1, vis.opp_deck_len, 0),
-        (z.prizes, 1, vis.opp_prizes_len, 0),
+    let hidden = [
+        (z.deck, 0, vis.own_deck_len),
+        (z.prizes, 0, vis.own_prizes_len),
+        (z.hand, 1, opp_hand_anon),
+        (z.deck, 1, vis.opp_deck_len),
+        (z.prizes, 1, vis.opp_prizes_len),
     ];
-    let named_base = hidden.len();
-    hidden.extend(named_deck.iter().map(|r| (z.deck, 0, 1, r.ext_id)));
     // ---- F4 options.
     let own_act = active_slot(viewer);
     let body_ref = |slot| board_row(&slot_row, slot);
@@ -576,18 +587,6 @@ fn option_rows<'a>(
                     src: body_ref(slot as usize),
                     ..F4Row::default()
                 },
-                Action::ChooseCardDef { def_id } if recon => {
-                    let src = named_deck.iter().position(|r| r.def_id == def_id).map(|k| RowRef {
-                        fam: Family::F1a,
-                        idx: named_base + k,
-                    });
-                    F4Row {
-                        ty: t.card,
-                        area: a.deck,
-                        src,
-                        ..F4Row::default()
-                    }
-                }
                 Action::ChooseCardDef { def_id } => {
                     let own = |s: CardSrc| {
                         matches!(s, CardSrc::Energy(slot)
@@ -668,13 +667,150 @@ fn option_rows<'a>(
         bodies,
         cards,
         hidden,
-        named_base,
-        own_deck_total: own_deck_shown.saturating_add(named_deck.len() as u8),
         code,
         effect_ext,
         f4,
         slot_row,
     }
+}
+
+/// One emitted F1a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HiddenRow {
+    zone: i32,
+    owner: i32,
+    count: i32,
+    ext_id: i32,
+    /// Native bucket index of an anonymous count row (`None`: a named card).
+    bucket: Option<usize>,
+    evidence: bool,
+}
+
+/// Emitted F1a / F1b rows plus the native-row -> emitted-row maps that every
+/// row reference is rebased through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RowPlan {
+    hidden: Vec<HiddenRow>,
+    /// Emitted F1b rows, as native card-row indices.
+    seen: Vec<usize>,
+    /// Emitted F1a index of each native bucket. A dropped bucket resolves to
+    /// the last kept row before it, or `-1` (the row preceding F1a) if none.
+    hidden_at: [i64; 5],
+    /// Emitted `(family, index)` of each native card row.
+    seen_at: Vec<(Family, usize)>,
+}
+
+impl RowPlan {
+    /// Absolute token row of a native row reference, given the emitted
+    /// per-family row offsets.
+    fn token_row(&self, offset: &[i64; 6], r: RowRef) -> i64 {
+        match r.fam {
+            Family::F1a => offset[Family::F1a as usize] + self.hidden_at[r.idx],
+            Family::F1b => {
+                let (fam, idx) = self.seen_at[r.idx];
+                offset[fam as usize] + idx as i64
+            }
+            fam => offset[fam as usize] + r.idx as i64,
+        }
+    }
+
+    /// Native layout: all five buckets, every card row, identity maps.
+    fn native(hidden: &[(i32, i32, u8); 5], n_cards: usize) -> Self {
+        Self {
+            hidden: hidden
+                .iter()
+                .enumerate()
+                .map(|(i, &(zone, owner, count))| HiddenRow {
+                    zone,
+                    owner,
+                    count: i32::from(count),
+                    ext_id: 0,
+                    bucket: Some(i),
+                    evidence: false,
+                })
+                .collect(),
+            seen: (0..n_cards).collect(),
+            hidden_at: [0, 1, 2, 3, 4],
+            seen_at: (0..n_cards).map(|i| (Family::F1b, i)).collect(),
+        }
+    }
+
+    /// Served snapshot-belief layout over the native rows: empty buckets are
+    /// dropped and the survivors become evidence-backed anonymous counts. On a
+    /// top-deck look (`to_deck[i]` marks the viewer's own looking rows) those
+    /// cards leave F1b and follow the buckets as named own-deck rows.
+    fn snapshot(hidden: &[(i32, i32, u8); 5], card_ext: &[i32], to_deck: &[bool], deck_zone: i32) -> Self {
+        let mut plan = Self {
+            hidden: Vec::with_capacity(hidden.len() + card_ext.len()),
+            seen: Vec::with_capacity(card_ext.len()),
+            hidden_at: [-1; 5],
+            seen_at: Vec::with_capacity(card_ext.len()),
+        };
+        for (i, &(zone, owner, count)) in hidden.iter().enumerate() {
+            if count > 0 {
+                plan.hidden.push(HiddenRow {
+                    zone,
+                    owner,
+                    count: i32::from(count),
+                    ext_id: 0,
+                    bucket: Some(i),
+                    evidence: true,
+                });
+            }
+            plan.hidden_at[i] = plan.hidden.len() as i64 - 1;
+        }
+        for (i, (&ext_id, &named)) in card_ext.iter().zip(to_deck).enumerate() {
+            if named {
+                plan.seen_at.push((Family::F1a, plan.hidden.len()));
+                plan.hidden.push(HiddenRow {
+                    zone: deck_zone,
+                    owner: 0,
+                    count: 1,
+                    ext_id,
+                    bucket: None,
+                    evidence: true,
+                });
+            } else {
+                plan.seen_at.push((Family::F1b, plan.seen.len()));
+                plan.seen.push(i);
+            }
+        }
+        plan
+    }
+}
+
+/// Served snapshot belief over one decision's native rows. A top-deck look of
+/// the recon directive (some option offers one of the viewer's own looking
+/// cards) returns those cards to the deck: their options move to the deck area
+/// and the rows become named own-deck cards. The reference also adjusts two
+/// numeric cells this schema names no field for (the selection's looking count
+/// and the turn state's own-deck size); those stay native.
+fn snapshot_plan(
+    d: &crate::SchemaDescriptor,
+    code: PromptCode,
+    effect_ext: i32,
+    hidden: &[(i32, i32, u8); 5],
+    cards: &[CardRow],
+    f4: &mut [F4Row],
+) -> RowPlan {
+    let own_looking = |c: &CardRow| c.zone == d.zone_codes.looking && c.owner == 0;
+    let offered = |r: &RowRef| r.fam == Family::F1b && own_looking(&cards[r.idx]);
+    let recon_ov = d.overrides.recon_directive_ext_id;
+    let top_look = code.context == d.selection_contexts.recon_context
+        && recon_ov >= 0
+        && effect_ext != 0
+        && effect_ext == recon_ov
+        && f4.iter().any(|r| r.src.iter().chain(&r.tgt).any(offered));
+    if top_look {
+        for r in f4.iter_mut() {
+            if r.src.as_ref().is_some_and(offered) {
+                r.area = d.area_codes.deck;
+            }
+        }
+    }
+    let card_ext: Vec<i32> = cards.iter().map(|c| c.r.ext_id).collect();
+    let to_deck: Vec<bool> = cards.iter().map(|c| top_look && own_looking(c)).collect();
+    RowPlan::snapshot(hidden, &card_ext, &to_deck, d.zone_codes.deck)
 }
 
 /// One adapter column in public area-relative coordinates.
@@ -694,7 +830,7 @@ pub(crate) fn legal_options(
     dv: &DecisionView<'_>,
 ) -> Vec<LegalOption> {
     let vis = dv.st.visible_card_refs(dv.spec, dv.viewer, dv.ext);
-    let rows = option_rows(d, vocab, None, dv, &vis);
+    let rows = option_rows(d, vocab, dv, &vis);
     let body = |i: usize| {
         let slot = rows.bodies[i].0;
         let local = slot - active_slot(prizeline_core::state::slot_owner(slot));
@@ -773,19 +909,22 @@ pub(crate) fn encode_decision(
         bodies,
         cards,
         hidden,
-        named_base,
-        own_deck_total,
         code,
         effect_ext,
-        f4,
+        mut f4,
         slot_row,
-    } = option_rows(d, vocab, masked, dv, &vis);
+    } = option_rows(d, vocab, dv, &vis);
     let z = d.zone_codes;
     let a = d.area_codes;
     let t = d.f4_types;
     let own_act = active_slot(viewer);
-    let snapshot = masked.is_some_and(|m| m.snapshot_belief);
     let body_ref = |slot| board_row(&slot_row, slot);
+
+    let plan = if masked.is_some_and(|m| m.snapshot_belief) {
+        snapshot_plan(d, code, effect_ext, &hidden, &cards, &mut f4)
+    } else {
+        RowPlan::native(&hidden, cards.len())
+    };
 
     // ---- F3 body attacks.
     struct AtkRow {
@@ -830,18 +969,18 @@ pub(crate) fn encode_decision(
     let counts = [
         f5_tokens.len() as u32,
         bodies.len() as u32,
-        hidden.len() as u32,
-        cards.len() as u32,
+        plan.hidden.len() as u32,
+        plan.seen.len() as u32,
         f4.len() as u32,
         f3.len() as u32,
     ];
-    let mut offset = [0usize; 6];
-    let mut acc = 0usize;
+    let mut offset = [0i64; 6];
+    let mut acc = 0i64;
     for fam in d.token_family_order {
         offset[fam as usize] = acc;
-        acc += counts[fam as usize] as usize;
+        acc += i64::from(counts[fam as usize]);
     }
-    let abs = |r: Option<RowRef>| r.map_or(-1.0, |r| (offset[r.fam as usize] + r.idx) as f64);
+    let abs = |r: Option<RowRef>| r.map_or(-1.0, |r| plan.token_row(&offset, r) as f64);
 
     let mut w = Writer::new(schema, &counts);
 
@@ -919,22 +1058,25 @@ pub(crate) fn encode_decision(
     }
 
     // F1a.
-    for (i, &(zone, owner, count, ext_id)) in hidden.iter().enumerate() {
-        w.set(i, S::F1aCardId, f64::from(ext_id));
+    for (i, h) in plan.hidden.iter().enumerate() {
+        w.set(i, S::F1aCardId, f64::from(h.ext_id));
         w.set(i, S::F1aParentRow, -1.0);
-        w.set(i, S::F1aZone, f64::from(zone));
-        w.set(i, S::F1aOwner, f64::from(owner));
-        w.set(i, S::F1aMultiplicity, f64::from(count));
-        w.set(i, S::F1aEvidenceBacked, b(snapshot || i >= named_base));
+        w.set(i, S::F1aZone, f64::from(h.zone));
+        w.set(i, S::F1aOwner, f64::from(h.owner));
+        w.set(i, S::F1aMultiplicity, f64::from(h.count));
+        w.set(i, S::F1aEvidenceBacked, b(h.evidence));
         w.set(i, S::F1aDeckPosition, 0.0);
-        w.set(i, S::F1aSegmentPos, i as f64);
-        w.set(i, S::F1aSegmentSize, f64::from(count));
+        // Segment fields describe the native bucket; a named card has none.
+        if let Some(bucket) = h.bucket {
+            w.set(i, S::F1aSegmentPos, bucket as f64);
+            w.set(i, S::F1aSegmentSize, f64::from(h.count));
+        }
     }
 
     // F1b.
     // Unknown-id eligibility: live opponent discard-zone rows with a known id.
     let mut opp_discard_rows: Vec<usize> = Vec::new();
-    for (i, c) in cards.iter().enumerate() {
+    for (i, c) in plan.seen.iter().map(|&k| &cards[k]).enumerate() {
         let meta = vocab.meta(c.r.def_id);
         w.set(i, S::F1bCardId, f64::from(c.r.ext_id));
         w.set(i, S::F1bParentRow, abs(c.parent.map(|idx| RowRef { fam: Family::F2, idx })));
@@ -991,27 +1133,18 @@ pub(crate) fn encode_decision(
         w.set(i, S::F5Owner, f64::from(owner));
     }
     let remain = st.prompt_remaining_damage_counters(spec);
-    let mut sel = SelectionFields {
+    let sel = SelectionFields {
         select_type: code.select_type,
         context: code.context,
         effect: effect_ext,
+        card: 0,
         valid_type: true,
         valid_context: true,
         valid_effect: effect_ext != 0,
+        valid_card: false,
         remain_damage: remain.map_or(0, i32::from),
         valid_remain_damage: remain.is_some(),
     };
-    if let Some(m) = masked {
-        let inputs = SelectionInputs {
-            has_prize_option: f4.iter().any(|r| r.area == a.prize),
-            has_attach_option: f4.iter().any(|r| r.ty == t.attach),
-            own_active_ext: vis.board[own_act]
-                .as_ref()
-                .and_then(|b| b.root)
-                .map_or(0, |r| r.ext_id),
-        };
-        served_selection_mask(&m, d, draws[0], &inputs, &mut sel);
-    }
     let flags = st.seat_flags(viewer);
     let bench_count = |seat: Seat| {
         (0..st.bench_limit(seat) as usize)
@@ -1041,7 +1174,7 @@ pub(crate) fn encode_decision(
         w.set(r, S::StadiumExtId, f64::from(stadium.ext_id));
     }
     // SELECTION.
-    let r = 3;
+    let r = SELECTION_ROW;
     for (field, v, valid) in [
         (S::SelectType, sel.select_type, sel.valid_type),
         (S::SelectContext, sel.context, sel.valid_context),
@@ -1068,7 +1201,7 @@ pub(crate) fn encode_decision(
             5,
             viewer,
             vis.own_hand.len(),
-            own_deck_total,
+            vis.own_deck_len,
             vis.own_discard.len(),
             vis.own_lost.len(),
             vis.own_prizes_len,
@@ -1105,13 +1238,9 @@ pub(crate) fn encode_decision(
         }
     }
 
-    // ---- Served live-mask stochastic + static transforms.
+    // ---- Served live mask, in the reference transform's order: static zeroes,
+    // then the selection rewrite, then the unknown-opponent-id pick.
     if let Some(m) = masked {
-        if let Some(k) =
-            served_unknown_pick(m.unknown_opponent_rate, draws[2], draws[3], opp_discard_rows.len())
-        {
-            w.set(opp_discard_rows[k], S::F1bCardId, 0.0);
-        }
         for g in &d.static_zero_groups {
             if m.mask_flags & g.mask_flag == 0 {
                 continue;
@@ -1128,10 +1257,35 @@ pub(crate) fn encode_decision(
                 }
             }
         }
+        let inputs = SelectionInputs {
+            has_prize_option: f4.iter().any(|r| r.area == a.prize),
+            has_attach_option: f4.iter().any(|r| r.ty == t.attach),
+            own_active_ext: vis.board[own_act]
+                .as_ref()
+                .and_then(|b| b.root)
+                .map_or(0, |r| r.ext_id),
+        };
+        let mut sel = sel;
+        served_selection_mask(&m, d, draws[0], &inputs, &mut sel);
+        for (field, v, valid) in [
+            (S::SelectType, sel.select_type, sel.valid_type),
+            (S::SelectContext, sel.context, sel.valid_context),
+            (S::SelectContextCard, sel.card, sel.valid_card),
+            (S::SelectEffectExtId, sel.effect, sel.valid_effect),
+            (S::RemainDamageCounter, sel.remain_damage, sel.valid_remain_damage),
+        ] {
+            w.assign(SELECTION_ROW, field, f64::from(v), valid);
+        }
+        if let Some(k) =
+            served_unknown_pick(m.unknown_opponent_rate, draws[2], draws[3], opp_discard_rows.len())
+        {
+            w.set(opp_discard_rows[k], S::F1bCardId, 0.0);
+        }
     }
 
     EncodedObs {
         counts,
+        native_seq_rows: (f5_tokens.len() + bodies.len() + hidden.len() + cards.len() + f4.len()) as u32,
         cells: w.cells,
     }
 }
@@ -1798,6 +1952,8 @@ mod tests {
         desc.overrides.card_only_reparent_ext_id = 902;
         let cfg = LiveMaskConfig::default();
         let mut h = Fnv(0xCBF2_9CE4_8422_2325);
+        let mut card = Fnv(0xCBF2_9CE4_8422_2325);
+        let mut cards_kept = 0;
         let mut n = 0;
         for ty in [0, 3, 8, 9] {
             for ctx in [0, 1, 2, 3, 4, 7, 14, 16, 21] {
@@ -1815,6 +1971,7 @@ mod tests {
                                         valid_effect: eff != 0,
                                         remain_damage: rem.unwrap_or(0),
                                         valid_remain_damage: rem.is_some(),
+                                        ..SelectionFields::default()
                                     };
                                     let inputs = SelectionInputs {
                                         has_prize_option: prize,
@@ -1834,6 +1991,9 @@ mod tests {
                                     ] {
                                         h.eat(i64::from(v));
                                     }
+                                    card.eat(i64::from(f.card));
+                                    card.eat(i64::from(f.valid_card));
+                                    cards_kept += usize::from(f.card != 0);
                                     n += 1;
                                 }
                             }
@@ -1844,6 +2004,226 @@ mod tests {
         }
         assert_eq!(n, 6912);
         assert_eq!(h.0, 0xcf25_ce42_4747_1b75, "selection transform diverged from reference");
+        // Context card id and validity of the same rows, digested the same way.
+        assert_eq!(cards_kept, 1032);
+        assert_eq!(card.0, 0x3e75_9434_e210_9785, "context card diverged from reference");
+    }
+
+    /// Context-card outcomes of the reference transform on single grid rows
+    /// (synthetic override ids 901 / 902, own Active id 777).
+    #[test]
+    fn served_selection_mask_derives_the_context_card() {
+        let mut desc = crate::schema::SchemaDescriptor::reference_v4();
+        desc.overrides.energy_fetch_attach_ext_id = 901;
+        desc.overrides.card_only_reparent_ext_id = 902;
+        let cfg = LiveMaskConfig::default();
+        let run = |ty, ctx, eff, attach, d0| {
+            let mut f = SelectionFields {
+                select_type: ty,
+                context: ctx,
+                effect: eff,
+                valid_type: true,
+                valid_context: true,
+                valid_effect: eff != 0,
+                ..SelectionFields::default()
+            };
+            let inputs = SelectionInputs {
+                has_attach_option: attach,
+                own_active_ext: 777,
+                ..SelectionInputs::default()
+            };
+            served_selection_mask(&cfg, &desc, d0, &inputs, &mut f);
+            (f.card, f.valid_card, f.effect, f.valid_effect)
+        };
+        // Entity prompt: the effect source names both the card and the effect.
+        assert_eq!(run(3, 13, 555, false, 0.3), (555, true, 555, true));
+        // Card-only prompts keep the card and lose the effect: attach-target of
+        // the fetch-attach override, the reparent override, and promotion.
+        assert_eq!(run(3, 21, 901, true, 0.3), (901, true, 0, false));
+        assert_eq!(run(3, 4, 902, false, 0.3), (902, true, 0, false));
+        // A switch without an effect source names the own Active.
+        assert_eq!(run(3, 3, 0, false, 0.3), (777, true, 0, false));
+        // Damage allocation is not an entity prompt: the card borrows the effect.
+        assert_eq!(run(3, 14, 555, false, 0.3), (555, true, 555, true));
+        // Text prompt: card and effect survive together below the pair threshold only.
+        assert_eq!(run(8, 7, 555, false, 0.1), (555, true, 555, true));
+        assert_eq!(run(8, 7, 555, false, 0.3), (0, false, 0, false));
+        // Action prompts never carry a card.
+        assert_eq!(run(0, 0, 555, false, 0.3), (0, false, 0, false));
+        // No origin at all: nothing to name.
+        assert_eq!(run(3, 13, 0, false, 0.3), (0, false, 0, false));
+    }
+
+    fn card_row(zone: i32, owner: i32, ext_id: i32) -> CardRow {
+        CardRow {
+            r: VisibleCardRef {
+                def_id: CardDefId(0),
+                ext_id,
+            },
+            src: CardSrc::OwnHand,
+            zone,
+            owner,
+            parent: None,
+        }
+    }
+
+    fn option(area: i32, src: (Family, usize), tgt: Option<(Family, usize)>) -> F4Row {
+        let row = |(fam, idx)| RowRef { fam, idx };
+        F4Row {
+            ty: 3,
+            area,
+            src: Some(row(src)),
+            tgt: tgt.map(row),
+            ..F4Row::default()
+        }
+    }
+
+    /// `(F1a rows as (ext id, zone, owner, count), F1b ext ids, F4 (src, tgt)
+    /// token rows, F4 areas)` of a snapshot plan over 9 F5 rows and `n_f2` bodies.
+    #[allow(clippy::type_complexity)]
+    fn planned(
+        desc: &crate::schema::SchemaDescriptor,
+        n_f2: i64,
+        context: i32,
+        effect_ext: i32,
+        buckets: [u8; 5],
+        cards: &[CardRow],
+        mut f4: Vec<F4Row>,
+    ) -> (Vec<(i32, i32, i32, i32)>, Vec<i32>, Vec<(i64, i64)>, Vec<i32>) {
+        let z = desc.zone_codes;
+        let zones = [(z.deck, 0), (z.prizes, 0), (z.hand, 1), (z.deck, 1), (z.prizes, 1)];
+        let hidden: [(i32, i32, u8); 5] = std::array::from_fn(|i| (zones[i].0, zones[i].1, buckets[i]));
+        let code = PromptCode {
+            select_type: 4,
+            context,
+        };
+        let plan = snapshot_plan(desc, code, effect_ext, &hidden, cards, &mut f4);
+        assert!(plan.hidden.iter().all(|h| h.evidence), "snapshot rows are evidence-backed");
+        let n_f1a = plan.hidden.len() as i64;
+        let n_f1b = plan.seen.len() as i64;
+        let offset = [0, 9, 9 + n_f2, 9 + n_f2 + n_f1a, 9 + n_f2 + n_f1a + n_f1b, 0];
+        let at = |r: Option<RowRef>| r.map_or(-1, |r| plan.token_row(&offset, r));
+        (
+            plan.hidden.iter().map(|h| (h.ext_id, h.zone, h.owner, h.count)).collect(),
+            plan.seen.iter().map(|&k| cards[k].r.ext_id).collect(),
+            f4.iter().map(|r| (at(r.src), at(r.tgt))).collect(),
+            f4.iter().map(|r| r.area).collect(),
+        )
+    }
+
+    /// Reference vectors: the trainer's snapshot transform run on the same
+    /// synthetic native rows (recon directive id 901 here).
+    #[test]
+    fn snapshot_plan_matches_reference_vectors() {
+        use Family::{F1a, F1b, F2};
+        let mut desc = crate::schema::SchemaDescriptor::reference_v4();
+        desc.overrides.recon_directive_ext_id = 901;
+        let (z, a) = (desc.zone_codes, desc.area_codes);
+        let recon = desc.selection_contexts.recon_context;
+
+        // Empty buckets are dropped. A reference to a dropped bucket lands on the
+        // last kept row before it, or on the row preceding F1a when there is none.
+        let cards = [
+            card_row(z.hand, 0, 501),
+            card_row(z.hand, 0, 502),
+            card_row(z.discard, 1, 503),
+            card_row(z.discard, 1, 504),
+        ];
+        let f4 = vec![
+            option(a.hand, (F1b, 0), None),
+            option(a.hand, (F1b, 1), Some((F2, 1))),
+            option(a.prize, (F1a, 1), None),
+            option(a.deck, (F1a, 0), None),
+            option(a.hand, (F1a, 2), None),
+            option(a.deck, (F1a, 4), Some((F1b, 3))),
+        ];
+        let (f1a, f1b, refs, areas) = planned(&desc, 2, 22, 555, [0, 6, 0, 38, 6], &cards, f4);
+        assert_eq!(f1a, [(0, z.prizes, 0, 6), (0, z.deck, 1, 38), (0, z.prizes, 1, 6)]);
+        assert_eq!(f1b, [501, 502, 503, 504]);
+        assert_eq!(refs, [(14, -1), (15, 10), (11, -1), (10, -1), (11, -1), (13, 17)]);
+        assert_eq!(areas, [a.hand, a.hand, a.prize, a.deck, a.hand, a.deck]);
+
+        // Top-deck look: own looking cards become named own-deck rows after the
+        // buckets, their options move to the deck area, the opponent-owned
+        // looking card stays.
+        let look_cards = || {
+            vec![
+                card_row(z.hand, 0, 501),
+                card_row(z.looking, 0, 502),
+                card_row(z.looking, 0, 503),
+                card_row(z.discard, 1, 504),
+                card_row(z.looking, 0, 505),
+                card_row(z.looking, 1, 506),
+            ]
+        };
+        let cards = look_cards();
+        let f4 = || {
+            vec![
+                option(a.trash, (F1b, 1), None),
+                option(a.trash, (F1b, 4), None),
+                option(a.trash, (F1b, 2), Some((F2, 0))),
+                option(a.hand, (F1b, 0), None),
+                option(a.trash, (F1b, 5), None),
+                option(a.trash, (F1b, 3), Some((F1b, 4))),
+                option(a.prize, (F1a, 1), None),
+            ]
+        };
+        let buckets = [
+            (0, z.deck, 0, 40),
+            (0, z.prizes, 0, 6),
+            (0, z.hand, 1, 5),
+            (0, z.deck, 1, 38),
+            (0, z.prizes, 1, 6),
+        ];
+        let named = [(502, z.deck, 0, 1), (503, z.deck, 0, 1), (505, z.deck, 0, 1)];
+        let (f1a, f1b, refs, areas) = planned(&desc, 1, recon, 901, [40, 6, 5, 38, 6], &cards, f4());
+        assert_eq!(f1a, [&buckets[..], &named[..]].concat());
+        assert_eq!(f1b, [501, 504, 506]);
+        assert_eq!(refs, [(15, -1), (17, -1), (16, 9), (18, -1), (20, -1), (19, 17), (11, -1)]);
+        assert_eq!(areas, [a.deck, a.deck, a.deck, a.hand, a.trash, a.trash, a.prize]);
+
+        // Same prompt from another effect source: nothing moves.
+        let unmoved = (
+            buckets.to_vec(),
+            vec![501, 502, 503, 504, 505, 506],
+            vec![(16, -1), (19, -1), (17, 9), (15, -1), (20, -1), (18, 19), (11, -1)],
+            vec![a.trash, a.trash, a.trash, a.hand, a.trash, a.trash, a.prize],
+        );
+        assert_eq!(planned(&desc, 1, recon, 555, [40, 6, 5, 38, 6], &cards, f4()), unmoved);
+        // Same effect source under another prompt context: nothing moves.
+        assert_eq!(planned(&desc, 1, 22, 901, [40, 6, 5, 38, 6], &cards, f4()), unmoved);
+
+        // Recon directive, but no option offers an own looking card: nothing moves.
+        let none_offered = vec![option(a.hand, (F1b, 0), None), option(a.trash, (F1b, 5), None)];
+        let (f1a, f1b, refs, _) = planned(&desc, 1, recon, 901, [40, 6, 5, 38, 6], &cards, none_offered);
+        assert_eq!((f1a.len(), f1b.len()), (5, 6));
+        assert_eq!(refs, [(15, -1), (20, -1)]);
+
+        // A looking card offered only as a target still triggers the look, and
+        // only source references change the option area.
+        let as_target = vec![option(a.hand, (F1b, 0), Some((F1b, 2)))];
+        let (f1a, f1b, refs, areas) = planned(&desc, 1, recon, 901, [40, 6, 5, 38, 6], &cards, as_target);
+        assert_eq!((f1a.len(), f1b), (8, vec![501, 504, 506]));
+        assert_eq!((refs, areas), (vec![(18, 16)], vec![a.hand]));
+
+        // Look with empty buckets: named rows follow the kept buckets.
+        let mut more = look_cards();
+        more.extend((0..3).map(|_| card_row(z.hand, 0, 507)));
+        let (f1a, f1b, refs, _) = planned(&desc, 1, recon, 901, [0, 6, 0, 38, 6], &more, f4());
+        assert_eq!(f1a, [&[buckets[1], buckets[3], buckets[4]][..], &named[..]].concat());
+        assert_eq!(f1b, [501, 504, 506, 507, 507, 507]);
+        assert_eq!(refs, [(13, -1), (15, -1), (14, 9), (16, -1), (18, -1), (17, 15), (10, -1)]);
+    }
+
+    #[test]
+    fn native_row_plan_is_the_identity() {
+        let plan = RowPlan::native(&[(2, 0, 40), (4, 0, 0), (1, 1, 5), (2, 1, 0), (4, 1, 6)], 3);
+        assert_eq!(plan.hidden.len(), 5, "native keeps empty buckets");
+        assert!(plan.hidden.iter().all(|h| !h.evidence && h.ext_id == 0));
+        assert_eq!(plan.seen, [0, 1, 2]);
+        let offset = [0, 9, 11, 16, 19, 0];
+        let at = |fam, idx| plan.token_row(&offset, RowRef { fam, idx });
+        assert_eq!((at(Family::F1a, 3), at(Family::F1b, 2), at(Family::F2, 1)), (14, 18, 10));
     }
 
     #[test]
@@ -1860,6 +2240,7 @@ mod tests {
                 valid_effect: eff != 0,
                 remain_damage: rem.unwrap_or(0),
                 valid_remain_damage: rem.is_some(),
+                ..SelectionFields::default()
             };
             served_selection_mask(&cfg, &desc, d0, &SelectionInputs::default(), &mut f);
             f

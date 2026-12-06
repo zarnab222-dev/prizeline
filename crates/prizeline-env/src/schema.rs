@@ -351,6 +351,10 @@ semantic_fields! {
     F3AttackOrdinal => F3Int32;
     F3ParentRow => F3Int16;
     F3CostMet => F3Int8;
+    // Appended after the M1b table: a field's position is its wire id, so new
+    // fields only ever go here.
+    // SELECTION context-card id. Written by the served live mask only.
+    SelectContextCard => F5Id, F5IdValid;
 }
 
 /// `zone` column codes for `f1a/f1b/f2` rows.
@@ -833,6 +837,10 @@ impl ResolvedSchema {
                 .flatten();
             lookup[s.semantic_field as usize] = Some((s.array_id, s.col_idx, valid));
         }
+        let card = SemanticField::SelectContextCard as usize;
+        if lookup[card].is_none() {
+            lookup[card] = inferred_context_card(&desc, &lookup);
+        }
         Ok(Self { desc, lookup })
     }
 
@@ -842,9 +850,75 @@ impl ResolvedSchema {
     }
 }
 
+/// Placement of `SelectContextCard` for a descriptor that predates the field.
+/// The trainer's SELECTION id row is exactly type, context, context card, and
+/// effect, so when the three mapped ids sit in `F5Id` and leave one column
+/// free, that column (and its mirrored validity bit) is the context card. Any
+/// other shape stays unmapped.
+fn inferred_context_card(desc: &SchemaDescriptor, lookup: &[Option<FieldLoc>]) -> Option<FieldLoc> {
+    let width = desc.array_widths[ArrayId::F5Id as usize];
+    let mut free = vec![true; width as usize];
+    for field in [
+        SemanticField::SelectType,
+        SemanticField::SelectContext,
+        SemanticField::SelectEffectExtId,
+    ] {
+        match lookup[field as usize] {
+            Some((ArrayId::F5Id, col, _)) => free[col as usize] = false,
+            _ => return None,
+        }
+    }
+    let mut cols = (0..width).filter(|&c| free[c as usize]);
+    let (col, None) = (cols.next()?, cols.next()) else {
+        return None;
+    };
+    (col < desc.array_widths[ArrayId::F5IdValid as usize])
+        .then_some((ArrayId::F5Id, col, Some((ArrayId::F5IdValid, col))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A descriptor without a `SelectContextCard` slot gets the one free id
+    /// column of the SELECTION row. An explicit slot, an ambiguous row, or ids
+    /// outside `F5Id` are left alone.
+    #[test]
+    fn context_card_slot_is_inferred_only_from_a_single_free_selection_id_column() {
+        use SemanticField as S;
+        let loc = |d: SchemaDescriptor| {
+            ResolvedSchema::new(d).expect("valid").lookup[S::SelectContextCard as usize]
+        };
+        let trainer_ids = |d: &mut SchemaDescriptor, effect_col: u16| {
+            d.field_slots.retain(|s| s.semantic_field != S::SelectContextCard);
+            for (field, col) in [(S::SelectType, 0), (S::SelectContext, 1), (S::SelectEffectExtId, effect_col)] {
+                let slot = d
+                    .field_slots
+                    .iter_mut()
+                    .find(|s| s.semantic_field == field)
+                    .expect("placed");
+                (slot.array_id, slot.col_idx, slot.valid_col_idx) = (ArrayId::F5Id, col, col as i16);
+            }
+        };
+        let reference = SchemaDescriptor::reference_v4();
+        assert_eq!(loc(reference.clone()), Some((ArrayId::F5Id, 2, Some((ArrayId::F5IdValid, 2)))));
+
+        let mut d = reference.clone();
+        trainer_ids(&mut d, 3);
+        assert_eq!(loc(d.clone()), Some((ArrayId::F5Id, 2, Some((ArrayId::F5IdValid, 2)))));
+        trainer_ids(&mut d, 2);
+        assert_eq!(loc(d.clone()), Some((ArrayId::F5Id, 3, Some((ArrayId::F5IdValid, 3)))));
+
+        // Two free columns: ambiguous.
+        d.array_widths[ArrayId::F5Id as usize] = 5;
+        d.array_widths[ArrayId::F5IdValid as usize] = 5;
+        assert_eq!(loc(d), None);
+
+        // Reference placement keeps type and context in `F5Num`: nothing to infer.
+        let mut d = reference;
+        d.field_slots.retain(|s| s.semantic_field != S::SelectContextCard);
+        assert_eq!(loc(d), None);
+    }
 
     #[test]
     fn reference_schema_is_valid_and_fits_reference_widths() {

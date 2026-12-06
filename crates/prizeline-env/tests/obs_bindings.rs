@@ -377,6 +377,19 @@ fn f4_confirm_trigger_uses_yes_no_types_and_reports_effect_source() {
         f64::from(card(FX_BASIC_DRAWER).1)
     );
     assert_eq!(valid(&p, &o, S::SelectEffectExtId, sel), 1.0);
+    // The native row names no context card. The served mask names the effect
+    // source as both card and effect and hides this entity prompt's context.
+    assert_eq!(cell(&p, &o, S::SelectContextCard, sel), 0.0);
+    assert_eq!(valid(&p, &o, S::SelectContextCard, sel), 0.0);
+    assert_eq!(valid(&p, &o, S::SelectContext, sel), 1.0);
+    let p = packer(&pool, ObsMode::ServedLiveMasked(LiveMaskConfig::default()));
+    let o = encode(&p, &spec, &st, &ext);
+    for field in [S::SelectContextCard, S::SelectEffectExtId] {
+        assert_eq!(cell(&p, &o, field, sel), f64::from(card(FX_BASIC_DRAWER).1), "{field:?}");
+        assert_eq!(valid(&p, &o, field, sel), 1.0, "{field:?}");
+    }
+    assert_eq!(cell(&p, &o, S::SelectContext, sel), 0.0);
+    assert_eq!(valid(&p, &o, S::SelectContext, sel), 0.0);
 }
 
 #[test]
@@ -442,8 +455,27 @@ fn f1a_counts_exclude_emitted_cards_and_looking_rows_carry_owner() {
                 let viewer = game.st.chooser();
                 let vis = game.st.visible_card_refs(&game.spec, viewer, &game.ext);
                 let o = encode(&p, &game.spec, &game.st, &game.ext);
-                // F1a row 2 = opponent hand bucket.
-                let anon = cell(&p, &o, S::F1aMultiplicity, 2) as usize;
+                // Anonymous count of a hidden bucket. The served mask drops empty
+                // buckets, so rows are found by zone and owner, never by position.
+                let n1a = o.counts[Family::F1a as usize] as usize;
+                let bucket = |zone: i32, owner: f64| {
+                    let rows: Vec<usize> = (0..n1a)
+                        .filter(|&r| {
+                            cell(&p, &o, S::F1aZone, r) == f64::from(zone)
+                                && cell(&p, &o, S::F1aOwner, r) == owner
+                        })
+                        .collect();
+                    assert!(rows.len() <= 1, "one row per hidden bucket");
+                    rows.first().map_or(0, |&r| cell(&p, &o, S::F1aMultiplicity, r) as usize)
+                };
+                if matches!(mode, ObsMode::ServedLiveMasked(_)) {
+                    for r in 0..n1a {
+                        assert!(cell(&p, &o, S::F1aMultiplicity, r) > 0.0, "empty bucket emitted");
+                    }
+                } else {
+                    assert_eq!(n1a, 5, "native keeps all five buckets");
+                }
+                let anon = bucket(d.zone_codes.hand, 1.0);
                 let n1b = o.counts[Family::F1b as usize] as usize;
                 let opp_hand_rows = (0..n1b)
                     .filter(|&r| {
@@ -465,24 +497,9 @@ fn f1a_counts_exclude_emitted_cards_and_looking_rows_carry_owner() {
                         assert_eq!(cell(&p, &o, S::F1bOwner, r), want_owner);
                     }
                 }
-                if vis.revealed_deck_owner == Some(viewer)
-                    && matches!(mode, ObsMode::ServedLiveMasked(_))
-                {
-                    assert_eq!(
-                        cell(&p, &o, S::F1aMultiplicity, 0),
-                        0.0,
-                        "own searched deck collapses"
-                    );
-                } else {
-                    assert_eq!(
-                        cell(&p, &o, S::F1aMultiplicity, 0),
-                        f64::from(vis.own_deck_len)
-                    );
-                }
-                assert_eq!(
-                    cell(&p, &o, S::F1aMultiplicity, 3),
-                    f64::from(vis.opp_deck_len)
-                );
+                // Deck counts are the same in both modes, own deck searches included.
+                assert_eq!(bucket(d.zone_codes.deck, 0.0), vis.own_deck_len as usize);
+                assert_eq!(bucket(d.zone_codes.deck, 1.0), vis.opp_deck_len as usize);
                 game.random_step();
             }
         }
