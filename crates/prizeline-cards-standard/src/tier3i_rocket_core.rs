@@ -8,8 +8,9 @@
 //! - Team Rocket's Porygon2 (DRI/154): fully expressible on its own, but it evolves from
 //!   Porygon above; registering it without its evolution base fails pool compilation.
 
+use crate::{verified, alias};
 use crate::{
-    CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry,
+    CardProvenance, PrintingAlias, StandardCardEntry,
     author::{AttackDraft, CardDraft, ability, attack, pick, plain_attack, prog},
     traits::TRAIT_TEAM_ROCKET,
 };
@@ -19,8 +20,7 @@ use prizeline_core::{
     bytecode::DamageScale,
 };
 use prizeline_dsl::{
-    BuildError, CardSupertype, CreatureStage, EffectCategory, ElementType, ProgramBuilder,
-    RulingRef, TrainerKind,
+    BuildError, CardSupertype, CreatureStage, EffectCategory, ElementType, ProgramBuilder, TrainerKind,
 };
 
 const TAROUNTULA: &str = "Team Rocket's Tarountula";
@@ -37,12 +37,6 @@ const ANY_NUMBER: u8 = 60;
 
 const ROCKET: BoardFilter = BoardFilter::HasTrait(TRAIT_TEAM_ROCKET);
 
-const fn verified(source: &'static str, note: &'static str) -> CardProvenance {
-    CardProvenance {
-        status: CardVerificationStatus::Verified,
-        ruling: RulingRef { source, note },
-    }
-}
 
 const fn rocket_pokemon(
     name: &'static str,
@@ -264,19 +258,6 @@ pub const PRINTING_ALIASES: &[PrintingAlias] = &[
     alias("ASC", "126", "DRI", "127"),
 ];
 
-const fn alias(
-    set: &'static str,
-    number: &'static str,
-    canonical_set: &'static str,
-    canonical_number: &'static str,
-) -> PrintingAlias {
-    PrintingAlias {
-        set,
-        number,
-        canonical_set,
-        canonical_number,
-    }
-}
 
 fn supporter(f: impl FnOnce(&mut ProgramBuilder)) -> Result<CardDraft, BuildError> {
     Ok(CardDraft {
@@ -520,6 +501,7 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CardVerificationStatus;
     use crate::{
         PrintingId, compile_standard_card_pool, resolve_printing, worlds_2026::card_def_id,
     };

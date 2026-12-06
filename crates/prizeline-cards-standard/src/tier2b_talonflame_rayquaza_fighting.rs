@@ -16,6 +16,7 @@
 //! - `Blowtorch` (`PFL-86`): needs target-guarded mode selection so the player
 //!   cannot pick an empty Stadium / Tool / Special Energy branch.
 
+use crate::{alias};
 use crate::author::{CardDraft, ability, attack, cost_c, pick, plain_attack, prog, trigger};
 use crate::traits::{TRAIT_ETHAN, TRAIT_FUTURE, TRAIT_MEGA};
 use crate::{
@@ -345,19 +346,6 @@ pub const ENTRIES: &[StandardCardEntry] = &[
     },
 ];
 
-const fn alias(
-    set: &'static str,
-    number: &'static str,
-    canonical_set: &'static str,
-    canonical_number: &'static str,
-) -> PrintingAlias {
-    PrintingAlias {
-        set,
-        number,
-        canonical_set,
-        canonical_number,
-    }
-}
 
 /// Functional reprints verified printing-by-printing on Limitless TCG.
 pub const PRINTING_ALIASES: &[PrintingAlias] = &[

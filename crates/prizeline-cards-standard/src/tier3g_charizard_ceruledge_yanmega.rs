@@ -1,7 +1,8 @@
 //! Verified Standard printings for the Charizard / Ceruledge / Yanmega shard.
 
+use crate::{verified};
 use crate::{
-    CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry,
+    CardProvenance, PrintingAlias, StandardCardEntry,
     author::{AbilityDraft, CardDraft, attack, pick, plain_attack, prog, trigger},
     traits::{TRAIT_MEGA, TRAIT_TERA},
 };
@@ -11,15 +12,9 @@ use prizeline_core::{
     RelSeat, TriggerKind,
 };
 use prizeline_dsl::{
-    BuildError, CardSupertype, CreatureStage, EffectCategory, ElementType, RulingRef, TrainerKind,
+    BuildError, CardSupertype, CreatureStage, EffectCategory, ElementType, TrainerKind,
 };
 
-const fn verified(source: &'static str, note: &'static str) -> CardProvenance {
-    CardProvenance {
-        status: CardVerificationStatus::Verified,
-        ruling: RulingRef { source, note },
-    }
-}
 
 const fn fire_creature(
     name: &'static str,
@@ -530,6 +525,7 @@ fn author_m7b_printing(entry: &StandardCardEntry) -> Option<Result<CardDraft, Bu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CardVerificationStatus;
     use crate::{
         PrintingId, compile_standard_card_pool, resolve_printing, worlds_2026::card_def_id,
     };

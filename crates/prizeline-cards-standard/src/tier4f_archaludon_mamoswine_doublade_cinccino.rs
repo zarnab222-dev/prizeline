@@ -15,8 +15,9 @@
 //! - Jellicent ex (WHT 45): evolves from an unregistered Frillish, and no continuous
 //!   Item-and-Tool hand lock exists while Active.
 
+use crate::{verified};
 use crate::{
-    CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry,
+    PrintingAlias, StandardCardEntry,
     author::{CardDraft, ability, attack, pick, plain_attack},
 };
 use prizeline_core::{
@@ -24,15 +25,9 @@ use prizeline_core::{
     bytecode::DamageScale,
 };
 use prizeline_dsl::{
-    BuildError, CardSupertype, CreatureStage, EffectCategory as Effect, ElementType, RulingRef,
+    BuildError, CardSupertype, CreatureStage, EffectCategory as Effect, ElementType,
 };
 
-const fn verified(source: &'static str, note: &'static str) -> CardProvenance {
-    CardProvenance {
-        status: CardVerificationStatus::Verified,
-        ruling: RulingRef { source, note },
-    }
-}
 
 const CREATURE: StandardCardEntry = StandardCardEntry {
     canonical_name: "",
@@ -297,6 +292,7 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CardVerificationStatus;
     use crate::{
         PrintingId, compile_standard_card_pool, parse_and_validate_standard_deck, resolve_printing,
         worlds_2026::{card_def_id, resolved_deck_def_ids},

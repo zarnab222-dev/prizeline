@@ -1,8 +1,9 @@
 //! Standard Water, Festival Lead and Cornerstone Mask printings.
 
+use crate::{verified};
 use crate::author::{CardDraft, ability, attack, cost_c, pick, plain_attack};
 use crate::traits::{TRAIT_FESTIVAL, TRAIT_MEGA, TRAIT_TERA};
-use crate::{CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry};
+use crate::{PrintingAlias, StandardCardEntry};
 use prizeline_core::bytecode::{DamageScale, TopDeckRest};
 use prizeline_core::{
     BoardFilter, COND_ASLEEP, CardFilter, Condition, Element, EnergyCost, PassiveEffect, PickDest,
@@ -10,15 +11,9 @@ use prizeline_core::{
     RelSeat::{Actor, Opponent},
 };
 use prizeline_dsl::{
-    BuildError, CardSupertype, CreatureStage, EffectCategory, ElementType, RulingRef, TrainerKind,
+    BuildError, CardSupertype, CreatureStage, EffectCategory, ElementType, TrainerKind,
 };
 
-const fn verified(source: &'static str, note: &'static str) -> CardProvenance {
-    CardProvenance {
-        status: CardVerificationStatus::Verified,
-        ruling: RulingRef { source, note },
-    }
-}
 
 const BASE: StandardCardEntry = StandardCardEntry {
     canonical_name: "",
@@ -638,6 +633,7 @@ fn build(entry: &StandardCardEntry) -> Result<Option<CardDraft>, BuildError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CardVerificationStatus;
     use crate::{
         PrintingId, compile_standard_card_pool, resolve_printing, worlds_2026::card_def_id,
     };

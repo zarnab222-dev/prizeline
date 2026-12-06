@@ -14,9 +14,10 @@
 //!   Lightning creature in play"; there is no `BoardFilter` combining `Damaged` with an
 //!   element.
 
+use crate::{verified, alias};
 use crate::author::{CardDraft, attack, cost_c, cost_p, pick, plain_attack, prog, trigger};
 use crate::traits::{TRAIT_FUTURE, TRAIT_TERA};
-use crate::{CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry};
+use crate::{PrintingAlias, StandardCardEntry};
 use prizeline_core::TriggerKind;
 use prizeline_core::bytecode::HostLockKind;
 use prizeline_core::{
@@ -24,15 +25,9 @@ use prizeline_core::{
     RelSeat,
 };
 use prizeline_dsl::{
-    BuildError, CardSupertype, CreatureStage, EffectCategory, ElementType, RulingRef, TrainerKind,
+    BuildError, CardSupertype, CreatureStage, EffectCategory, ElementType, TrainerKind,
 };
 
-const fn verified(source: &'static str, note: &'static str) -> CardProvenance {
-    CardProvenance {
-        status: CardVerificationStatus::Verified,
-        ruling: RulingRef { source, note },
-    }
-}
 
 const BASIC_CREATURE: StandardCardEntry = StandardCardEntry {
     canonical_name: "",
@@ -251,19 +246,6 @@ pub const ENTRIES: &[StandardCardEntry] = &[
     },
 ];
 
-const fn alias(
-    set: &'static str,
-    number: &'static str,
-    canonical_set: &'static str,
-    canonical_number: &'static str,
-) -> PrintingAlias {
-    PrintingAlias {
-        set,
-        number,
-        canonical_set,
-        canonical_number,
-    }
-}
 
 /// Functional reprints, each page checked for identical stats and effect text.
 pub const PRINTING_ALIASES: &[PrintingAlias] = &[
@@ -519,6 +501,7 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CardVerificationStatus;
     use crate::traits::TRAIT_LILLIE;
     use crate::worlds_2026::{card_def_id, render_card_text, resolved_deck_def_ids};
     use crate::{

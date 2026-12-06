@@ -5,8 +5,9 @@
 //! Kakuna as its evolution base (and a two-species board count), and Grimmsnarl ex needs attack
 //! damage restricted to the opponent's Benched slots. None of those primitives exist in core.
 
+use crate::{verified, alias};
 use crate::{
-    CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry,
+    CardProvenance, PrintingAlias, StandardCardEntry,
     author::{CardDraft, ability, attack, cost_c, pick, plain_attack, prog},
     traits::TRAIT_MARNIE,
 };
@@ -15,16 +16,10 @@ use prizeline_core::{
     bytecode::HostLockKind,
 };
 use prizeline_dsl::{
-    BuildError, CardSupertype, CreatureStage, EffectCategory as Effect, ElementType, RulingRef,
+    BuildError, CardSupertype, CreatureStage, EffectCategory as Effect, ElementType,
     TrainerKind,
 };
 
-const fn verified(source: &'static str, note: &'static str) -> CardProvenance {
-    CardProvenance {
-        status: CardVerificationStatus::Verified,
-        ruling: RulingRef { source, note },
-    }
-}
 
 #[allow(clippy::too_many_arguments)]
 const fn creature(
@@ -196,19 +191,6 @@ pub const ENTRIES: &[StandardCardEntry] = &[
     ),
 ];
 
-const fn alias(
-    set: &'static str,
-    number: &'static str,
-    canonical_set: &'static str,
-    canonical_number: &'static str,
-) -> PrintingAlias {
-    PrintingAlias {
-        set,
-        number,
-        canonical_set,
-        canonical_number,
-    }
-}
 
 pub const PRINTING_ALIASES: &[PrintingAlias] = &[
     alias("MEG", "133", "MEG", "1"),
@@ -327,6 +309,7 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CardVerificationStatus;
     use crate::{
         DecklistError, PrintingId, all_standard_cards, compile_standard_card_pool,
         parse_and_validate_standard_deck, resolve_printing,

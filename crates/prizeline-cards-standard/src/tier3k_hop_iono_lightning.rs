@@ -1,17 +1,18 @@
 //! Verified Standard printings for Hop, Iono, and Lightning decks.
 
+use crate::{verified, alias};
 use crate::author::{
     AbilityDraft, CardDraft, ability, attack, cost_c, pick, plain_attack, prog, trigger,
 };
 use crate::traits::{TRAIT_HOP, TRAIT_IONO, TRAIT_MEGA};
-use crate::{CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry};
+use crate::{PrintingAlias, StandardCardEntry};
 use prizeline_core::bytecode::HostLockKind;
 use prizeline_core::{
     BoardFilter, CardFilter, Condition, Element, EnergyCost, PassiveEffect, PickDest, PickZone,
     RelSeat, TriggerKind,
 };
 use prizeline_dsl::{
-    BuildError, CardSupertype, CreatureStage, EffectCategory, ElementType, RulingRef, TrainerKind,
+    BuildError, CardSupertype, CreatureStage, EffectCategory, ElementType, TrainerKind,
 };
 
 /// Host-lock horizon that ends after the effect owner's next turn.
@@ -20,12 +21,6 @@ const UNTIL_END_OF_NEXT_OWN_TURN: u8 = 3;
 const THROUGH_NEXT_OPPOSING_TURN: u8 = 2;
 const HOP_BOOST: u16 = 30;
 
-const fn verified(source: &'static str, note: &'static str) -> CardProvenance {
-    CardProvenance {
-        status: CardVerificationStatus::Verified,
-        ruling: RulingRef { source, note },
-    }
-}
 
 const BASIC: StandardCardEntry = StandardCardEntry {
     canonical_name: "",
@@ -340,19 +335,6 @@ pub const ENTRIES: &[StandardCardEntry] = &[
     },
 ];
 
-const fn alias(
-    set: &'static str,
-    number: &'static str,
-    canonical_set: &'static str,
-    canonical_number: &'static str,
-) -> PrintingAlias {
-    PrintingAlias {
-        set,
-        number,
-        canonical_set,
-        canonical_number,
-    }
-}
 
 pub const PRINTING_ALIASES: &[PrintingAlias] = &[
     alias("ASC", "177", "JTG", "138"),
@@ -685,6 +667,7 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CardVerificationStatus;
     use crate::{
         PrintingId, compile_standard_card_pool, resolve_printing, worlds_2026::card_def_id,
     };

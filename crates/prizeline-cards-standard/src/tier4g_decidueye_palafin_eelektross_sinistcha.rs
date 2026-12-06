@@ -1,22 +1,17 @@
 //! Wave 4g Standard printings supported by the card VM.
 
+use crate::{verified};
 use crate::author::{CardDraft, ability, attack, cost_c, plain_attack};
-use crate::{CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry};
+use crate::{PrintingAlias, StandardCardEntry};
 use prizeline_core::bytecode::HostLockKind;
 use prizeline_core::{
     COND_PARALYZED, CardFilter, Condition, EffectKind, Element, EnergyCost,
     RelSeat::{Actor, Opponent},
 };
 use prizeline_dsl::{
-    BuildError, CardSupertype, CreatureStage, EffectCategory, ElementType, RulingRef,
+    BuildError, CardSupertype, CreatureStage, EffectCategory, ElementType,
 };
 
-const fn verified(source: &'static str, note: &'static str) -> CardProvenance {
-    CardProvenance {
-        status: CardVerificationStatus::Verified,
-        ruling: RulingRef { source, note },
-    }
-}
 
 const BASIC: StandardCardEntry = StandardCardEntry {
     canonical_name: "",
@@ -317,6 +312,7 @@ fn build(entry: &StandardCardEntry) -> Result<Option<CardDraft>, BuildError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CardVerificationStatus;
     use crate::{
         PrintingId, compile_standard_card_pool, resolve_printing, worlds_2026::card_def_id,
     };

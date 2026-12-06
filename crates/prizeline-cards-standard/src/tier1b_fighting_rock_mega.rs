@@ -8,6 +8,7 @@
 //! Printings that need an IR primitive the VM does not offer yet are left out
 //! of `ENTRIES` instead of being approximated (see the shard report).
 
+use crate::{alias};
 use crate::author::{CardDraft, ability, attack, cost_c, pick, plain_attack, prog, trigger};
 use crate::traits::TRAIT_MEGA;
 use crate::{CardProvenance, PrintingAlias, StandardCardEntry, card_ref};
@@ -300,19 +301,6 @@ pub const ENTRIES: &[StandardCardEntry] = &[
     ),
 ];
 
-const fn alias(
-    set: &'static str,
-    number: &'static str,
-    canonical_set: &'static str,
-    canonical_number: &'static str,
-) -> PrintingAlias {
-    PrintingAlias {
-        set,
-        number,
-        canonical_set,
-        canonical_number,
-    }
-}
 
 /// Reprints checked field-by-field against their canonical printing.
 pub const PRINTING_ALIASES: &[PrintingAlias] = &[

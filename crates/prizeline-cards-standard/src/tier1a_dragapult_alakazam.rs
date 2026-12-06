@@ -1,5 +1,6 @@
 //! Additional Standard printings for the Dragapult and Alakazam deck families.
 
+use crate::{alias};
 use crate::{
     PrintingAlias, StandardCardEntry,
     author::{CardDraft, ability, attack, cost_c, pick, plain_attack, prog, trigger},
@@ -215,19 +216,6 @@ pub const ENTRIES: &[StandardCardEntry] = {
     ]
 };
 
-const fn alias(
-    set: &'static str,
-    number: &'static str,
-    canonical_set: &'static str,
-    canonical_number: &'static str,
-) -> PrintingAlias {
-    PrintingAlias {
-        set,
-        number,
-        canonical_set,
-        canonical_number,
-    }
-}
 
 pub const PRINTING_ALIASES: &[PrintingAlias] = &[
     alias("PRE", "79", "TEF", "128"),

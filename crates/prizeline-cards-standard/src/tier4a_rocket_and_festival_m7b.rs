@@ -1,7 +1,8 @@
 //! Standard printings for the Rocket and Festival M7b shard.
 
+use crate::{verified};
 use crate::{
-    CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry,
+    PrintingAlias, StandardCardEntry,
     author::{CardDraft, ability, attack, cost_c, pick, plain_attack, prog},
     traits::{TRAIT_FESTIVAL, TRAIT_TEAM_ROCKET},
 };
@@ -10,16 +11,9 @@ use prizeline_core::{
     RelSeat::Actor, spec::EnergyProvision,
 };
 use prizeline_dsl::{
-    BuildError, CardSupertype, CreatureStage, EffectCategory as Effect, ElementType, EnergyKind,
-    RulingRef, TrainerKind,
+    BuildError, CardSupertype, CreatureStage, EffectCategory as Effect, ElementType, EnergyKind, TrainerKind,
 };
 
-const fn verified(source: &'static str, note: &'static str) -> CardProvenance {
-    CardProvenance {
-        status: CardVerificationStatus::Verified,
-        ruling: RulingRef { source, note },
-    }
-}
 
 const BASE: StandardCardEntry = StandardCardEntry {
     canonical_name: "",
@@ -311,6 +305,7 @@ fn build(entry: &StandardCardEntry) -> Result<Option<CardDraft>, BuildError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CardVerificationStatus;
     use crate::{
         PrintingId, compile_standard_card_pool, resolve_printing, worlds_2026::card_def_id,
     };

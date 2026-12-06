@@ -17,25 +17,18 @@
 //! - Koraidon ex (ASC/121): `OppKoLastTurn` counts every opponent-turn Knock Out, not
 //!   only Knock Outs by damage from an attack.
 
+use crate::{verified, alias};
 use crate::author::{CardDraft, ability, attack, cost_c, cost_p, pick, plain_attack, prog};
 use crate::traits::{TRAIT_ANCIENT, TRAIT_HIDE_N_SNEAK, TRAIT_TERA};
-use crate::{CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry};
+use crate::{PrintingAlias, StandardCardEntry};
 use prizeline_core::bytecode::{DamageScale, TopDeckRest};
 use prizeline_core::{
     BoardFilter, CardFilter, Condition, Element, EnergyCost, PassiveEffect, PickDest, PickZone,
     RelSeat,
 };
 use prizeline_dsl::{
-    BuildError, CardSupertype, CreatureStage, EffectCategory, ElementType, RulingRef, TrainerKind,
+    BuildError, CardSupertype, CreatureStage, EffectCategory, ElementType, TrainerKind,
 };
-
-/// Provenance checked line-by-line against the cited public printing pages.
-const fn verified(source: &'static str, note: &'static str) -> CardProvenance {
-    CardProvenance {
-        status: CardVerificationStatus::Verified,
-        ruling: RulingRef { source, note },
-    }
-}
 
 const BASIC_CREATURE: StandardCardEntry = StandardCardEntry {
     canonical_name: "",
@@ -230,19 +223,6 @@ pub const ENTRIES: &[StandardCardEntry] = &[
     },
 ];
 
-const fn alias(
-    set: &'static str,
-    number: &'static str,
-    canonical_set: &'static str,
-    canonical_number: &'static str,
-) -> PrintingAlias {
-    PrintingAlias {
-        set,
-        number,
-        canonical_set,
-        canonical_number,
-    }
-}
 
 /// Functional reprints, each page checked for identical stats and attack text.
 pub const PRINTING_ALIASES: &[PrintingAlias] = &[
@@ -481,6 +461,7 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CardVerificationStatus;
     use crate::author::compile_standard_card_pool;
     use crate::traits::{TRAIT_FUTURE, TRAIT_TERA};
     use crate::worlds_2026::{CompiledCardPool, card_def_id, resolved_deck_def_ids};

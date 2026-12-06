@@ -58,6 +58,8 @@ pub mod traits {
 
 
 pub mod decklist;
+#[cfg(test)]
+pub(crate) mod test_harness;
 mod worlds_2026_entries;
 
 pub use decklist::{
@@ -138,12 +140,33 @@ pub(crate) const fn card_ref(source: &'static str, note: &'static str) -> CardPr
     }
 }
 
+pub(crate) const fn verified(source: &'static str, note: &'static str) -> CardProvenance {
+    CardProvenance {
+        status: CardVerificationStatus::Verified,
+        ruling: RulingRef { source, note },
+    }
+}
+
 /// Functional reprint of a specific canonical printing.
 pub struct PrintingAlias {
     pub set: &'static str,
     pub number: &'static str,
     pub canonical_set: &'static str,
     pub canonical_number: &'static str,
+}
+
+pub(crate) const fn alias(
+    set: &'static str,
+    number: &'static str,
+    canonical_set: &'static str,
+    canonical_number: &'static str,
+) -> PrintingAlias {
+    PrintingAlias {
+        set,
+        number,
+        canonical_set,
+        canonical_number,
+    }
 }
 
 struct CardShard {

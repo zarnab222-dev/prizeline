@@ -4,20 +4,15 @@
 //! The remaining Wave 4h printings stay unregistered until `prizeline-core` gains the
 //! primitives (or the pre-evolutions) they need; see the Wave 4h hand-back for the list.
 
+use crate::{verified, alias};
 use crate::author::{CardDraft, ability, attack, cost_c, pick, plain_attack};
-use crate::{CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry};
+use crate::{PrintingAlias, StandardCardEntry};
 use prizeline_core::bytecode::HostLockKind;
 use prizeline_core::{CardFilter, Condition, Element, EnergyCost, PickDest, PickZone, RelSeat};
 use prizeline_dsl::{
-    BuildError, CardSupertype, CreatureStage, EffectCategory, ElementType, RulingRef, TrainerKind,
+    BuildError, CardSupertype, CreatureStage, EffectCategory, ElementType, TrainerKind,
 };
 
-const fn verified(source: &'static str, note: &'static str) -> CardProvenance {
-    CardProvenance {
-        status: CardVerificationStatus::Verified,
-        ruling: RulingRef { source, note },
-    }
-}
 
 const BASIC: StandardCardEntry = StandardCardEntry {
     canonical_name: "",
@@ -87,19 +82,6 @@ pub const ENTRIES: &[StandardCardEntry] = &[
     },
 ];
 
-const fn alias(
-    set: &'static str,
-    number: &'static str,
-    canonical_set: &'static str,
-    canonical_number: &'static str,
-) -> PrintingAlias {
-    PrintingAlias {
-        set,
-        number,
-        canonical_set,
-        canonical_number,
-    }
-}
 
 /// ASC 232 is the art-rare reprint of Marill with identical stats and attacks.
 pub const PRINTING_ALIASES: &[PrintingAlias] = &[alias("ASC", "232", "ASC", "83")];
@@ -177,6 +159,7 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CardVerificationStatus;
     use crate::{
         PrintingId, compile_standard_card_pool, parse_and_validate_standard_deck, resolve_printing,
         worlds_2026::card_def_id,

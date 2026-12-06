@@ -1,7 +1,8 @@
 //! Standard printings for Mega Rayquaza ex and N's Zoroark ex decks.
 
+use crate::{verified, alias};
 use crate::{
-    CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry,
+    PrintingAlias, StandardCardEntry,
     author::{CardDraft, ability, attack, pick, plain_attack, prog, trigger},
     traits::{TRAIT_ANCIENT, TRAIT_HIDE_N_SNEAK, TRAIT_MEGA, TRAIT_N},
 };
@@ -13,16 +14,10 @@ use prizeline_core::{
     bytecode::{DamageScale, HostLockKind, TopDeckRest},
 };
 use prizeline_dsl::{
-    BuildError, CardSupertype, CreatureStage, EffectCategory as Effect, ElementType, RulingRef,
+    BuildError, CardSupertype, CreatureStage, EffectCategory as Effect, ElementType,
     TrainerKind,
 };
 
-const fn verified(source: &'static str, note: &'static str) -> CardProvenance {
-    CardProvenance {
-        status: CardVerificationStatus::Verified,
-        ruling: RulingRef { source, note },
-    }
-}
 
 const RAYQUAZA: StandardCardEntry = StandardCardEntry {
     canonical_name: "Mega Rayquaza ex",
@@ -228,19 +223,6 @@ pub const ENTRIES: &[StandardCardEntry] = &[
     },
 ];
 
-const fn alias(
-    set: &'static str,
-    number: &'static str,
-    canonical_set: &'static str,
-    canonical_number: &'static str,
-) -> PrintingAlias {
-    PrintingAlias {
-        set,
-        number,
-        canonical_set,
-        canonical_number,
-    }
-}
 
 pub const PRINTING_ALIASES: &[PrintingAlias] = &[
     alias("DLR", "138", "DLR", "84"),
@@ -487,6 +469,7 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CardVerificationStatus;
     use crate::{
         DecklistError, PrintingId, compile_standard_card_pool, parse_and_validate_standard_deck,
         resolve_printing, worlds_2026::card_def_id,

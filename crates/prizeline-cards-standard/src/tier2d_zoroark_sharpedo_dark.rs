@@ -1,7 +1,8 @@
 //! Independently verified Standard printings for the Darkness shard.
 
+use crate::{verified, alias};
 use crate::{
-    CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry,
+    CardProvenance, PrintingAlias, StandardCardEntry,
     author::{CardDraft, ability, attack, pick, plain_attack, prog},
     traits::{TRAIT_MEGA, TRAIT_N},
 };
@@ -12,16 +13,10 @@ use prizeline_core::{
     bytecode::{DamageScale, TopDeckRest},
 };
 use prizeline_dsl::{
-    BuildError, CardSupertype, CreatureStage, EffectCategory as Effect, ElementType, RulingRef,
+    BuildError, CardSupertype, CreatureStage, EffectCategory as Effect, ElementType,
     TrainerKind,
 };
 
-const fn verified(source: &'static str, note: &'static str) -> CardProvenance {
-    CardProvenance {
-        status: CardVerificationStatus::Verified,
-        ruling: RulingRef { source, note },
-    }
-}
 
 pub const ENTRIES: &[StandardCardEntry] = &[
     StandardCardEntry {
@@ -224,19 +219,6 @@ const fn item(
     }
 }
 
-const fn alias(
-    set: &'static str,
-    number: &'static str,
-    canonical_set: &'static str,
-    canonical_number: &'static str,
-) -> PrintingAlias {
-    PrintingAlias {
-        set,
-        number,
-        canonical_set,
-        canonical_number,
-    }
-}
 
 pub const PRINTING_ALIASES: &[PrintingAlias] = &[
     alias("SFA", "55", "PRE", "95"),
@@ -410,6 +392,7 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CardVerificationStatus;
     use crate::{
         DecklistError, PrintingId, compile_standard_card_pool, parse_and_validate_standard_deck,
         resolve_printing,

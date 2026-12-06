@@ -6,6 +6,7 @@
 //! primitive; cards that would need an approximation are left out of the shard
 //! rather than authored with altered mechanics.
 
+use crate::{alias};
 use crate::author::{CardDraft, attack, cost_c, pick, plain_attack, prog};
 use crate::{PrintingAlias, StandardCardEntry, card_ref};
 use prizeline_core::bytecode::HostLockKind;
@@ -251,19 +252,6 @@ pub const ENTRIES: &[StandardCardEntry] = &[
     },
 ];
 
-const fn alias(
-    set: &'static str,
-    number: &'static str,
-    canonical_set: &'static str,
-    canonical_number: &'static str,
-) -> PrintingAlias {
-    PrintingAlias {
-        set,
-        number,
-        canonical_set,
-        canonical_number,
-    }
-}
 
 /// Functional reprints, each verified against the canonical printing's public print list.
 pub const PRINTING_ALIASES: &[PrintingAlias] = &[

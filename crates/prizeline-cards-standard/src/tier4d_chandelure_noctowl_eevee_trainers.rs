@@ -24,8 +24,9 @@
 //! - N's Plan (BLK/83): `MoveAttachedEnergy` moves between any two friendly slots; nothing
 //!   restricts the source to the Bench, the destination to the Active, and the total to two.
 
+use crate::{verified, alias};
 use crate::{
-    CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry,
+    PrintingAlias, StandardCardEntry,
     author::{CardDraft, attack, cost_c, cost_p, pick, plain_attack, prog, trigger},
     traits::{TRAIT_LILLIE, TRAIT_TERA},
 };
@@ -36,15 +37,9 @@ use prizeline_core::{
 };
 use prizeline_dsl::{
     BuildError, CardSupertype, CreatureStage, EffectCategory as Effect, ElementType,
-    ProgramBuilder, RulingRef, TrainerKind,
+    ProgramBuilder, TrainerKind,
 };
 
-const fn verified(source: &'static str, note: &'static str) -> CardProvenance {
-    CardProvenance {
-        status: CardVerificationStatus::Verified,
-        ruling: RulingRef { source, note },
-    }
-}
 
 const BASIC: StandardCardEntry = StandardCardEntry {
     canonical_name: "",
@@ -170,19 +165,6 @@ pub const ENTRIES: &[StandardCardEntry] = &[
     },
 ];
 
-const fn alias(
-    set: &'static str,
-    number: &'static str,
-    canonical_set: &'static str,
-    canonical_number: &'static str,
-) -> PrintingAlias {
-    PrintingAlias {
-        set,
-        number,
-        canonical_set,
-        canonical_number,
-    }
-}
 
 pub const PRINTING_ALIASES: &[PrintingAlias] = &[
     alias("PRE", "78", "SCR", "115"),
@@ -326,6 +308,7 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CardVerificationStatus;
     use crate::{
         PrintingId, all_standard_cards, compile_standard_card_pool,
         parse_and_validate_standard_deck, resolve_printing,

@@ -1,7 +1,8 @@
 //! Verified Wave 4e Standard printings.
 
+use crate::{verified};
 use crate::{
-    CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry,
+    PrintingAlias, StandardCardEntry,
     author::{CardDraft, ability, attack, pick, plain_attack},
     traits::TRAIT_IONO,
 };
@@ -10,15 +11,9 @@ use prizeline_core::{
     RelSeat::{Actor, Opponent},
 };
 use prizeline_dsl::{
-    BuildError, CardSupertype, CreatureStage, EffectCategory, ElementType, RulingRef, TrainerKind,
+    BuildError, CardSupertype, CreatureStage, EffectCategory, ElementType, TrainerKind,
 };
 
-const fn verified(source: &'static str, note: &'static str) -> CardProvenance {
-    CardProvenance {
-        status: CardVerificationStatus::Verified,
-        ruling: RulingRef { source, note },
-    }
-}
 
 const BASIC: StandardCardEntry = StandardCardEntry {
     canonical_name: "",
@@ -290,6 +285,7 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CardVerificationStatus;
     use crate::{
         PrintingId, compile_standard_card_pool, resolve_printing, worlds_2026::card_def_id,
     };

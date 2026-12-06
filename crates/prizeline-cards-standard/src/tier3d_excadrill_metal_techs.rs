@@ -10,8 +10,9 @@
 //! Crustle (DRI 12) maps "opposing ex creatures" to `PreventDamageFromOppRuleBox`; a test pins
 //! that every rule-box creature in the compiled Standard pool is an ex.
 
+use crate::{verified, alias};
 use crate::{
-    CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry,
+    PrintingAlias, StandardCardEntry,
     author::{CardDraft, ability, attack, cost_c, pick, plain_attack, prog, trigger},
     traits::{TRAIT_MARNIE, TRAIT_MEGA, TRAIT_TEAM_ROCKET},
 };
@@ -23,16 +24,10 @@ use prizeline_core::{
     bytecode::{HostLockKind, TopDeckRest},
 };
 use prizeline_dsl::{
-    BuildError, CardSupertype, CreatureStage, EffectCategory as Effect, ElementType, RulingRef,
+    BuildError, CardSupertype, CreatureStage, EffectCategory as Effect, ElementType,
     TrainerKind,
 };
 
-const fn verified(source: &'static str, note: &'static str) -> CardProvenance {
-    CardProvenance {
-        status: CardVerificationStatus::Verified,
-        ruling: RulingRef { source, note },
-    }
-}
 
 const BASE: StandardCardEntry = StandardCardEntry {
     canonical_name: "",
@@ -348,19 +343,6 @@ pub const ENTRIES: &[StandardCardEntry] = &[
     },
 ];
 
-const fn alias(
-    set: &'static str,
-    number: &'static str,
-    canonical_set: &'static str,
-    canonical_number: &'static str,
-) -> PrintingAlias {
-    PrintingAlias {
-        set,
-        number,
-        canonical_set,
-        canonical_number,
-    }
-}
 
 pub const PRINTING_ALIASES: &[PrintingAlias] = &[
     alias("SVP", "90", "TEF", "114"),
@@ -676,6 +658,7 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CardVerificationStatus;
     use crate::{
         PrintingId, compile_standard_card_pool, parse_and_validate_standard_deck, resolve_printing,
         worlds_2026::{card_def_id, resolved_deck_def_ids},

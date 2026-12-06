@@ -1,5 +1,6 @@
 //! Independently authored Standard printings for the Psychic techs shard.
 
+use crate::{alias};
 use crate::{
     CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry,
     author::{CardDraft, ability, attack, cost_c, cost_p, pick, plain_attack},
@@ -204,19 +205,6 @@ pub const ENTRIES: &[StandardCardEntry] = &[
     },
 ];
 
-const fn alias(
-    set: &'static str,
-    number: &'static str,
-    canonical_set: &'static str,
-    canonical_number: &'static str,
-) -> PrintingAlias {
-    PrintingAlias {
-        set,
-        number,
-        canonical_set,
-        canonical_number,
-    }
-}
 
 pub const PRINTING_ALIASES: &[PrintingAlias] = &[
     alias("SFA", "18", "PRE", "35"),

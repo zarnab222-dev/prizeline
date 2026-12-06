@@ -3,8 +3,9 @@
 //! Assigned printings whose effects need a core primitive that does not exist yet are left out
 //! of `ENTRIES` instead of being approximated (see the shard report).
 
+use crate::{verified, alias};
 use crate::{
-    CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry,
+    PrintingAlias, StandardCardEntry,
     author::{CardDraft, ability, attack, cost_c, pick, prog},
     traits::{TRAIT_MEGA, TRAIT_TERA},
 };
@@ -15,15 +16,9 @@ use prizeline_core::{
 };
 use prizeline_dsl::{
     BuildError, CardSupertype, CreatureStage, EffectCategory as Effect, ElementType,
-    ProgramBuilder, RulingRef, TrainerKind,
+    ProgramBuilder, TrainerKind,
 };
 
-const fn verified(source: &'static str, note: &'static str) -> CardProvenance {
-    CardProvenance {
-        status: CardVerificationStatus::Verified,
-        ruling: RulingRef { source, note },
-    }
-}
 
 const BASIC_CREATURE: StandardCardEntry = StandardCardEntry {
     canonical_name: "",
@@ -176,19 +171,6 @@ pub const ENTRIES: &[StandardCardEntry] = &[
     },
 ];
 
-const fn alias(
-    set: &'static str,
-    number: &'static str,
-    canonical_set: &'static str,
-    canonical_number: &'static str,
-) -> PrintingAlias {
-    PrintingAlias {
-        set,
-        number,
-        canonical_set,
-        canonical_number,
-    }
-}
 
 pub const PRINTING_ALIASES: &[PrintingAlias] = &[
     alias("ASC", "253", "ASC", "172"),
@@ -413,6 +395,7 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CardVerificationStatus;
     use crate::{
         PrintingId, compile_standard_card_pool, parse_and_validate_standard_deck, resolve_printing,
         worlds_2026::{card_def_id, render_card_text, resolved_deck_def_ids},

@@ -9,23 +9,17 @@
 //!   `RetreatCostReduction { amount: 1 }` with zero retreat while the host's remaining HP is at
 //!   most 30 (`BoardFilter` has no remaining-HP predicate for `ZeroRetreatForBoardFilter`).
 
+use crate::{verified, alias};
 use crate::{
-    CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry,
+    CardProvenance, PrintingAlias, StandardCardEntry,
     author::{CardDraft, plain_attack},
 };
 use prizeline_core::spec::EnergyProvision;
 use prizeline_core::{BoardFilter, Element, EnergyCost, PassiveEffect};
 use prizeline_dsl::{
-    BuildError, CardSupertype, CreatureStage, EffectCategory as Effect, ElementType, EnergyKind,
-    RulingRef, TrainerKind,
+    BuildError, CardSupertype, CreatureStage, EffectCategory as Effect, ElementType, EnergyKind, TrainerKind,
 };
 
-const fn verified(source: &'static str, note: &'static str) -> CardProvenance {
-    CardProvenance {
-        status: CardVerificationStatus::Verified,
-        ruling: RulingRef { source, note },
-    }
-}
 
 const BASE: StandardCardEntry = StandardCardEntry {
     canonical_name: "",
@@ -200,19 +194,6 @@ pub const ENTRIES: &[StandardCardEntry] = &[
     ),
 ];
 
-const fn alias(
-    set: &'static str,
-    number: &'static str,
-    canonical_set: &'static str,
-    canonical_number: &'static str,
-) -> PrintingAlias {
-    PrintingAlias {
-        set,
-        number,
-        canonical_set,
-        canonical_number,
-    }
-}
 
 pub const PRINTING_ALIASES: &[PrintingAlias] = &[
     alias("DLR", "132", "CRI", "84"),
@@ -289,6 +270,7 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CardVerificationStatus;
     use crate::{
         PrintingId, all_standard_cards, compile_standard_card_pool,
         parse_and_validate_standard_deck, resolve_printing,
