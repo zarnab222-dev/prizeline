@@ -1696,6 +1696,36 @@ mod tests {
     }
 
     #[test]
+    fn audit_f2_verifier_rejects_constrained_private_top_deck_picks() {
+        let check = |instr: Instr| verify_program(&CompiledProgram::from_instrs(vec![], vec![instr, Instr::Halt]));
+        let pick = |src, filter, distinct_elements, reveal_public| Instr::PickFromZone {
+            zone_owner: RelSeat::Actor,
+            src,
+            filter,
+            min: 0,
+            max: 2,
+            distinct_elements,
+            dest: PickDest::ActorTopDeckOrdered,
+            reveal_public,
+        };
+        for bad in [
+            pick(PickZone::Deck, CardFilter::AnyEnergy, false, false),
+            pick(PickZone::Deck, CardFilter::Any, true, false),
+            pick(PickZone::Discard, CardFilter::Any, false, false),
+        ] {
+            assert_eq!(check(bad), Err(VerifyError::ConstrainedPrivateTopDeck { pc: 0 }), "{bad:?}");
+        }
+        for ok in [
+            pick(PickZone::Deck, CardFilter::Any, false, false),
+            pick(PickZone::Hand, CardFilter::Any, false, false),
+            pick(PickZone::Deck, CardFilter::AnyEnergy, true, true),
+            pick(PickZone::Discard, CardFilter::Item, false, true),
+        ] {
+            assert_eq!(check(ok), Ok(()), "{ok:?}");
+        }
+    }
+
+    #[test]
     fn m6a_verifier_rejects_bad_counts_bounds_cross_owner_and_hidden_reads() {
         use prizeline_core::bytecode::{DamageScale, TopDeckRest};
         let check = |instr: Instr| verify_program(&CompiledProgram::from_instrs(vec![], vec![instr, Instr::Halt]));

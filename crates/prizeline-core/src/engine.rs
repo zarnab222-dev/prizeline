@@ -1265,7 +1265,7 @@ impl MatchState {
 
     fn execute_simple_effect(
         &mut self,
-        _spec: &MatchSpec,
+        spec: &MatchSpec,
         seat: Seat,
         source: CardId,
         effect: SimpleEffect,
@@ -1388,7 +1388,7 @@ impl MatchState {
             }
             SimpleEffect::HealActive { amount } => {
                 let act = active_slot(seat);
-                self.board[act].damage = self.board[act].damage.saturating_sub(amount);
+                self.reduce_slot_damage(spec, act, amount);
             }
         }
     }
@@ -2130,7 +2130,7 @@ impl MatchState {
             match self.header.checkup_stage {
                 0 => {
                     // "At the end of the turn" effects resolve before the between-turns Checkup.
-                    self.discard_end_of_turn_energy(spec);
+                    self.discard_end_of_turn_energy(spec, act_seat);
                     for seat in order {
                         let slot = active_slot(seat);
                         if self.board[slot].is_occupied()

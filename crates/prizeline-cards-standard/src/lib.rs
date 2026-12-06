@@ -1378,6 +1378,50 @@ pub fn lookup_card(printing: &PrintingId) -> Option<&'static StandardCardEntry> 
     resolve_printing(printing).map(|idx| &all_standard_cards()[idx])
 }
 
+/// Every supported printing as `"SET-NUM"` mapped to the `"SET-NUM"` of the canonical
+/// printing it resolves to: canonical entries map to themselves, reprint aliases to their
+/// target. Resolution goes through `resolve_printing`, so the map agrees with deck import.
+pub fn printing_catalog() -> std::collections::BTreeMap<String, String> {
+    let keys = all_standard_cards()
+        .iter()
+        .map(|e| (e.canonical_set, e.canonical_number))
+        .chain(SHARDS.iter().flat_map(|s| s.aliases).map(|a| (a.set, a.number)))
+        .chain(PRINTING_ALIASES.iter().map(|&(set, number, _)| (set, number)));
+    let mut out = std::collections::BTreeMap::new();
+    for (set, number) in keys {
+        let printing = PrintingId::new(set, number);
+        let target = lookup_card(&printing).expect("catalog printing must resolve");
+        out.insert(
+            format!("{}-{}", printing.set_code, printing.collector_number),
+            format!("{}-{}", target.canonical_set, target.canonical_number),
+        );
+    }
+    out
+}
+
+/// `printing_catalog` as a JSON object with keys in sorted order.
+pub fn printing_catalog_json() -> String {
+    fn quoted(s: &str) -> String {
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('"');
+        for c in s.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    }
+    let body: Vec<String> = printing_catalog()
+        .iter()
+        .map(|(k, v)| format!("  {}: {}", quoted(k), quoted(v)))
+        .collect();
+    format!("{{\n{}\n}}", body.join(",\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1414,6 +1458,36 @@ mod tests {
         }
         assert_eq!(union.len(), 42);
         assert_eq!(V01_WORLDS_2026_CARDS.len(), 42);
+    }
+
+    #[test]
+    fn printing_catalog_covers_canonicals_and_aliases_and_agrees_with_lookup() {
+        let catalog = printing_catalog();
+        for entry in all_standard_cards() {
+            let key = format!("{}-{}", entry.canonical_set.to_ascii_uppercase(), entry.canonical_number);
+            assert!(catalog.contains_key(&key), "{key}");
+        }
+        let alias_count = SHARDS.iter().map(|s| s.aliases.len()).sum::<usize>() + PRINTING_ALIASES.len();
+        assert!(alias_count > 0);
+        for (set, number) in SHARDS
+            .iter()
+            .flat_map(|s| s.aliases)
+            .map(|a| (a.set, a.number))
+            .chain(PRINTING_ALIASES.iter().map(|&(set, number, _)| (set, number)))
+        {
+            assert!(catalog.contains_key(&format!("{}-{number}", set.to_ascii_uppercase())));
+        }
+        for (key, value) in &catalog {
+            let (set, number) = key.split_once('-').expect("SET-NUM key");
+            let (cset, cnum) = value.split_once('-').expect("SET-NUM value");
+            let entry = lookup_card(&PrintingId::new(set, number)).expect("key resolves");
+            assert_eq!((entry.canonical_set, entry.canonical_number), (cset, cnum), "{key}");
+            // Canonical targets are fixed points.
+            assert_eq!(catalog.get(value), Some(value), "{value}");
+        }
+        let json = printing_catalog_json();
+        assert!(json.starts_with("{\n") && json.ends_with("\n}"));
+        assert_eq!(json.matches("\": \"").count(), catalog.len());
     }
 
     #[test]

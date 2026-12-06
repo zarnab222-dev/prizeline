@@ -12,7 +12,10 @@ fn main() {
         let result = match command.as_str() {
             "bench-undo" => bench_undo::run(args),
             "bench-env" => bench_env::run(args),
-            _ => Err(format!("unknown command {command:?}; expected bench-env or bench-undo")),
+            "export-catalog" => export_catalog(args).map(|json| println!("{json}")),
+            _ => Err(format!(
+                "unknown command {command:?}; expected bench-env, bench-undo, or export-catalog"
+            )),
         };
         if let Err(error) = result {
             eprintln!("{error}");
@@ -28,4 +31,28 @@ fn main() {
         TIER_0A_TARGET_MAX_NODES,
         CardVerificationStatus::Verified,
     );
+}
+
+/// `export-catalog`: JSON map of every supported printing id to its canonical printing id.
+fn export_catalog(mut args: impl Iterator<Item = String>) -> Result<String, String> {
+    if let Some(extra) = args.next() {
+        return Err(format!("export-catalog takes no arguments, got {extra:?}"));
+    }
+    Ok(prizeline_cards_standard::printing_catalog_json())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_catalog_prints_the_standard_catalog_and_rejects_arguments() {
+        let json = export_catalog(std::iter::empty()).unwrap();
+        assert_eq!(json, prizeline_cards_standard::printing_catalog_json());
+        assert_eq!(
+            json.lines().count(),
+            prizeline_cards_standard::printing_catalog().len() + 2
+        );
+        assert!(export_catalog(std::iter::once("x".to_owned())).is_err());
+    }
 }

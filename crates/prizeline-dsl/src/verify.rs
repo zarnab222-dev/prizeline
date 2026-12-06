@@ -99,6 +99,11 @@ pub enum VerifyError {
     ForbiddenCrossOwnerTopDeck {
         pc: usize,
     },
+    /// Private `PickDest::ActorTopDeckOrdered` with a filter, distinct elements, or a public
+    /// source: the opponent could not resample the held cards consistently.
+    ConstrainedPrivateTopDeck {
+        pc: usize,
+    },
     UnbalancedRevealOppHand {
         pc: usize,
         reason: RevealBalanceError,
@@ -167,6 +172,10 @@ impl fmt::Display for VerifyError {
             Self::ForbiddenCrossOwnerTopDeck { pc } => write!(
                 f,
                 "PickFromZone at pc {pc} puts cards from a zone the actor does not own on top of the actor's deck"
+            ),
+            Self::ConstrainedPrivateTopDeck { pc } => write!(
+                f,
+                "PickFromZone at pc {pc} privately puts constrained cards on top of the deck; reveal them or pick unconstrained"
             ),
             Self::UnbalancedRevealOppHand { pc, reason } => {
                 write!(f, "unbalanced RevealOppHand at pc {pc}: {reason}")
@@ -336,11 +345,18 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                 filter,
                 min,
                 max,
+                distinct_elements,
                 dest,
-                ..
+                reveal_public,
             } => {
                 if max == 0 || min > max {
                     return Err(VerifyError::InvalidPickBounds { pc, min, max });
+                }
+                if dest == PickDest::ActorTopDeckOrdered
+                    && !reveal_public
+                    && (filter != CardFilter::Any || distinct_elements || src == PickZone::Discard)
+                {
+                    return Err(VerifyError::ConstrainedPrivateTopDeck { pc });
                 }
                 if src == PickZone::Deck && dest == PickDest::ZoneOwnerDiscard {
                     return Err(VerifyError::ForbiddenPickDeckToOwnerDiscard { pc });

@@ -6,7 +6,6 @@ use crate::rng::{RngDomain, deterministic_shuffle, keyed_bounded};
 use crate::spec::{
     CardDefId, Element, EnergyKind, MatchSpec, PassiveEffect, Supertype, TrainerKind,
 };
-use crate::bytecode::BoardFilter;
 use crate::spec::{EnergyProvision, Stage};
 use crate::{
     CardId, IncarnationId, MAX_BOARD_SLOTS, MAX_CARDS, MAX_EFFECTS, MAX_EVENTS, MAX_FRAMES,
@@ -1044,37 +1043,65 @@ impl MatchState {
             if self.slot_matches_board_filter(spec, slot, filter))
     }
 
-    /// `LockAbilitiesWhileActive` of the creature in `source` if it is a live, public,
-    /// Active lock source (only Stadium locks can switch a lock source off).
-    fn active_ability_lock(&self, spec: &MatchSpec, source: usize) -> Option<(BoardFilter, bool)> {
+    /// Raw `LockAbilitiesWhileActive` of `seat`'s Active if it is a live, public lock source
+    /// (before resolving it against the opposing Active's lock).
+    fn raw_active_ability_lock(&self, spec: &MatchSpec, seat: Seat) -> Option<PassiveEffect> {
+        let source = active_slot(seat);
         if !self.board[source].is_occupied()
             || self.root_is_concealed(source)
             || self.abilities_locked_by_stadium(spec, source)
         {
             return None;
         }
-        match spec.def_of(CardId(self.board[source].root_card)).passive {
-            PassiveEffect::LockAbilitiesWhileActive {
-                filter,
-                opp_active_only,
-            } => Some((filter, opp_active_only)),
-            _ => None,
+        let passive = spec.def_of(CardId(self.board[source].root_card)).passive;
+        matches!(passive, PassiveEffect::LockAbilitiesWhileActive { .. }).then_some(passive)
+    }
+
+    /// Whether `lock`, held by `seat`'s Active, targets `slot`.
+    fn lock_covers(&self, spec: &MatchSpec, seat: Seat, lock: PassiveEffect, slot: usize) -> bool {
+        let PassiveEffect::LockAbilitiesWhileActive { filter, opp_active_only } = lock else {
+            return false;
+        };
+        slot != active_slot(seat)
+            && (!opp_active_only || slot == active_slot(seat.opponent()))
+            && self.slot_matches_board_filter(spec, slot, filter)
+    }
+
+    /// The two public Active lock sources resolved against each other: `[P0, P1]` holds each
+    /// seat's lock if it is in effect. A lock is switched off when the opposing raw lock
+    /// covers its source and is a different ability; an identical opposing lock leaves it on
+    /// (it only locks the source's other abilities). Two different locks that cover each
+    /// other switch each other off: there is no ordering between simultaneous passives.
+    pub(crate) fn resolved_active_ability_locks(&self, spec: &MatchSpec) -> [Option<PassiveEffect>; 2] {
+        let raw = [
+            self.raw_active_ability_lock(spec, Seat::P0),
+            self.raw_active_ability_lock(spec, Seat::P1),
+        ];
+        let mut out = raw;
+        for seat in [Seat::P0, Seat::P1] {
+            let (own, other) = (raw[seat as usize], raw[seat.opponent() as usize]);
+            if let (Some(own), Some(other)) = (own, other)
+                && own != other
+                && self.lock_covers(spec, seat.opponent(), other, active_slot(seat))
+            {
+                out[seat as usize] = None;
+            }
         }
+        out
     }
 
     pub(crate) fn abilities_locked(&self, spec: &MatchSpec, slot: usize) -> bool {
         if self.abilities_locked_by_stadium(spec, slot) {
             return true;
         }
+        let resolved = self.resolved_active_ability_locks(spec);
         [Seat::P0, Seat::P1].into_iter().any(|seat| {
-            let source = active_slot(seat);
-            source != slot
-                && self
-                    .active_ability_lock(spec, source)
-                    .is_some_and(|(filter, opp_active_only)| {
-                        (!opp_active_only || slot == active_slot(seat.opponent()))
-                            && self.slot_matches_board_filter(spec, slot, filter)
-                    })
+            let in_effect = resolved[seat as usize];
+            // A raw source switched off by the opposing lock has its abilities locked.
+            (slot == active_slot(seat)
+                && in_effect.is_none()
+                && self.raw_active_ability_lock(spec, seat).is_some())
+                || in_effect.is_some_and(|lock| self.lock_covers(spec, seat, lock, slot))
         })
     }
 
@@ -1117,6 +1144,15 @@ impl MatchState {
                 })
                 .map(|c| spec.def_of(c).passive),
         )
+    }
+
+    /// Remove up to `amount` damage from `slot`. Once the host is back below lethal, the
+    /// attack-damage KO marker is cleared so the next lethal crossing records its own cause.
+    pub(crate) fn reduce_slot_damage(&mut self, spec: &MatchSpec, slot: usize, amount: u16) {
+        self.board[slot].damage = self.board[slot].damage.saturating_sub(amount);
+        if self.board[slot].is_occupied() && self.board[slot].damage < self.effective_hp(spec, slot) {
+            self.board[slot].flags &= !SLOT_KO_BY_ATTACK_DAMAGE;
+        }
     }
 
     /// Effective maximum HP of the occupied `slot` (printed HP plus Tool / Stadium modifiers).
@@ -1228,19 +1264,21 @@ impl MatchState {
     /// End-of-turn sweep (before the between-turns Checkup): discard every attached copy of an
     /// `EnergyProvision::EvolutionTripleColorlessEndOfTurnDiscard` Energy. Copies are only
     /// ever attached during the current turn, because each turn end removes all of them.
-    pub(crate) fn discard_end_of_turn_energy(&mut self, spec: &MatchSpec) {
+    /// Sweep the `ending` player's attached end-of-turn-discard Energy to their discard.
+    /// The opponent's copies stay until the end of the opponent's own turn.
+    pub(crate) fn discard_end_of_turn_energy(&mut self, spec: &MatchSpec, ending: Seat) {
         for slot in 0..self.board.len() {
             let mut cur = self.board[slot].attach_head;
             while cur != NONE_U8 {
                 let next = self.cards[cur as usize].next;
                 if self.cards[cur as usize].zone == Zone::AttachedEnergy as u8
+                    && self.cards[cur as usize].owner == ending as u8
                     && spec.def_of(CardId(cur)).energy_provision
                         == EnergyProvision::EvolutionTripleColorlessEndOfTurnDiscard
                 {
                     self.detach_card_from_slot(slot, CardId(cur));
-                    let owner = Seat::from_u8(self.cards[cur as usize].owner);
                     self.push_pile_back(
-                        discard_pile(owner),
+                        discard_pile(ending),
                         CardId(cur),
                         Zone::Discard,
                         REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
@@ -1861,7 +1899,9 @@ impl MatchState {
         //    bottom-of-deck peeks, keep `reveal_bit_for(viewer)` and are untouched).
         let search_owner = self.active_deck_search_owner(spec, viewer);
         let viewer_searching_own_deck =
-            search_owner == Some(viewer) || self.is_vm_deck_split_attach_slot(spec, viewer);
+            search_owner == Some(viewer)
+                || self.is_vm_deck_split_attach_slot(spec, viewer)
+                || self.is_vm_ordered_top_deck_shuffle(spec, viewer);
         if viewer_searching_own_deck {
             cloned.permute_hidden_piles(
                 spec,

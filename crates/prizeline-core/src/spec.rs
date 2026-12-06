@@ -338,8 +338,8 @@ pub enum EnergyProvision {
     AnyElement(u8),
     Stage2AnyDual,
     /// Provides 3 Colorless units while the host root is a Stage 1/Stage 2 creature and
-    /// 1 Colorless unit otherwise. Discarded at the end of the turn it was attached: every
-    /// attached copy is swept to its owner's discard at the end of each turn, before Checkup.
+    /// 1 Colorless unit otherwise. Discarded at the end of its owner's turn: the ending
+    /// player's attached copies are swept to their discard before Checkup.
     EvolutionTripleColorlessEndOfTurnDiscard,
 }
 
@@ -376,7 +376,7 @@ pub struct CardDef {
     /// Optional reactive trigger hook (on-bench, on-evolve, on-attach, stadium, tool).
     pub trigger: Option<TriggerDef>,
     pub passive: PassiveEffect,
-    /// Non-Basic creatures only: while this public `Condition` holds for the actor, a copy in
+    /// Stage 1 / Stage 2 creatures only: while this public `Condition` holds for the actor, a copy in
     /// hand may be put directly onto the actor's Bench during the Main phase
     /// (`Action::PlayBasicToBench`). It is not evolving and fires `OnBenchFromHand`.
     pub hand_bench_condition: Option<Condition>,
@@ -623,19 +623,22 @@ impl MatchSpec {
                 }
             }
             if let Some(cond) = def.hand_bench_condition {
-                if def.supertype != Supertype::Creature || def.stage == Some(Stage::Basic) {
-                    return Err("hand_bench_condition requires a non-Basic creature");
+                if def.supertype != Supertype::Creature
+                    || !matches!(def.stage, Some(Stage::Stage1 | Stage::Stage2))
+                {
+                    return Err("hand_bench_condition requires a Stage 1 or Stage 2 creature");
                 }
                 validate_condition(cond)?;
                 if matches!(
                     cond,
                     Condition::HasZoneMatching {
-                        zone: PickZone::Deck,
+                        zone: PickZone::Deck | PickZone::Hand,
                         ..
-                    } | Condition::LastCountPositive
+                    } | Condition::CanEvolutionSkip
+                        | Condition::LastCountPositive
                         | Condition::LastCountAtLeast(_)
                 ) {
-                    return Err("hand_bench_condition must be a public board/hand predicate");
+                    return Err("hand_bench_condition must be a public predicate");
                 }
             }
             if matches!(def.passive, PassiveEffect::ExpandedBenchIfTeraInPlay { limit } if limit > 8)
@@ -841,11 +844,20 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                 filter,
                 min,
                 max,
+                distinct_elements,
                 dest,
-                ..
+                reveal_public,
             } => {
                 if max == 0 || min > max {
                     return Err("invalid pick bounds");
+                }
+                if dest == PickDest::ActorTopDeckOrdered
+                    && !reveal_public
+                    && (filter != CardFilter::Any || distinct_elements || src == PickZone::Discard)
+                {
+                    // Privately held cards are resampled freely by the opponent, so a hidden
+                    // ordered pick must not carry public selection constraints.
+                    return Err("private top-of-deck pick must be unconstrained");
                 }
                 if zone_owner == RelSeat::Opponent
                     && (src == PickZone::Deck || (src == PickZone::Hand && states != OPEN))

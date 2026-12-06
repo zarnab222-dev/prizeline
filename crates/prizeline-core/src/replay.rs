@@ -2011,9 +2011,12 @@ mod tests {
             corpus.write_u64(*full);
             corpus.write_u64(*strategic);
         }
+        // Re-pinned when `infoset_hash` began covering viewer-known deck tops (the policy
+        // keys on it); with that section disabled the previous pin 17_831_632_694_575_746_815
+        // still reproduces, so engine transitions are unchanged.
         assert_eq!(
             corpus.finish(),
-            17_831_632_694_575_746_815u64,
+            9_724_878_615_057_146_235u64,
             "pinned 32-episode replay digest"
         );
 

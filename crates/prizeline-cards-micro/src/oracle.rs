@@ -139,6 +139,9 @@ pub struct ReferenceOracle {
     pub checkup_stage: u8,
     pub stadium: Option<(CardDefId, Seat)>,
     pub deck: [Vec<CardDefId>; 2],
+    /// Parallel to `deck`: whether the owner knows the card at that position (cards put
+    /// back on the bottom after a top-deck peek). Cleared by every shuffle.
+    pub deck_known: [Vec<bool>; 2],
     pub hand: [Vec<CardDefId>; 2],
     pub hand_revealed: [Vec<CardDefId>; 2],
     pub discard: [Vec<CardDefId>; 2],
@@ -179,6 +182,7 @@ impl ReferenceOracle {
             setup_mulligan_benching: false,
             checkup_stage: 0,
             stadium: None,
+            deck_known: [vec![false; p0_deck.len()], vec![false; p1_deck.len()]],
             deck: [p0_deck, p1_deck],
             hand: [p0_hand, p1_hand],
             hand_revealed: [Vec::new(), Vec::new()],
@@ -204,7 +208,26 @@ impl ReferenceOracle {
             expected, got,
             "oracle deck multiset mismatch after shuffle for {seat:?}"
         );
+        self.deck_known[seat as usize] = vec![false; new_order.len()];
         self.deck[seat as usize] = new_order;
+    }
+
+    fn deck_pop_front(&mut self, seat: Seat) -> CardDefId {
+        self.deck_known[seat as usize].remove(0);
+        self.deck[seat as usize].remove(0)
+    }
+
+    /// Owner-known cards at the top of `owner`'s deck, top first, as seen by `viewer`.
+    fn deck_known_top(&self, owner: Seat, viewer: Seat) -> Vec<CardDefId> {
+        if owner != viewer {
+            return Vec::new();
+        }
+        self.deck[owner as usize]
+            .iter()
+            .zip(&self.deck_known[owner as usize])
+            .take_while(|(_, known)| **known)
+            .map(|(&d, _)| d)
+            .collect()
     }
 
     pub fn step_outcome(&self) -> StepOutcome {
@@ -653,6 +676,7 @@ impl ReferenceOracle {
             stadium: self.stadium,
             own_hand,
             own_deck_len: self.deck[viewer as usize].len() as u8,
+            own_deck_known_top: self.deck_known_top(viewer, viewer),
             own_prizes_len: self.prizes[viewer as usize].len() as u8,
             own_discard,
             own_lost,
@@ -660,6 +684,7 @@ impl ReferenceOracle {
             opp_hand_len: self.hand[opp as usize].len() as u8,
             opp_revealed_hand,
             opp_deck_len: self.deck[opp as usize].len() as u8,
+            opp_deck_known_top: self.deck_known_top(opp, viewer),
             opp_prizes_len: self.prizes[opp as usize].len() as u8,
             opp_discard,
             opp_lost,
@@ -703,7 +728,7 @@ impl ReferenceOracle {
                             for seat in [Seat::P0, Seat::P1] {
                                 for _ in 0..(spec.format.prizes_per_seat as usize) {
                                     if !self.deck[seat as usize].is_empty() {
-                                        let card = self.deck[seat as usize].remove(0);
+                                        let card = self.deck_pop_front(seat);
                                         self.prizes[seat as usize].push(card);
                                     }
                                 }
@@ -979,7 +1004,12 @@ impl ReferenceOracle {
                             self.queue_shuffle(seat, 0);
                         }
                         Action::ChooseCardDef { def_id } => {
-                            remove_one(&mut self.deck[seat as usize], def_id);
+                            let pos = self.deck[seat as usize]
+                                .iter()
+                                .position(|&d| d == def_id)
+                                .expect("oracle card must exist");
+                            self.deck[seat as usize].remove(pos);
+                            self.deck_known[seat as usize].remove(pos);
                             if to_bench {
                                 let slot = self.first_open_bench(spec, seat).unwrap();
                                 let inc = self.alloc_inc();
@@ -1026,6 +1056,7 @@ impl ReferenceOracle {
                         while !self.reveal[seat as usize].is_empty() {
                             let rem = self.reveal[seat as usize].remove(0);
                             self.deck[seat as usize].push(rem);
+                            self.deck_known[seat as usize].push(true);
                         }
                         self.enter_main();
                     }
@@ -1176,6 +1207,7 @@ impl ReferenceOracle {
             SimpleEffect::ShuffleHandAndDraw { count } => {
                 let h = core::mem::take(&mut self.hand[seat as usize]);
                 self.hand_revealed[seat as usize].clear();
+                self.deck_known[seat as usize].extend(std::iter::repeat_n(false, h.len()));
                 self.deck[seat as usize].extend(h);
                 self.queue_shuffle(seat, count);
             }
@@ -1219,7 +1251,7 @@ impl ReferenceOracle {
             SimpleEffect::TopDeckSplit { look } => {
                 for _ in 0..look {
                     if !self.deck[seat as usize].is_empty() {
-                        let c = self.deck[seat as usize].remove(0);
+                        let c = self.deck_pop_front(seat);
                         self.reveal[seat as usize].push(c);
                     }
                 }
@@ -1634,7 +1666,7 @@ impl ReferenceOracle {
             self.phase = Phase::Terminal;
             self.prompt_kind = PromptKind::None;
         } else {
-            let c = self.deck[s as usize].remove(0);
+            let c = self.deck_pop_front(s);
             self.hand[s as usize].push(c);
             self.enter_main();
         }
@@ -1650,7 +1682,7 @@ impl ReferenceOracle {
         let mut n = 0usize;
         for _ in 0..count {
             if !self.deck[seat as usize].is_empty() {
-                let c = self.deck[seat as usize].remove(0);
+                let c = self.deck_pop_front(seat);
                 self.hand[seat as usize].push(c);
                 n += 1;
             }

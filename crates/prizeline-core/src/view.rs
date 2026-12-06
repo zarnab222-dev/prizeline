@@ -192,6 +192,9 @@ pub struct PlayerView {
     /// Viewer's own hand sorted canonically by `CardDefId` (no physical IDs or draw order).
     pub own_hand: Vec<CardDefId>,
     pub own_deck_len: u8,
+    /// Viewer-known cards at the top of the viewer's deck, top first (e.g. cards the viewer
+    /// placed there in a chosen order). Stops at the first card unknown to the viewer.
+    pub own_deck_known_top: Vec<CardDefId>,
     pub own_prizes_len: u8,
     pub own_discard: Vec<CardDefId>,
     pub own_lost: Vec<CardDefId>,
@@ -201,6 +204,8 @@ pub struct PlayerView {
     /// Only populated when opponent hand cards are publicly revealed by a hand-reveal effect.
     pub opp_revealed_hand: Vec<CardDefId>,
     pub opp_deck_len: u8,
+    /// Viewer-known cards at the top of the opponent's deck, top first.
+    pub opp_deck_known_top: Vec<CardDefId>,
     pub opp_prizes_len: u8,
     pub opp_discard: Vec<CardDefId>,
     pub opp_lost: Vec<CardDefId>,
@@ -299,6 +304,16 @@ impl PlayerView {
                     h.write_u8(2);
                     h.write_u8(seat as u8);
                     h.write_u16(def_id.0);
+                }
+            }
+        }
+        // Ordered known deck tops; omitted when both are empty so prior hashes are unchanged.
+        if !self.own_deck_known_top.is_empty() || !self.opp_deck_known_top.is_empty() {
+            h.write_u8(0xA7);
+            for top in [&self.own_deck_known_top, &self.opp_deck_known_top] {
+                h.write_u8(top.len() as u8);
+                for &d in top {
+                    h.write_u16(d.0);
                 }
             }
         }
@@ -449,6 +464,7 @@ impl MatchState {
             stadium,
             own_hand,
             own_deck_len: self.piles[deck_pile(viewer)].len,
+            own_deck_known_top: self.known_deck_top(viewer, viewer).map(|c| spec.def_id_of(c)).collect(),
             own_prizes_len: self.piles[prize_pile(viewer)].len,
             own_discard,
             own_lost,
@@ -456,6 +472,7 @@ impl MatchState {
             opp_hand_len: self.piles[hand_pile(opp)].len,
             opp_revealed_hand,
             opp_deck_len: self.piles[deck_pile(opp)].len,
+            opp_deck_known_top: self.known_deck_top(opp, viewer).map(|c| spec.def_id_of(c)).collect(),
             opp_prizes_len: self.piles[prize_pile(opp)].len,
             opp_discard,
             opp_lost,
@@ -463,6 +480,20 @@ impl MatchState {
             public_events,
             legal_actions,
         }
+    }
+
+    /// Maximal prefix of `owner`'s deck known to `viewer`, top first, in deck order.
+    fn known_deck_top(&self, owner: Seat, viewer: Seat) -> impl Iterator<Item = CardId> + '_ {
+        let known = REVEAL_PUBLIC | reveal_bit_for(viewer);
+        let mut cur = self.piles[deck_pile(owner)].head;
+        std::iter::from_fn(move || {
+            if cur == NONE_U8 || self.cards[cur as usize].reveal_mask & known == 0 {
+                return None;
+            }
+            let card = CardId(cur);
+            cur = self.cards[cur as usize].next;
+            Some(card)
+        })
     }
 
     fn pile_defs_sorted(&self, spec: &MatchSpec, pile_idx: usize) -> Vec<CardDefId> {
@@ -531,6 +562,9 @@ pub struct VisibleCardRefs {
     pub opp_hand_len: u8,
     pub opp_deck_len: u8,
     pub opp_prizes_len: u8,
+    /// Viewer-known deck tops in deck order, top first (as in `PlayerView`).
+    pub own_deck_known_top: Vec<VisibleCardRef>,
+    pub opp_deck_known_top: Vec<VisibleCardRef>,
 }
 
 impl MatchState {
@@ -654,6 +688,8 @@ impl MatchState {
             opp_hand_len: self.piles[hand_pile(opp)].len,
             opp_deck_len: self.piles[deck_pile(opp)].len,
             opp_prizes_len: self.piles[prize_pile(opp)].len,
+            own_deck_known_top: self.known_deck_top(viewer, viewer).map(|c| card_ref(c.0)).collect(),
+            opp_deck_known_top: self.known_deck_top(opp, viewer).map(|c| card_ref(c.0)).collect(),
         }
     }
 }

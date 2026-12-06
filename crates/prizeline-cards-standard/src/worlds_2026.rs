@@ -931,7 +931,7 @@ pub fn render_card_text(
                         .to_owned()
                 }
                 EnergyProvision::EvolutionTripleColorlessEndOfTurnDiscard => {
-                    "3 Colorless Energy on an Evolution creature, otherwise 1 Colorless Energy; discarded at the end of the turn it was attached"
+                    "3 Colorless Energy on an Evolution creature, otherwise 1 Colorless Energy; discarded at the end of its owner's turn"
                         .to_owned()
                 }
             };
