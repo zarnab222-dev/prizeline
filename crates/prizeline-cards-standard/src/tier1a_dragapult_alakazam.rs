@@ -129,14 +129,17 @@ pub const ENTRIES: &[StandardCardEntry] = {
             [],
             "Stage 2 hosts receive two flexible units; other hosts receive one colorless unit."
         ),
-        printing!(
-            "Team Rocket's Watchtower",
-            "DRI",
-            "180",
-            Trainer(Stadium),
-            [PlayRestrictionLock],
-            "Suppress abilities of in-play Colorless creatures on either side."
-        ),
+        StandardCardEntry {
+            trait_mask: crate::traits::TRAIT_TEAM_ROCKET,
+            ..printing!(
+                "Team Rocket's Watchtower",
+                "DRI",
+                "180",
+                Trainer(Stadium),
+                [PlayRestrictionLock],
+                "Suppress abilities of in-play Colorless creatures on either side."
+            )
+        },
         printing!(
             "Moltres",
             "PFL",

@@ -229,17 +229,20 @@ pub const ENTRIES: &[StandardCardEntry] = &[
             "Stadium: every Stage 2 creature in play (both sides) has -30 max HP",
         ),
     ),
-    trainer(
-        "Team Rocket's Petrel",
-        "DRI",
-        "176",
-        TrainerKind::Supporter,
-        &[EffectCategory::DeckSearchAndShuffle],
-        card_ref(
-            "limitless:DRI/176; official-rulebook-2026-02",
-            "Supporter: search deck for 1 Trainer, reveal, to hand, shuffle",
-        ),
-    ),
+    StandardCardEntry {
+        trait_mask: crate::traits::TRAIT_TEAM_ROCKET,
+        ..trainer(
+            "Team Rocket's Petrel",
+            "DRI",
+            "176",
+            TrainerKind::Supporter,
+            &[EffectCategory::DeckSearchAndShuffle],
+            card_ref(
+                "limitless:DRI/176; official-rulebook-2026-02",
+                "Supporter: search deck for 1 Trainer, reveal, to hand, shuffle",
+            ),
+        )
+    },
     // --- Energy ---
     basic_energy(
         "Fighting Energy",

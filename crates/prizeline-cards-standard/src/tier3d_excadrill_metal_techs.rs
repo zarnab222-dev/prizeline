@@ -2,17 +2,22 @@
 //!
 //! Every card is authored from its public Limitless printing (cited per entry) and the
 //! official rulebook. Cards whose printed effect has no exact IR primitive are left out
-//! rather than approximated: Metagross (CRI 61) needs an opponent-chosen Active switch,
-//! Empoleon ex (PFL 70) evolves from an unregistered Prinplup, and Spiritomb (PBL 35)
-//! needs a counter multiplier that forces exactly two targets.
+//! rather than approximated: Metagross (CRI 61) needs an optional discard of exactly three
+//! Metal Energy *units* from its host (a Stage 2 host can carry a dual-unit any-type Special
+//! Energy, so a card-count discard is not exact, and `DiscardHostEnergyByUnits` has no element
+//! filter), and Spiritomb (PBL 35) needs a counter multiplier that forces exactly two targets.
+//!
+//! Crustle (DRI 12) maps "opposing ex creatures" to `PreventDamageFromOppRuleBox`; a test pins
+//! that every rule-box creature in the compiled Standard pool is an ex.
 
 use crate::{
     CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry,
-    author::{CardDraft, ability, attack, pick, plain_attack, prog, trigger},
-    traits::{TRAIT_MEGA, TRAIT_TEAM_ROCKET},
+    author::{CardDraft, ability, attack, cost_c, pick, plain_attack, prog, trigger},
+    traits::{TRAIT_MARNIE, TRAIT_MEGA, TRAIT_TEAM_ROCKET},
 };
 use prizeline_core::{
-    BoardFilter, CardFilter, Condition, Element, EnergyCost, PassiveEffect, PickDest, PickZone,
+    BoardFilter, COND_POISONED, CardFilter, Condition, Element, EnergyCost, PassiveEffect,
+    PickDest, PickZone,
     RelSeat::{Actor, Opponent},
     TriggerKind,
     bytecode::{HostLockKind, TopDeckRest},
@@ -225,6 +230,122 @@ pub const ENTRIES: &[StandardCardEntry] = &[
         ),
         ..CREATURE
     },
+    StandardCardEntry {
+        canonical_name: "Prinplup",
+        canonical_set: "PFL",
+        canonical_number: "28",
+        stage: Some(CreatureStage::Stage1),
+        element: Some(ElementType::Water),
+        hp: 100,
+        categories: &[Effect::ActiveAttackDamage, Effect::BenchSnipeDamage],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/PFL/28",
+            "Stage 1 from Piplup, Water 100 HP. One-Colorless attack for a flat 20. Three-Colorless attack with no base damage that instead hits one opposing Benched creature for 70 (Weakness/Resistance never apply on the Bench). Weak Lightning, retreat 2.",
+        ),
+        ..CREATURE
+    },
+    StandardCardEntry {
+        canonical_name: "Empoleon ex",
+        canonical_set: "PFL",
+        canonical_number: "70",
+        stage: Some(CreatureStage::Stage2),
+        element: Some(ElementType::Metal),
+        hp: 320,
+        prize_value: 2,
+        has_rule_box: true,
+        categories: &[Effect::ContinuousStatModifier, Effect::ActiveAttackDamage],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/PFL/70",
+            "Stage 2 ex from Prinplup, Metal 320 HP (2 prizes). Passive ability: every non-damage effect of the opponent's attacks on this creature is prevented. Two Metal plus one Colorless attack for 210; through the opponent's next turn the attacker takes 60 less attack damage after Weakness/Resistance. Weak Fire, resists Grass, retreat 2. Reprint https://limitlesstcg.com/cards/PFL/114 shares this text.",
+        ),
+        ..CREATURE
+    },
+    StandardCardEntry {
+        canonical_name: "Relicanth",
+        canonical_set: "TEF",
+        canonical_number: "84",
+        element: Some(ElementType::Fighting),
+        hp: 100,
+        categories: &[Effect::ContinuousStatModifier, Effect::ActiveAttackDamage],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/TEF/84",
+            "Basic Fighting 100 HP. Passive ability: each of its owner's evolved creatures may also use the attacks printed on the cards beneath it, still paying their Energy costs. Fighting plus Colorless attack for a flat 30. Weak Grass, retreat 1. Reprint https://limitlesstcg.com/cards/TEF/173 shares this text.",
+        ),
+        ..CREATURE
+    },
+    StandardCardEntry {
+        canonical_name: "Dwebble",
+        canonical_set: "DRI",
+        canonical_number: "11",
+        element: Some(ElementType::Grass),
+        hp: 70,
+        categories: &[Effect::DeckSearchAndShuffle],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/DRI/11",
+            "Basic Grass 70 HP. One-Colorless attack with no damage: find a card in the deck that evolves from this creature, evolve this creature with it, then shuffle. Weak Fire, retreat 2.",
+        ),
+        ..CREATURE
+    },
+    StandardCardEntry {
+        canonical_name: "Crustle",
+        canonical_set: "DRI",
+        canonical_number: "12",
+        stage: Some(CreatureStage::Stage1),
+        element: Some(ElementType::Grass),
+        hp: 150,
+        categories: &[Effect::ContinuousStatModifier, Effect::ActiveAttackDamage],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/DRI/12",
+            "Stage 1 from Dwebble, Grass 150 HP. Passive ability: all damage done to this creature by attacks from opposing ex creatures is prevented. Grass plus two Colorless attack for 120 whose damage ignores every effect on the opponent's Active (Weakness/Resistance still apply). Weak Fire, retreat 3. Reprint https://limitlesstcg.com/cards/DRI/186 shares this text.",
+        ),
+        ..CREATURE
+    },
+    StandardCardEntry {
+        canonical_name: "Marnie's Grimmsnarl ex",
+        canonical_set: "DRI",
+        canonical_number: "136",
+        stage: Some(CreatureStage::Stage2),
+        element: Some(ElementType::Darkness),
+        hp: 320,
+        prize_value: 2,
+        trait_mask: TRAIT_MARNIE,
+        has_rule_box: true,
+        categories: &[
+            Effect::ReactiveTrigger,
+            Effect::DeckSearchAndShuffle,
+            Effect::ActiveAttackDamage,
+            Effect::BenchSnipeDamage,
+        ],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/DRI/136",
+            "Stage 2 ex from Marnie's Morgrem, Darkness 320 HP (2 prizes), Marnie trait. Optional trigger when evolved from hand on its owner's turn: pull up to 5 basic Darkness Energy from the deck, attach them among own Marnie-trait creatures in any split, then shuffle. Two-Darkness attack for 180 that also hits one opposing Benched creature for 30 (no Weakness/Resistance on the Bench). Weak Grass, retreat 2. Reprint https://limitlesstcg.com/cards/ASC/287 shares this text.",
+        ),
+        ..CREATURE
+    },
+    StandardCardEntry {
+        canonical_name: "Colress's Tenacity",
+        canonical_set: "SFA",
+        canonical_number: "57",
+        trainer_kind: Some(TrainerKind::Supporter),
+        categories: &[Effect::DeckSearchAndShuffle],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/SFA/57",
+            "Supporter: tutor one Stadium card and one Energy card from the deck, reveal them, take them into hand, then shuffle. Reprint https://limitlesstcg.com/cards/SFA/87 shares this text.",
+        ),
+        ..TRAINER
+    },
+    StandardCardEntry {
+        canonical_name: "Janine's Secret Art",
+        canonical_set: "PRE",
+        canonical_number: "112",
+        trainer_kind: Some(TrainerKind::Supporter),
+        categories: &[Effect::DeckSearchAndShuffle, Effect::ApplySpecialCondition],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/PRE/112",
+            "Supporter: pick up to 2 own Darkness creatures; each picked creature receives one basic Darkness Energy pulled from the deck, then shuffle; when the Active received Energy this way it becomes Poisoned. Reprints https://limitlesstcg.com/cards/SFA/59, https://limitlesstcg.com/cards/SFA/88 and https://limitlesstcg.com/cards/PRE/173 share this text.",
+        ),
+        ..TRAINER
+    },
 ];
 
 const fn alias(
@@ -249,6 +370,14 @@ pub const PRINTING_ALIASES: &[PrintingAlias] = &[
     alias("PBL", "103", "PBL", "65"),
     alias("CRI", "109", "PFL", "91"),
     alias("CRI", "110", "CRI", "79"),
+    alias("PFL", "114", "PFL", "70"),
+    alias("TEF", "173", "TEF", "84"),
+    alias("DRI", "186", "DRI", "12"),
+    alias("ASC", "287", "DRI", "136"),
+    alias("SFA", "87", "SFA", "57"),
+    alias("SFA", "59", "PRE", "112"),
+    alias("SFA", "88", "PRE", "112"),
+    alias("PRE", "173", "PRE", "112"),
 ];
 
 pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildError>> {
@@ -433,6 +562,108 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
                 attacks: vec![attack(EnergyCost::FREE, 0, |b| {
                     b.discard_random_hand(Opponent, 1);
                 })?],
+                ..CardDraft::default()
+            },
+            ("PFL", "28") => CardDraft {
+                weakness: Some(Lightning),
+                retreat: 2,
+                evolves_from: Some("Piplup"),
+                attacks: vec![
+                    plain_attack(cost_c(1), 20)?,
+                    attack(cost_c(3), 0, |b| {
+                        b.bench_snipe_filtered(70, BoardFilter::BenchOnly, false, 1);
+                    })?,
+                ],
+                ..CardDraft::default()
+            },
+            ("PFL", "70") => CardDraft {
+                weakness: Some(Fire),
+                resistance: Some(Grass),
+                retreat: 2,
+                evolves_from: Some("Prinplup"),
+                passive: PassiveEffect::PreventOppAttackEffects,
+                attacks: vec![attack(EnergyCost::single(Metal, 2, 1), 210, |b| {
+                    b.deal_active_damage(210)
+                        .apply_host_lock(HostLockKind::ReduceDamageTaken(60), 2);
+                })?],
+                ..CardDraft::default()
+            },
+            ("TEF", "84") => CardDraft {
+                weakness: Some(Grass),
+                retreat: 1,
+                passive: PassiveEffect::CanUsePreEvolutionAttacks,
+                attacks: vec![plain_attack(EnergyCost::single(Fighting, 1, 1), 30)?],
+                ..CardDraft::default()
+            },
+            ("DRI", "11") => CardDraft {
+                weakness: Some(Fire),
+                retreat: 2,
+                attacks: vec![attack(cost_c(1), 0, |b| {
+                    b.search_and_evolve_host_from_deck();
+                })?],
+                ..CardDraft::default()
+            },
+            ("DRI", "12") => CardDraft {
+                weakness: Some(Fire),
+                retreat: 3,
+                evolves_from: Some("Dwebble"),
+                passive: PassiveEffect::PreventDamageFromOppRuleBox,
+                attacks: vec![attack(EnergyCost::single(Grass, 1, 2), 120, |b| {
+                    b.deal_active_damage_opts(120, true, true, true);
+                })?],
+                ..CardDraft::default()
+            },
+            ("DRI", "136") => CardDraft {
+                weakness: Some(Grass),
+                retreat: 2,
+                evolves_from: Some("Marnie's Morgrem"),
+                trigger: Some(trigger(TriggerKind::OnEvolveFromHand, true, None, |b| {
+                    b.precondition(Condition::DeckNonEmpty(Actor));
+                    pick(
+                        b,
+                        PickZone::Deck,
+                        CardFilter::BasicEnergyOfElement(Darkness),
+                        0,
+                        5,
+                        PickDest::AttachToMatchingActorSlots(BoardFilter::HasTrait(TRAIT_MARNIE)),
+                        true,
+                    );
+                    b.shuffle_deck(Actor);
+                })?),
+                attacks: vec![attack(EnergyCost::single(Darkness, 2, 0), 180, |b| {
+                    b.deal_active_damage(180).bench_snipe_filtered(
+                        30,
+                        BoardFilter::BenchOnly,
+                        false,
+                        1,
+                    );
+                })?],
+                ..CardDraft::default()
+            },
+            ("SFA", "57") => CardDraft {
+                trainer: Some(prog(|b| {
+                    b.precondition(Condition::DeckNonEmpty(Actor))
+                        .search_deck_pair_to_hand(CardFilter::Stadium, CardFilter::AnyEnergy);
+                })?),
+                ..CardDraft::default()
+            },
+            ("PRE", "112") => CardDraft {
+                trainer: Some(prog(|b| {
+                    let dark = BoardFilter::HasElement(Darkness);
+                    b.preconditions([
+                        Condition::DeckNonEmpty(Actor),
+                        Condition::HasBoardMatching {
+                            seat: Actor,
+                            filter: dark,
+                        },
+                    ])
+                    .search_attach_to_chosen_board(
+                        dark,
+                        Darkness,
+                        2,
+                        COND_POISONED,
+                    );
+                })?),
                 ..CardDraft::default()
             },
             _ => return Ok(None),
@@ -1504,5 +1735,712 @@ mod tests {
         let mut g = Game::new(&board, &Zones::default());
         g.act(Action::Attack { attack_idx: 0 });
         assert_eq!(g.view().opp_discard.len(), 0);
+    }
+
+    fn prinplup() -> CardDefId {
+        pid("PFL", "28")
+    }
+    fn empoleon() -> CardDefId {
+        pid("PFL", "70")
+    }
+    fn relicanth() -> CardDefId {
+        pid("TEF", "84")
+    }
+    fn dwebble() -> CardDefId {
+        pid("DRI", "11")
+    }
+    fn crustle() -> CardDefId {
+        pid("DRI", "12")
+    }
+    fn grimmsnarl() -> CardDefId {
+        pid("DRI", "136")
+    }
+    fn colress() -> CardDefId {
+        pid("SFA", "57")
+    }
+    fn janine() -> CardDefId {
+        pid("PRE", "112")
+    }
+    fn piplup() -> CardDefId {
+        pid("PFL", "27")
+    }
+    fn impidimp() -> CardDefId {
+        pid("DRI", "134")
+    }
+    fn morgrem() -> CardDefId {
+        pid("DRI", "135")
+    }
+    fn dark() -> CardDefId {
+        id("Darkness Energy")
+    }
+
+    fn sorted(mut v: Vec<CardDefId>) -> Vec<CardDefId> {
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn wave5f_printings_and_aliases_enter_a_valid_standard_deck() {
+        let deck = parse_and_validate_standard_deck(
+            "1 Piplup PFL 27\n1 Prinplup PFL 28\n1 Empoleon ex PFL 70\n1 Empoleon ex PFL 114\n\
+             1 Relicanth TEF 84\n1 Relicanth TEF 173\n2 Dwebble DRI 11\n1 Crustle DRI 12\n\
+             1 Crustle DRI 186\n2 Marnie's Impidimp DRI 134\n1 Marnie's Morgrem DRI 135\n\
+             1 Marnie's Grimmsnarl ex DRI 136\n1 Marnie's Grimmsnarl ex ASC 287\n\
+             2 Colress's Tenacity SFA 57\n2 Colress's Tenacity SFA 87\n\
+             1 Janine's Secret Art PRE 112\n1 Janine's Secret Art SFA 59\n\
+             1 Janine's Secret Art SFA 88\n1 Janine's Secret Art PRE 173\n\
+             2 Full Metal Lab TEF 148\n20 Basic {M} Energy MEE 16\n15 Basic {D} Energy MEE 15",
+        )
+        .unwrap();
+        assert_eq!(deck.total_cards(), 60);
+        let ids = resolved_deck_def_ids(&deck);
+        for (def, copies) in [
+            (empoleon(), 2),
+            (relicanth(), 2),
+            (crustle(), 2),
+            (grimmsnarl(), 2),
+            (colress(), 4),
+            (janine(), 4),
+            (dark(), 15),
+        ] {
+            assert_eq!(ids.iter().filter(|&&d| d == def).count(), copies, "{def:?}");
+        }
+        let pool = compile_standard_card_pool().unwrap();
+        MatchSpec::with_programs(
+            FormatConfig::STANDARD_2026_02,
+            pool.card_defs,
+            pool.programs,
+            &ids,
+            &ids,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn every_rule_box_creature_in_the_pool_is_an_ex_so_crustle_rule_box_shield_is_exact() {
+        let mut rule_box = 0;
+        for entry in crate::SHARDS.iter().flat_map(|s| s.entries) {
+            if entry.supertype == CardSupertype::Creature && entry.has_rule_box {
+                rule_box += 1;
+                assert!(
+                    entry.canonical_name.ends_with(" ex"),
+                    "{} is a non-ex rule-box creature",
+                    entry.canonical_name
+                );
+            }
+        }
+        assert!(rule_box > 0);
+    }
+
+    #[test]
+    fn wave5f_compiled_stats_costs_and_effect_hooks_match_the_printings() {
+        use Element::{Darkness, Fighting, Fire, Grass, Lightning, Metal, Water};
+        let pool = compile_standard_card_pool().unwrap();
+        let def = |d: CardDefId| &pool.card_defs[d.0 as usize];
+        let c_ = EnergyCost::colorless;
+        #[allow(clippy::type_complexity)]
+        let rows: [(
+            CardDefId,
+            Stage,
+            Element,
+            u16,
+            Option<Element>,
+            Option<Element>,
+            u8,
+            u8,
+            u32,
+            [Option<(EnergyCost, u16)>; 2],
+        ); 6] = [
+            (
+                prinplup(),
+                Stage::Stage1,
+                Water,
+                100,
+                Some(Lightning),
+                None,
+                2,
+                1,
+                0,
+                [Some((c_(1), 20)), Some((c_(3), 0))],
+            ),
+            (
+                empoleon(),
+                Stage::Stage2,
+                Metal,
+                320,
+                Some(Fire),
+                Some(Grass),
+                2,
+                2,
+                0,
+                [Some((EnergyCost::single(Metal, 2, 1), 210)), None],
+            ),
+            (
+                relicanth(),
+                Stage::Basic,
+                Fighting,
+                100,
+                Some(Grass),
+                None,
+                1,
+                1,
+                0,
+                [Some((EnergyCost::single(Fighting, 1, 1), 30)), None],
+            ),
+            (
+                dwebble(),
+                Stage::Basic,
+                Grass,
+                70,
+                Some(Fire),
+                None,
+                2,
+                1,
+                0,
+                [Some((c_(1), 0)), None],
+            ),
+            (
+                crustle(),
+                Stage::Stage1,
+                Grass,
+                150,
+                Some(Fire),
+                None,
+                3,
+                1,
+                0,
+                [Some((EnergyCost::single(Grass, 1, 2), 120)), None],
+            ),
+            (
+                grimmsnarl(),
+                Stage::Stage2,
+                Darkness,
+                320,
+                Some(Grass),
+                None,
+                2,
+                2,
+                TRAIT_MARNIE,
+                [Some((EnergyCost::single(Darkness, 2, 0), 180)), None],
+            ),
+        ];
+        for (d, stage, element, hp, weak, resist, retreat, prizes, traits, attacks) in rows {
+            let def = def(d);
+            assert_eq!(def.supertype, Supertype::Creature);
+            assert_eq!(def.stage, Some(stage), "{d:?}");
+            assert_eq!(def.element, element);
+            assert_eq!(def.hp, hp);
+            assert_eq!(def.weakness, weak);
+            assert_eq!(def.resistance, resist);
+            assert_eq!(def.retreat_cost, retreat);
+            assert_eq!(def.prize_value, prizes);
+            assert_eq!(def.has_rule_box, prizes > 1);
+            assert_eq!(def.trait_mask, traits);
+            assert!(!def.is_tera && !def.is_ace_spec);
+            assert!(def.ability.is_none());
+            assert_eq!(
+                def.attacks.map(|a| a.map(|a| {
+                    assert!(a.program.is_some());
+                    (a.cost, a.base_damage)
+                })),
+                attacks
+            );
+        }
+        for (evo, base) in [
+            (prinplup(), piplup()),
+            (empoleon(), prinplup()),
+            (crustle(), dwebble()),
+            (grimmsnarl(), morgrem()),
+        ] {
+            assert_eq!(def(evo).evolves_from_species, Some(def(base).species_id));
+        }
+        for (d, passive) in [
+            (empoleon(), PassiveEffect::PreventOppAttackEffects),
+            (relicanth(), PassiveEffect::CanUsePreEvolutionAttacks),
+            (crustle(), PassiveEffect::PreventDamageFromOppRuleBox),
+            (grimmsnarl(), PassiveEffect::None),
+        ] {
+            assert_eq!(def(d).passive, passive);
+        }
+        let trig = def(grimmsnarl()).trigger.unwrap();
+        assert_eq!(
+            (trig.kind, trig.optional, trig.named_group_bit),
+            (TriggerKind::OnEvolveFromHand, true, None)
+        );
+        for d in [colress(), janine()] {
+            let def = def(d);
+            assert_eq!(def.supertype, Supertype::Trainer);
+            assert_eq!(def.trainer_kind, Some(CoreTrainerKind::Supporter));
+            assert!(def.trainer_program.is_some());
+        }
+        let text = &pool.card_text;
+        for d in [
+            prinplup(),
+            empoleon(),
+            relicanth(),
+            dwebble(),
+            crustle(),
+            grimmsnarl(),
+            colress(),
+            janine(),
+        ] {
+            assert!(!text[d.0 as usize].trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn prinplup_pecks_for_twenty_and_targeted_dive_hits_only_the_bench_without_weakness() {
+        let volcanion = pid("JTG", "31");
+        let energy = [c(psychic()); 3];
+        let under = [c(piplup())];
+        let mut board = empty_board();
+        board[0] = SettledBoardSlot {
+            attached_energy: &energy,
+            under_evolutions: &under,
+            ..slot(prinplup())
+        };
+        board[OPP_ACTIVE] = slot(genesect());
+        let g = Game::new(&board, &Zones::default());
+        let mut peck = g.fork();
+        peck.act(Action::Attack { attack_idx: 0 });
+        assert_eq!(peck.damage(OPP_ACTIVE), 20);
+        // With no opposing Bench, Targeted Dive resolves without a prompt and does nothing.
+        let mut empty = g.fork();
+        empty.act(Action::Attack { attack_idx: 1 });
+        assert_eq!(empty.view().phase, Phase::Main);
+        assert_eq!(empty.view().active_seat, Seat::P1);
+        assert_eq!(empty.damage(OPP_ACTIVE), 0);
+
+        board[OPP_ACTIVE + 1] = slot(volcanion);
+        board[OPP_ACTIVE + 2] = slot(skarmory());
+        let mut g = Game::new(&board, &Zones::default());
+        g.act(Action::Attack { attack_idx: 1 });
+        assert_eq!(g.legal(), [at(OPP_ACTIVE + 1), at(OPP_ACTIVE + 2)]);
+        g.act(at(OPP_ACTIVE + 1));
+        // The Fire ex is weak to Water, but Weakness never applies on the Bench.
+        assert_eq!(g.damage(OPP_ACTIVE + 1), 70);
+        assert_eq!(g.damage(OPP_ACTIVE + 2), 0);
+        assert_eq!(g.damage(OPP_ACTIVE), 0);
+    }
+
+    #[test]
+    fn empoleon_evolves_from_prinplup_and_iron_feathers_softens_the_next_hit_by_sixty() {
+        let hand = [c(empoleon())];
+        let pp_under = [c(piplup())];
+        let mut board = empty_board();
+        board[0] = SettledBoardSlot {
+            under_evolutions: &pp_under,
+            ..slot(prinplup())
+        };
+        board[OPP_ACTIVE] = slot(genesect());
+        let mut g = Game::new(
+            &board,
+            &Zones {
+                hand: [&hand, &[]],
+                ..Zones::default()
+            },
+        );
+        g.act(Action::Evolve {
+            def_id: empoleon(),
+            slot: 0,
+        });
+        let active = g.view().board[0].clone().unwrap();
+        assert_eq!(active.root_def, Some(empoleon()));
+        assert_eq!(active.under_evolutions, [prinplup(), piplup()]);
+
+        let energy = [c(metal()), c(metal()), c(psychic())];
+        let opp_energy = [c(metal()), c(metal()), c(psychic())];
+        let under = [c(prinplup()), c(piplup())];
+        board[0] = SettledBoardSlot {
+            attached_energy: &energy,
+            under_evolutions: &under,
+            ..slot(empoleon())
+        };
+        board[OPP_ACTIVE] = SettledBoardSlot {
+            attached_energy: &opp_energy,
+            ..slot(genesect())
+        };
+        let mut g = Game::new(&board, &Zones::default());
+        let mut ended = g.fork();
+        g.act(Action::Attack { attack_idx: 0 });
+        assert_eq!(g.damage(OPP_ACTIVE), 210);
+        // Protect Charge (Metal, no Weakness/Resistance on Empoleon ex) lands for 150 - 60.
+        g.act(Action::Attack { attack_idx: 0 });
+        assert_eq!(g.damage(0), 90);
+
+        ended.act(Action::EndTurn);
+        ended.act(Action::Attack { attack_idx: 0 });
+        assert_eq!(ended.damage(0), 150);
+    }
+
+    #[test]
+    fn emperors_stance_blocks_opposing_attack_effects_but_not_their_damage() {
+        let mareep = pid("CRI", "27");
+        let opp_energy = [c(id("Lightning Energy")), c(psychic())];
+        let emp_under = [c(prinplup()), c(piplup())];
+        let pp_under = [c(piplup())];
+        let mut board = empty_board();
+        board[OPP_ACTIVE] = SettledBoardSlot {
+            attached_energy: &opp_energy,
+            ..slot(mareep)
+        };
+        for (defender, under, damage, paralyzed) in [
+            (empoleon(), &emp_under[..], 20, false),
+            // Control: Prinplup has no shield (and is weak to Lightning).
+            (prinplup(), &pp_under[..], 40, true),
+        ] {
+            board[0] = SettledBoardSlot {
+                under_evolutions: under,
+                ..slot(defender)
+            };
+            let mut g = Game::new(&board, &Zones::default());
+            g.act(Action::EndTurn);
+            g.act(Action::Attack { attack_idx: 0 });
+            assert_eq!(g.state.phase(), Phase::AwaitChance);
+            // Heads.
+            g.state.apply_chance(&g.spec, 1).unwrap();
+            g.state.verify_invariants().unwrap();
+            let active = g.view().board[0].clone().unwrap();
+            assert_eq!(active.damage, damage, "{defender:?}");
+            assert_eq!(
+                active.special_conditions & prizeline_core::COND_PARALYZED != 0,
+                paralyzed,
+                "{defender:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn relicanth_lets_evolved_creatures_use_attacks_printed_beneath_them() {
+        let energy = [c(metal()), c(psychic()), c(psychic())];
+        let under = [c(beldum())];
+        let mut board = empty_board();
+        board[0] = SettledBoardSlot {
+            attached_energy: &energy,
+            under_evolutions: &under,
+            ..slot(metang())
+        };
+        board[OPP_ACTIVE] = slot(skarmory());
+        let attack = |attack_idx| Action::Attack { attack_idx };
+        let g = Game::new(&board, &Zones::default());
+        assert!(g.can(attack(0)));
+        assert!(!g.can(attack(2)) && !g.can(attack(3)));
+
+        board[1] = slot(relicanth());
+        let g = Game::new(&board, &Zones::default());
+        assert!(g.can(attack(0)) && g.can(attack(2)) && g.can(attack(3)));
+        let mut claws = g.fork();
+        claws.act(attack(2));
+        assert_eq!(claws.damage(OPP_ACTIVE), 10);
+        let mut g = g.fork();
+        g.act(attack(3));
+        // Beldum's recoil attack, used by Metang.
+        assert_eq!(g.damage(OPP_ACTIVE), 50);
+        assert_eq!(g.damage(0), 10);
+
+        // Relicanth's own attack, and an unevolved creature gains nothing.
+        let fc = [c(fighting()), c(psychic())];
+        board[0] = SettledBoardSlot {
+            attached_energy: &fc,
+            ..slot(relicanth())
+        };
+        board[1] = slot(beldum());
+        board[OPP_ACTIVE] = slot(genesect());
+        let mut g = Game::new(&board, &Zones::default());
+        assert!(!g.can(attack(2)));
+        g.act(attack(0));
+        assert_eq!(g.damage(OPP_ACTIVE), 30);
+    }
+
+    #[test]
+    fn dwebble_ascension_evolves_itself_from_the_deck_then_shuffles() {
+        let top = [c(riolu()), c(crustle()), c(metal())];
+        let energy = [c(psychic())];
+        let mut board = empty_board();
+        board[0] = SettledBoardSlot {
+            attached_energy: &energy,
+            ..slot(dwebble())
+        };
+        board[1] = slot(beldum());
+        board[OPP_ACTIVE] = slot(genesect());
+        let g = Game::new(
+            &board,
+            &Zones {
+                deck_top: [&top, &[]],
+                ..Zones::default()
+            },
+        );
+        let deck = g.view().own_deck_len;
+        let mut g = g.fork();
+        g.act(Action::Attack { attack_idx: 0 });
+        assert_eq!(g.legal(), [Action::Done, choose(crustle())]);
+        assert!(g.opp_view().legal_actions.is_empty());
+
+        let mut declined = g.fork();
+        declined.act(Action::Done);
+        declined.chance();
+        let view = declined.view();
+        assert_eq!(view.board[0].as_ref().unwrap().root_def, Some(dwebble()));
+        assert_eq!(view.own_deck_len, deck);
+        assert_eq!(view.active_seat, Seat::P1);
+
+        g.act(choose(crustle()));
+        g.chance();
+        let view = g.view();
+        let active = view.board[0].clone().unwrap();
+        assert_eq!(active.root_def, Some(crustle()));
+        assert_eq!(active.under_evolutions, [dwebble()]);
+        assert_eq!(view.own_deck_len, deck - 1);
+        assert_eq!(view.active_seat, Seat::P1);
+        assert_eq!(g.damage(OPP_ACTIVE), 0);
+    }
+
+    #[test]
+    fn crustle_shrugs_off_ex_attacks_and_superb_scissors_ignores_defender_effects() {
+        let under = [c(dwebble())];
+        let energy = [c(id("Grass Energy")), c(psychic()), c(psychic())];
+        let opp_energy = [c(metal()), c(metal()), c(psychic())];
+        let mut board = empty_board();
+        board[0] = SettledBoardSlot {
+            attached_energy: &energy,
+            under_evolutions: &under,
+            ..slot(crustle())
+        };
+        board[OPP_ACTIVE] = SettledBoardSlot {
+            attached_energy: &opp_energy,
+            ..slot(genesect())
+        };
+        let mut g = Game::new(&board, &Zones::default());
+        g.act(Action::EndTurn);
+        // An ex attacker's damage is fully prevented.
+        g.act(Action::Attack { attack_idx: 0 });
+        assert_eq!(g.damage(0), 0);
+        assert_eq!(g.view().active_seat, Seat::P0);
+        // Protect Charge would cut this by 30; Superb Scissors ignores it, but Genesect ex still
+        // resists Grass.
+        g.act(Action::Attack { attack_idx: 0 });
+        assert_eq!(g.damage(OPP_ACTIVE), 120 - 30);
+
+        // A non-ex attacker damages Crustle normally.
+        let fc = [c(fighting()), c(psychic())];
+        board[OPP_ACTIVE] = SettledBoardSlot {
+            attached_energy: &fc,
+            ..slot(riolu())
+        };
+        let mut g = Game::new(&board, &Zones::default());
+        g.act(Action::EndTurn);
+        g.act(Action::Attack { attack_idx: 0 });
+        assert_eq!(g.damage(0), 30);
+    }
+
+    #[test]
+    fn grimmsnarl_punk_up_attaches_up_to_five_dark_energy_among_marnie_creatures() {
+        let top = [c(dark()); 6];
+        let hand = [c(grimmsnarl())];
+        let imp_under = [c(impidimp())];
+        let mut board = empty_board();
+        board[0] = SettledBoardSlot {
+            under_evolutions: &imp_under,
+            ..slot(morgrem())
+        };
+        board[1] = slot(impidimp());
+        board[2] = slot(riolu());
+        board[OPP_ACTIVE] = slot(genesect());
+        let mut g = Game::new(
+            &board,
+            &Zones {
+                deck_top: [&top, &[]],
+                hand: [&hand, &[]],
+                ..Zones::default()
+            },
+        );
+        let deck = g.view().own_deck_len;
+        g.act(Action::Evolve {
+            def_id: grimmsnarl(),
+            slot: 0,
+        });
+        assert_eq!(
+            g.legal(),
+            [
+                Action::ChooseCount { count: 0 },
+                Action::ChooseCount { count: 1 }
+            ]
+        );
+        let mut declined = g.fork();
+        declined.act(Action::ChooseCount { count: 0 });
+        assert_eq!(declined.view().phase, Phase::Main);
+        assert_eq!(declined.view().own_deck_len, deck);
+
+        g.act(Action::ChooseCount { count: 1 });
+        assert_eq!(g.legal(), [Action::Done, choose(dark())]);
+        // Only Marnie-trait creatures (including the freshly evolved Grimmsnarl ex) are hosts.
+        for target in [0, 0, 0, 1, 1] {
+            g.act(choose(dark()));
+            assert_eq!(g.legal(), [at(0), at(1)]);
+            g.act(at(target));
+        }
+        g.chance();
+        let view = g.view();
+        assert_eq!(view.phase, Phase::Main);
+        assert_eq!(view.own_deck_len, deck - 5);
+        let active = view.board[0].clone().unwrap();
+        assert_eq!(active.root_def, Some(grimmsnarl()));
+        assert_eq!(active.under_evolutions, [morgrem(), impidimp()]);
+        assert_eq!(active.attached_energy, [dark(); 3]);
+        assert_eq!(view.board[1].as_ref().unwrap().attached_energy, [dark(); 2]);
+        assert!(view.board[2].as_ref().unwrap().attached_energy.is_empty());
+    }
+
+    #[test]
+    fn shadow_bullet_hits_the_active_for_180_and_one_benched_creature_for_30() {
+        let energy = [c(dark()); 2];
+        let stack = [c(morgrem()), c(impidimp())];
+        let mut board = empty_board();
+        board[0] = SettledBoardSlot {
+            attached_energy: &energy,
+            under_evolutions: &stack,
+            ..slot(grimmsnarl())
+        };
+        board[OPP_ACTIVE] = slot(genesect());
+        let mut lone = Game::new(&board, &Zones::default());
+        lone.act(Action::Attack { attack_idx: 0 });
+        assert_eq!(lone.damage(OPP_ACTIVE), 180);
+        assert_eq!(lone.view().active_seat, Seat::P1);
+
+        board[OPP_ACTIVE + 1] = slot(skarmory());
+        board[OPP_ACTIVE + 2] = slot(genesect());
+        let mut g = Game::new(&board, &Zones::default());
+        g.act(Action::Attack { attack_idx: 0 });
+        assert_eq!(g.damage(OPP_ACTIVE), 180);
+        assert_eq!(g.legal(), [at(OPP_ACTIVE + 1), at(OPP_ACTIVE + 2)]);
+        g.act(at(OPP_ACTIVE + 2));
+        assert_eq!(g.damage(OPP_ACTIVE), 180);
+        assert_eq!(g.damage(OPP_ACTIVE + 1), 0);
+        assert_eq!(g.damage(OPP_ACTIVE + 2), 30);
+        assert_eq!(g.view().active_seat, Seat::P1);
+    }
+
+    #[test]
+    fn colress_tutors_one_stadium_and_one_energy_reveals_them_and_shuffles() {
+        let top = [c(lab()), c(riolu()), c(dark()), c(metal())];
+        let hand = [c(colress())];
+        let play = Action::PlayTrainer { def_id: colress() };
+        let mut board = empty_board();
+        board[0] = slot(riolu());
+        board[OPP_ACTIVE] = slot(genesect());
+        let mut g = Game::new(
+            &board,
+            &Zones {
+                deck_top: [&top, &[]],
+                hand: [&hand, &[]],
+                ..Zones::default()
+            },
+        );
+        let deck = g.view().own_deck_len;
+        g.act(play);
+        assert_eq!(g.legal(), [Action::Done, choose(lab())]);
+        assert!(g.opp_view().legal_actions.is_empty());
+
+        let energy_prompt = |g: &Game| {
+            let legal = g.legal();
+            assert!(legal.contains(&Action::Done));
+            for e in [dark(), metal(), psychic()] {
+                assert!(legal.contains(&choose(e)));
+            }
+            assert!(!legal.contains(&choose(lab())) && !legal.contains(&choose(riolu())));
+        };
+        let mut energy_only = g.fork();
+        energy_only.act(Action::Done);
+        energy_prompt(&energy_only);
+        energy_only.act(choose(metal()));
+        energy_only.chance();
+        let view = energy_only.view();
+        assert_eq!(view.phase, Phase::Main);
+        assert_eq!(view.own_hand, [metal()]);
+        assert_eq!(view.own_deck_len, deck - 1);
+        assert_eq!(energy_only.opp_view().opp_revealed_hand, [metal()]);
+
+        g.act(choose(lab()));
+        energy_prompt(&g);
+        g.act(choose(dark()));
+        g.chance();
+        let view = g.view();
+        assert_eq!(view.phase, Phase::Main);
+        assert_eq!(sorted(view.own_hand.clone()), sorted(vec![lab(), dark()]));
+        assert_eq!(view.own_deck_len, deck - 2);
+        assert_eq!(view.own_discard, [colress()]);
+        assert_eq!(
+            sorted(g.opp_view().opp_revealed_hand),
+            sorted(vec![lab(), dark()])
+        );
+    }
+
+    #[test]
+    fn janines_secret_art_feeds_chosen_dark_creatures_and_poisons_a_fed_active() {
+        let hand = [c(janine())];
+        let top = [c(dark()), c(riolu()), c(dark()), c(dark())];
+        let play = Action::PlayTrainer { def_id: janine() };
+        let zones = Zones {
+            deck_top: [&top, &[]],
+            hand: [&hand, &[]],
+            ..Zones::default()
+        };
+        let mut board = empty_board();
+        board[0] = slot(riolu());
+        board[1] = slot(beldum());
+        // The opponent's Darkness creature does not count.
+        board[OPP_ACTIVE] = slot(impidimp());
+        assert!(!Game::new(&board, &zones).can(play));
+
+        board[0] = slot(impidimp());
+        board[2] = slot(morgrem());
+        let mut g = Game::new(&board, &zones);
+        let deck = g.view().own_deck_len;
+        g.act(play);
+        assert_eq!(g.legal(), [Action::Done, at(0), at(2)]);
+        assert!(g.opp_view().legal_actions.is_empty());
+        let poisoned = |g: &Game, s: usize| {
+            g.view().board[s].as_ref().unwrap().special_conditions & COND_POISONED != 0
+        };
+
+        // Bench only: no Poison.
+        let mut bench_only = g.fork();
+        bench_only.act(at(2));
+        assert_eq!(bench_only.legal(), [Action::Done, at(0)]);
+        bench_only.act(Action::Done);
+        assert_eq!(bench_only.legal(), [Action::Done, choose(dark())]);
+        bench_only.act(choose(dark()));
+        bench_only.chance();
+        let view = bench_only.view();
+        assert_eq!(view.phase, Phase::Main);
+        assert_eq!(view.own_deck_len, deck - 1);
+        assert_eq!(view.board[2].as_ref().unwrap().attached_energy, [dark()]);
+        assert!(view.board[0].as_ref().unwrap().attached_energy.is_empty());
+        assert!(!poisoned(&bench_only, 0));
+
+        // The Active is chosen but receives nothing: no Poison either.
+        let mut empty_handed = g.fork();
+        empty_handed.act(at(0));
+        empty_handed.act(Action::Done);
+        empty_handed.act(Action::Done);
+        empty_handed.chance();
+        assert_eq!(empty_handed.view().own_deck_len, deck);
+        assert!(!poisoned(&empty_handed, 0));
+
+        g.act(at(0));
+        assert_eq!(g.legal(), [Action::Done, at(2)]);
+        g.act(at(2));
+        g.act(choose(dark()));
+        g.act(choose(dark()));
+        g.chance();
+        let view = g.view();
+        assert_eq!(view.phase, Phase::Main);
+        assert_eq!(view.own_deck_len, deck - 2);
+        assert_eq!(view.board[0].as_ref().unwrap().attached_energy, [dark()]);
+        assert_eq!(view.board[2].as_ref().unwrap().attached_energy, [dark()]);
+        assert!(view.board[1].as_ref().unwrap().attached_energy.is_empty());
+        assert!(poisoned(&g, 0));
+        assert!(!poisoned(&g, 2));
+        assert_eq!(view.own_discard, [janine()]);
     }
 }

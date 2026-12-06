@@ -150,6 +150,19 @@ pub const ENTRIES: &[StandardCardEntry] = &[
         ),
         ..BASE
     },
+    StandardCardEntry {
+        canonical_set: "DRI",
+        canonical_number: "178",
+        canonical_name: "Team Rocket's Transceiver",
+        trainer_kind: Some(TrainerKind::Item),
+        trait_mask: TRAIT_TEAM_ROCKET,
+        categories: &[Effect::DeckSearchAndShuffle],
+        provenance: verified(
+            "https://limitlesstcg.com/cards/DRI/178",
+            "Search the deck for up to one Team Rocket Supporter, reveal it to hand, then shuffle.",
+        ),
+        ..TRAINER
+    },
 ];
 
 pub const PRINTING_ALIASES: &[PrintingAlias] = &[];
@@ -270,6 +283,24 @@ fn build(entry: &StandardCardEntry) -> Result<Option<CardDraft>, BuildError> {
                     b.deal_active_damage(200).discard_host_energy_by_units(2);
                 })?,
             ],
+            ..Default::default()
+        },
+        ("DRI", "178") => CardDraft {
+            trainer: Some(prog(|b| {
+                b.precondition(Condition::DeckNonEmpty(Actor));
+                pick(
+                    b,
+                    PickZone::Deck,
+                    CardFilter::SupporterWithTrait(TRAIT_TEAM_ROCKET),
+                    0,
+                    1,
+                    PickDest::ActorHand,
+                    true,
+                );
+                b.when(Condition::DeckNonEmpty(Actor), |b| {
+                    b.shuffle_deck(Actor);
+                });
+            })?),
             ..Default::default()
         },
         _ => return Ok(None),
@@ -736,5 +767,22 @@ mod tests {
             assert_eq!(game.view().active_seat, Seat::P1);
             assert_eq!(game.view().board[0].as_ref().unwrap().attached_energy, left);
         }
+    }
+
+    #[test]
+    fn rocket_transceiver_fetches_rocket_supporters_and_skips_others() {
+        let transceiver = card("Team Rocket's Transceiver");
+        let petrel = card("Team Rocket's Petrel");
+        let boss = card("Boss's Orders");
+        let mut pos = Position::new("Grookey", "Grookey");
+        pos.hand = vec![transceiver];
+        pos.deck = vec![petrel, boss];
+        let mut game = pos.game();
+        game.act(Action::PlayTrainer { def_id: transceiver.0 });
+        assert!(game.legal(Action::ChooseCardDef { def_id: petrel.0 }));
+        assert!(!game.legal(Action::ChooseCardDef { def_id: boss.0 }));
+        assert!(game.legal(Action::Done));
+        game.act(Action::ChooseCardDef { def_id: petrel.0 });
+        assert_eq!(game.view().own_hand, vec![petrel.0]);
     }
 }
