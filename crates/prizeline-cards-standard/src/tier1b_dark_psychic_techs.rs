@@ -367,10 +367,11 @@ mod tests {
     fn every_printing_verifies_renders_and_enters_a_standard_match() {
         let pool = compile_standard_card_pool().unwrap();
         let basics = [id("Dhelmise"); 60];
-        let spec = MatchSpec::with_programs(
+        let spec = MatchSpec::with_predicates(
             FormatConfig::STANDARD_2026_02,
             pool.card_defs,
             pool.programs,
+            pool.predicates,
             &basics,
             &basics,
         )
@@ -447,10 +448,11 @@ mod tests {
                 deck
             });
             let pool = compile_standard_card_pool().unwrap();
-            let spec = MatchSpec::with_programs(
+            let spec = MatchSpec::with_predicates(
                 FormatConfig::STANDARD_2026_02,
                 pool.card_defs,
                 pool.programs,
+                pool.predicates,
                 &p0,
                 &p1,
             )

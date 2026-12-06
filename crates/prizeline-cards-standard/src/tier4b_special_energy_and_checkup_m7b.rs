@@ -320,10 +320,11 @@ mod tests {
     fn every_printing_is_verified_compiles_renders_and_resolves_aliases() {
         let pool = compile_standard_card_pool().unwrap();
         let rellors = [id("Rellor"); 60];
-        let spec = MatchSpec::with_programs(
+        let spec = MatchSpec::with_predicates(
             FormatConfig::STANDARD_2026_02,
             pool.card_defs.clone(),
             pool.programs.clone(),
+            pool.predicates.clone(),
             &rellors,
             &rellors,
         )

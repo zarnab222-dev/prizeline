@@ -541,7 +541,7 @@ mod tests {
             prizes_per_seat: prizes,
             ..FormatConfig::STANDARD_2026_02
         };
-        MatchSpec::with_programs(format, pool.card_defs, pool.programs, &p0, &p1)
+        MatchSpec::with_predicates(format, pool.card_defs, pool.programs, pool.predicates, &p0, &p1)
             .expect("scripted spec")
     }
 
@@ -860,10 +860,11 @@ Total Cards: 60
             assert!(ids.contains(&def_id), "{} missing", entry.canonical_name);
         }
         let pool = pool();
-        let spec = MatchSpec::with_programs(
+        let spec = MatchSpec::with_predicates(
             FormatConfig::STANDARD_2026_02,
             pool.card_defs,
             pool.programs,
+            pool.predicates,
             &ids,
             &ids,
         )

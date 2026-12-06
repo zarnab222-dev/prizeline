@@ -483,10 +483,11 @@ mod tests {
             let (p0, pile0) = deck(Seat::P0, &board[..OPP_ACTIVE], deck_top);
             let (p1, pile1) = deck(Seat::P1, &board[OPP_ACTIVE..], &[]);
             let pool = compile_standard_card_pool().unwrap();
-            let spec = MatchSpec::with_programs(
+            let spec = MatchSpec::with_predicates(
                 FormatConfig::STANDARD_2026_02,
                 pool.card_defs,
                 pool.programs,
+                pool.predicates,
                 &p0,
                 &p1,
             )
@@ -548,10 +549,11 @@ mod tests {
             ],
         );
         let pool = compile_standard_card_pool().unwrap();
-        MatchSpec::with_programs(
+        MatchSpec::with_predicates(
             FormatConfig::STANDARD_2026_02,
             pool.card_defs,
             pool.programs,
+            pool.predicates,
             &deck,
             &deck,
         )

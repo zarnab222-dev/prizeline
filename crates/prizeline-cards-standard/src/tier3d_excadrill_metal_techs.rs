@@ -805,10 +805,11 @@ mod tests {
         assert_eq!(ids.iter().filter(|&&d| d == metal()).count(), 20);
         assert_eq!(ids.iter().filter(|&&d| d == fighting()).count(), 13);
         let pool = compile_standard_card_pool().unwrap();
-        MatchSpec::with_programs(
+        MatchSpec::with_predicates(
             FormatConfig::STANDARD_2026_02,
             pool.card_defs,
             pool.programs,
+            pool.predicates,
             &ids,
             &ids,
         )
@@ -1647,10 +1648,11 @@ mod tests {
             assert_eq!(ids.iter().filter(|&&d| d == def).count(), copies, "{def:?}");
         }
         let pool = compile_standard_card_pool().unwrap();
-        MatchSpec::with_programs(
+        MatchSpec::with_predicates(
             FormatConfig::STANDARD_2026_02,
             pool.card_defs,
             pool.programs,
+            pool.predicates,
             &ids,
             &ids,
         )

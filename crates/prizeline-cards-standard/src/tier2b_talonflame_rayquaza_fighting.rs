@@ -710,10 +710,11 @@ mod tests {
 
     fn spec_for_ids(p0: &[(CardDefId, usize)], p1: &[(CardDefId, usize)]) -> MatchSpec {
         let pool = pool();
-        MatchSpec::with_programs(
+        MatchSpec::with_predicates(
             FormatConfig::STANDARD_2026_02,
             pool.card_defs,
             pool.programs,
+            pool.predicates,
             &deck_ids(p0),
             &deck_ids(p1),
         )
@@ -2209,10 +2210,11 @@ Energy: 30
         };
         let (p0, p1) = (to_ids(deck_a), to_ids(deck_b));
         let pool = pool();
-        let spec = MatchSpec::with_programs(
+        let spec = MatchSpec::with_predicates(
             FormatConfig::STANDARD_2026_02,
             pool.card_defs,
             pool.programs,
+            pool.predicates,
             &p0,
             &p1,
         )
@@ -3433,10 +3435,11 @@ Energy: 30
         };
         let (p0, p1) = (to_ids(deck_ethan_thorns), to_ids(deck_solrock_hooh));
         let pool = pool();
-        let spec = MatchSpec::with_programs(
+        let spec = MatchSpec::with_predicates(
             FormatConfig::STANDARD_2026_02,
             pool.card_defs,
             pool.programs,
+            pool.predicates,
             &p0,
             &p1,
         )

@@ -41,7 +41,7 @@ fn deck(parts: &[(&str, usize)]) -> Vec<CardDefId> {
 
 fn scenario_spec(format: FormatConfig, p0: &[(&str, usize)], p1: &[(&str, usize)]) -> MatchSpec {
     let pool = pool();
-    MatchSpec::with_programs(format, pool.card_defs, pool.programs, &deck(p0), &deck(p1))
+    MatchSpec::with_predicates(format, pool.card_defs, pool.programs, pool.predicates, &deck(p0), &deck(p1))
         .expect("scenario spec valid")
 }
 

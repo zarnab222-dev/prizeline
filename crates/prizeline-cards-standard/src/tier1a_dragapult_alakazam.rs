@@ -494,10 +494,11 @@ mod tests {
         for a in PRINTING_ALIASES {
             assert_eq!(id(a.set, a.number), id(a.canonical_set, a.canonical_number));
         }
-        let spec = MatchSpec::with_programs(
+        let spec = MatchSpec::with_predicates(
             FormatConfig::STANDARD_2026_02,
             pool.card_defs,
             pool.programs,
+            pool.predicates,
             &deck,
             &deck,
         )
@@ -530,7 +531,7 @@ mod tests {
         };
         let (p0, p1) = (expand(p0), expand(p1));
         let pool = compile_standard_card_pool().unwrap();
-        MatchSpec::with_programs(
+        MatchSpec::with_predicates(
             FormatConfig {
                 opening_hand_size: opening,
                 prizes_per_seat: prizes,
@@ -539,6 +540,7 @@ mod tests {
             },
             pool.card_defs,
             pool.programs,
+            pool.predicates,
             &p0,
             &p1,
         )

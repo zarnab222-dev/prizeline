@@ -296,7 +296,7 @@ impl<'a> Position<'a> {
                 .collect()
         });
         let spec =
-            MatchSpec::with_programs(format, pool.card_defs, pool.programs, &decks[0], &decks[1])
+            MatchSpec::with_predicates(format, pool.card_defs, pool.programs, pool.predicates, &decks[0], &decks[1])
                 .unwrap();
         let snapshot = SettledMainSnapshot {
             run_seed: self.run_seed,

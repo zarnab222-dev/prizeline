@@ -571,10 +571,11 @@ mod tests {
 
     fn spec_for(p0: &[(&str, usize)], p1: &[(&str, usize)]) -> MatchSpec {
         let pool = pool();
-        MatchSpec::with_programs(
+        MatchSpec::with_predicates(
             FormatConfig::STANDARD_2026_02,
             pool.card_defs,
             pool.programs,
+            pool.predicates,
             &deck(p0),
             &deck(p1),
         )
@@ -1527,10 +1528,11 @@ Energy: 33
         };
         let (p0, p1) = (to_ids(fighting), to_ids(metal));
         let pool = pool();
-        let spec = MatchSpec::with_programs(
+        let spec = MatchSpec::with_predicates(
             FormatConfig::STANDARD_2026_02,
             pool.card_defs,
             pool.programs,
+            pool.predicates,
             &p0,
             &p1,
         )

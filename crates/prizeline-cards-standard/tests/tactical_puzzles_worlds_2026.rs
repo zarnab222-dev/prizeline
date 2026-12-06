@@ -66,10 +66,11 @@ fn spec_of(format: FormatConfig, p0: &[(&str, usize)], p1: &[(&str, usize)]) -> 
         out
     };
     let pool = compile_worlds_2026_card_pool().expect("pool compiles");
-    MatchSpec::with_programs(
+    MatchSpec::with_predicates(
         format,
         pool.card_defs,
         pool.programs,
+        pool.predicates,
         &expand(p0),
         &expand(p1),
     )

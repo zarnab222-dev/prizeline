@@ -445,10 +445,11 @@ mod tests {
         assert_eq!(ids.iter().filter(|&&d| d == swinub()).count(), 4);
         assert_eq!(ids.iter().filter(|&&d| d == water()).count(), 10);
         let pool = compile_standard_card_pool().unwrap();
-        MatchSpec::with_programs(
+        MatchSpec::with_predicates(
             FormatConfig::STANDARD_2026_02,
             pool.card_defs,
             pool.programs,
+            pool.predicates,
             &ids,
             &ids,
         )

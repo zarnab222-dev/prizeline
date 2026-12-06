@@ -431,10 +431,11 @@ mod tests {
             + &format!("{} Psychic Energy MEE 13\n", 60 - ENTRIES.len());
         let deck = resolved_deck_def_ids(&parse_and_validate_standard_deck(&input).unwrap());
         let pool = compile_standard_card_pool().unwrap();
-        let spec = MatchSpec::with_programs(
+        let spec = MatchSpec::with_predicates(
             FormatConfig::STANDARD_2026_02,
             pool.card_defs,
             pool.programs,
+            pool.predicates,
             &deck,
             &deck,
         )
@@ -557,10 +558,11 @@ mod tests {
                 }
                 deck
             });
-            let spec = MatchSpec::with_programs(
+            let spec = MatchSpec::with_predicates(
                 FormatConfig::STANDARD_2026_02,
                 pool.card_defs,
                 pool.programs,
+                pool.predicates,
                 &decks[0],
                 &decks[1],
             )
@@ -1310,10 +1312,11 @@ mod tests {
         p1[10..14].fill(lucario);
         p1[14..18].fill(riolu);
         let pool = compile_standard_card_pool().unwrap();
-        let spec = MatchSpec::with_programs(
+        let spec = MatchSpec::with_predicates(
             FormatConfig::STANDARD_2026_02,
             pool.card_defs,
             pool.programs,
+            pool.predicates,
             &p0,
             &p1,
         )

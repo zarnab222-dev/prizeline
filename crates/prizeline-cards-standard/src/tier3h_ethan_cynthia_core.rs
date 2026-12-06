@@ -537,10 +537,11 @@ mod tests {
         );
         assert_eq!(ids.iter().filter(|&&d| d == id("Frillish")).count(), 4);
         let pool = compile_standard_card_pool().unwrap();
-        MatchSpec::with_programs(
+        MatchSpec::with_predicates(
             FormatConfig::STANDARD_2026_02,
             pool.card_defs,
             pool.programs,
+            pool.predicates,
             &ids,
             &ids,
         )

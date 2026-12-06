@@ -518,10 +518,11 @@ mod tests {
         for (name, copies) in [("Mega Audino ex", 3), ("Azurill", 3), ("Canari", 4)] {
             assert_eq!(deck.iter().filter(|&&d| d == id(name)).count(), copies);
         }
-        MatchSpec::with_programs(
+        MatchSpec::with_predicates(
             FormatConfig::STANDARD_2026_02,
             pool.card_defs,
             pool.programs,
+            pool.predicates,
             &deck,
             &deck,
         )

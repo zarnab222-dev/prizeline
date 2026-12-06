@@ -526,7 +526,7 @@ mod tests {
             ..FormatConfig::STANDARD_2026_02
         };
         let pool = pool();
-        MatchSpec::with_programs(format, pool.card_defs, pool.programs, &p0, &p1)
+        MatchSpec::with_predicates(format, pool.card_defs, pool.programs, pool.predicates, &p0, &p1)
             .expect("scripted spec")
     }
 
@@ -1038,10 +1038,11 @@ Total Cards: 60
             assert!(ids.contains(&def_id), "{} missing", entry.canonical_name);
         }
         let pool = pool();
-        let spec = MatchSpec::with_programs(
+        let spec = MatchSpec::with_predicates(
             FormatConfig::STANDARD_2026_02,
             pool.card_defs,
             pool.programs,
+            pool.predicates,
             &ids,
             &ids,
         )
@@ -1303,10 +1304,11 @@ Total Cards: 60
         d0.extend(std::iter::repeat_n(fighting, 58));
         let mut d1 = vec![passimian];
         d1.extend(std::iter::repeat_n(fighting, 59));
-        let empty_spec = MatchSpec::with_programs(
+        let empty_spec = MatchSpec::with_predicates(
             FormatConfig::STANDARD_2026_02,
             pool.card_defs,
             pool.programs,
+            pool.predicates,
             &d0,
             &d1,
         )
@@ -1654,10 +1656,11 @@ Total Cards: 60
             lists[seat] = all;
         }
         let pool = pool();
-        let spec = MatchSpec::with_programs(
+        let spec = MatchSpec::with_predicates(
             FormatConfig::STANDARD_2026_02,
             pool.card_defs,
             pool.programs,
+            pool.predicates,
             &lists[0],
             &lists[1],
         )
