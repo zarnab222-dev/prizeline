@@ -1,0 +1,1618 @@
+//! Pointer-free `MatchState` (2,816 bytes, 64-byte aligned), ordered-zone
+//! doubly-linked list primitives, incarnation tracking, canonical hashing,
+//! and strict structural invariant checks.
+
+use crate::rng::{RngDomain, deterministic_shuffle};
+use crate::spec::{CardDefId, Element, MatchSpec, Supertype};
+use crate::{
+    CardId, IncarnationId, MAX_BOARD_SLOTS, MAX_CARDS, MAX_EFFECTS, MAX_EVENTS, MAX_FRAMES,
+    MAX_PILES, MatchOutcome, RulesetVersion, SCRATCH_BYTES, Seat,
+};
+
+pub const NONE_U8: u8 = 255;
+
+/// Special condition bitflags on `InPlay16::special_conditions`.
+pub const COND_ASLEEP: u8 = 1 << 0;
+pub const COND_BURNED: u8 = 1 << 1;
+pub const COND_CONFUSED: u8 = 1 << 2;
+pub const COND_PARALYZED: u8 = 1 << 3;
+pub const COND_POISONED: u8 = 1 << 4;
+
+/// Mutually exclusive rotational Special Conditions (official rulebook pp. 15-16).
+pub const COND_ROTATION_MASK: u8 = COND_ASLEEP | COND_CONFUSED | COND_PARALYZED;
+
+/// Per-seat turn flags in `Header64::flags[seat]`.
+pub const SEAT_FLAG_ENERGY_ATTACHED: u8 = 1 << 0;
+pub const SEAT_FLAG_SUPPORTER_PLAYED: u8 = 1 << 1;
+pub const SEAT_FLAG_RETREATED: u8 = 1 << 2;
+pub const SEAT_FLAG_STADIUM_PLAYED: u8 = 1 << 3;
+/// True during `seat`'s turn iff at least one of `seat`'s creatures was KO'd
+/// during `seat.opponent()`'s immediately preceding turn (NOT own turn or Checkup).
+pub const SEAT_FLAG_KO_DURING_OPP_LAST_TURN: u8 = 1 << 4;
+/// Scratch flag set ONLY when `seat`'s creature is KO'd during `seat.opponent()`'s turn.
+pub const SEAT_FLAG_KO_BY_OPP_THIS_TURN: u8 = 1 << 5;
+
+/// Reveal bitflags on `CardRow8::reveal_mask`.
+pub const REVEAL_P0: u8 = 1 << 0;
+pub const REVEAL_P1: u8 = 1 << 1;
+pub const REVEAL_PUBLIC: u8 = 1 << 2;
+
+/// Public event kinds stored in `MatchState::events`.
+pub const PUB_EVENT_SEARCH_REVEAL: u8 = 1;
+pub const PUB_EVENT_MULLIGAN_REVEAL: u8 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Zone {
+    Deck = 0,
+    Hand = 1,
+    Discard = 2,
+    Prizes = 3,
+    LostZone = 4,
+    BoardRoot = 5,
+    AttachedEvolution = 6,
+    AttachedEnergy = 7,
+    AttachedTool = 8,
+    Stadium = 9,
+    TempReveal = 10,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Phase {
+    SetupOpening = 0,
+    SetupChooseActive = 1,
+    SetupChooseBench = 2,
+    SetupDealPrizes = 3,
+    TurnStartDraw = 4,
+    Main = 5,
+    AwaitPrompt = 6,
+    AwaitChance = 7,
+    Checkup = 8,
+    Terminal = 9,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum PromptKind {
+    None = 0,
+    SetupActive = 1,
+    SetupBench = 2,
+    MainAction = 3,
+    PromoteBenched = 4,
+    ChooseOpponentBenchSwitch = 5,
+    ChooseOwnBenchSwitch = 6,
+    ChooseDeckSearchCard = 7,
+    ChooseTopDeckKeep = 8,
+    ChooseBenchSnipeTarget = 9,
+    ChooseBenchCounterTarget = 10,
+    ChooseOpponentEnergyDiscard = 11,
+    ChooseOpponentEnergyCard = 12,
+    ChooseRetreatEnergy = 13,
+    ChooseMulliganDrawCount = 14,
+    ChoosePrizeSlot = 15,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum ChanceKind {
+    None = 0,
+    SetupShuffleAndDeal = 1,
+    CoinFlipAttackBonus = 2,
+    CoinFlipConfusedAttack = 3,
+    CoinFlipHammer = 4,
+    ShuffleDeck = 5,
+    CheckupBurnFlip = 6,
+    CheckupSleepFlip = 7,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum EffectKind {
+    None = 0,
+    ItemLock = 1,
+    AceSpecLock = 2,
+}
+
+/// Pile indices inside `MatchState::piles[16]`.
+#[inline]
+pub const fn deck_pile(seat: Seat) -> usize {
+    match seat {
+        Seat::P0 => 0,
+        Seat::P1 => 5,
+    }
+}
+
+#[inline]
+pub const fn hand_pile(seat: Seat) -> usize {
+    match seat {
+        Seat::P0 => 1,
+        Seat::P1 => 6,
+    }
+}
+
+#[inline]
+pub const fn discard_pile(seat: Seat) -> usize {
+    match seat {
+        Seat::P0 => 2,
+        Seat::P1 => 7,
+    }
+}
+
+#[inline]
+pub const fn prize_pile(seat: Seat) -> usize {
+    match seat {
+        Seat::P0 => 3,
+        Seat::P1 => 8,
+    }
+}
+
+#[inline]
+pub const fn lost_pile(seat: Seat) -> usize {
+    match seat {
+        Seat::P0 => 4,
+        Seat::P1 => 9,
+    }
+}
+
+#[inline]
+pub const fn reveal_pile(seat: Seat) -> usize {
+    match seat {
+        Seat::P0 => 10,
+        Seat::P1 => 11,
+    }
+}
+
+/// Board slot indexing: P0 owns `0..9` (`0` = Active, `1..9` = Bench 0..7);
+/// P1 owns `9..18` (`9` = Active, `10..18` = Bench 0..7).
+#[inline]
+pub const fn active_slot(seat: Seat) -> usize {
+    match seat {
+        Seat::P0 => 0,
+        Seat::P1 => 9,
+    }
+}
+
+#[inline]
+pub const fn bench_slot(seat: Seat, bench_idx: usize) -> usize {
+    active_slot(seat) + 1 + bench_idx
+}
+
+#[inline]
+pub const fn seat_slot_range(seat: Seat) -> core::ops::Range<usize> {
+    match seat {
+        Seat::P0 => 0..9,
+        Seat::P1 => 9..18,
+    }
+}
+
+#[inline]
+pub const fn slot_owner(slot: usize) -> Seat {
+    if slot < 9 { Seat::P0 } else { Seat::P1 }
+}
+
+#[inline]
+pub const fn is_active_slot(slot: usize) -> bool {
+    slot == 0 || slot == 9
+}
+
+#[inline]
+pub const fn reveal_bit_for(seat: Seat) -> u8 {
+    match seat {
+        Seat::P0 => REVEAL_P0,
+        Seat::P1 => REVEAL_P1,
+    }
+}
+
+/// 64-byte header (zero internal padding).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub struct Header64 {
+    pub(crate) run_seed: u64,
+    pub(crate) episode_id: u64,
+    pub(crate) rng_counter: u64,
+    pub(crate) ruleset: u16,
+    pub(crate) turn: u16,
+    pub(crate) next_incarnation: u16,
+    pub(crate) chance_outcomes: u16,
+    pub(crate) ability_group_used: [u16; 2],
+    pub(crate) turn_limit: u16,
+    pub(crate) active_seat: u8,
+    pub(crate) phase: u8,
+    pub(crate) chooser: u8,
+    pub(crate) outcome: u8,
+    pub(crate) flags: [u8; 2],
+    pub(crate) bench_limit: [u8; 2],
+    pub(crate) mulligan_count: [u8; 2],
+    pub(crate) mulligan_draws_pending: u8,
+    pub(crate) stadium_card: u8,
+    pub(crate) stadium_owner: u8,
+    pub(crate) frame_len: u8,
+    pub(crate) effect_len: u8,
+    pub(crate) event_len: u8,
+    pub(crate) prompt_kind: u8,
+    pub(crate) chance_kind: u8,
+    pub(crate) card_count: u8,
+    pub(crate) deck_size_per_seat: u8,
+    pub(crate) prizes_per_seat: u8,
+    pub(crate) first_seat: u8,
+    pub(crate) setup_done_mask: u8,
+    pub(crate) pending_promote_mask: u8,
+    pub(crate) checkup_stage: u8,
+    pub(crate) setup_mulligan_phase: u8,
+}
+
+impl Default for Header64 {
+    fn default() -> Self {
+        Self {
+            run_seed: 0,
+            episode_id: 0,
+            rng_counter: 0,
+            ruleset: RulesetVersion::Standard2026_02 as u16,
+            turn: 0,
+            next_incarnation: 1,
+            chance_outcomes: 0,
+            ability_group_used: [0, 0],
+            turn_limit: 0,
+            active_seat: Seat::P0 as u8,
+            phase: Phase::SetupOpening as u8,
+            chooser: Seat::P0 as u8,
+            outcome: 0,
+            flags: [0, 0],
+            bench_limit: [5, 5],
+            mulligan_count: [0, 0],
+            mulligan_draws_pending: 0,
+            stadium_card: NONE_U8,
+            stadium_owner: NONE_U8,
+            frame_len: 0,
+            effect_len: 0,
+            event_len: 0,
+            prompt_kind: PromptKind::None as u8,
+            chance_kind: ChanceKind::None as u8,
+            card_count: 0,
+            deck_size_per_seat: 0,
+            prizes_per_seat: 0,
+            first_seat: Seat::P0 as u8,
+            setup_done_mask: 0,
+            pending_promote_mask: 0,
+            checkup_stage: 0,
+            setup_mulligan_phase: 0,
+        }
+    }
+}
+
+/// 8-byte physical card row (zero padding).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub struct CardRow8 {
+    pub(crate) owner: u8,
+    pub(crate) zone: u8,
+    pub(crate) host: u8,
+    pub(crate) prev: u8,
+    pub(crate) next: u8,
+    pub(crate) reveal_mask: u8,
+    pub(crate) flags: u8,
+    pub(crate) aux: u8,
+}
+
+impl Default for CardRow8 {
+    fn default() -> Self {
+        Self {
+            owner: 0,
+            zone: Zone::Deck as u8,
+            host: NONE_U8,
+            prev: NONE_U8,
+            next: NONE_U8,
+            reveal_mask: 0,
+            flags: 0,
+            aux: 0,
+        }
+    }
+}
+
+/// 4-byte ordered pile anchor (zero padding).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub struct Pile4 {
+    pub(crate) head: u8,
+    pub(crate) tail: u8,
+    pub(crate) len: u8,
+    pub(crate) flags: u8,
+}
+
+impl Default for Pile4 {
+    fn default() -> Self {
+        Self {
+            head: NONE_U8,
+            tail: NONE_U8,
+            len: 0,
+            flags: 0,
+        }
+    }
+}
+
+/// 16-byte in-play board slot (zero padding).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub struct InPlay16 {
+    pub(crate) incarnation: u16,
+    pub(crate) damage: u16,
+    pub(crate) turn_entered: u16,
+    pub(crate) root_card: u8,
+    pub(crate) evo_head: u8,
+    pub(crate) attach_head: u8,
+    pub(crate) special_conditions: u8,
+    pub(crate) ability_used_mask: u8,
+    pub(crate) flags: u8,
+    pub(crate) owner: u8,
+    pub(crate) slot_pos: u8,
+    pub(crate) reserved: [u8; 2],
+}
+
+impl Default for InPlay16 {
+    fn default() -> Self {
+        Self {
+            incarnation: 0,
+            damage: 0,
+            turn_entered: 0,
+            root_card: NONE_U8,
+            evo_head: NONE_U8,
+            attach_head: NONE_U8,
+            special_conditions: 0,
+            ability_used_mask: 0,
+            flags: 0,
+            owner: 0,
+            slot_pos: 0,
+            reserved: [0; 2],
+        }
+    }
+}
+
+impl InPlay16 {
+    #[inline]
+    pub const fn is_occupied(&self) -> bool {
+        self.incarnation != 0
+    }
+}
+
+/// 32-byte continuation / VM frame (zero padding).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(C)]
+pub struct Frame32 {
+    pub(crate) program_id: u16,
+    pub(crate) pc: u16,
+    pub(crate) actor_incarnation: u16,
+    pub(crate) fuel: u16,
+    pub(crate) regs: [u16; 6],
+    pub(crate) actor_seat: u8,
+    pub(crate) source_card: u8,
+    pub(crate) resume_tag: u8,
+    pub(crate) stage: u8,
+    pub(crate) flags: [u8; 8],
+}
+
+/// 16-byte lasting/delayed effect slot (zero padding).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(C)]
+pub struct Effect16 {
+    pub(crate) subject_incarnation: u16,
+    pub(crate) expiry_turn: u16,
+    pub(crate) param: u16,
+    pub(crate) source_card: u8,
+    pub(crate) kind: u8,
+    pub(crate) subject_seat: u8,
+    pub(crate) expiry_phase: u8,
+    pub(crate) flags: u8,
+    pub(crate) reserved: [u8; 5],
+}
+
+/// 8-byte public event log entry (zero padding).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(C)]
+pub struct Event8 {
+    pub(crate) amount: u16,
+    pub(crate) flags: u16,
+    pub(crate) kind: u8,
+    pub(crate) seat: u8,
+    pub(crate) slot: u8,
+    pub(crate) card: u8,
+}
+
+/// Pointer-free match state snapshot (2,816 bytes, 64-byte aligned).
+///
+/// All internal fields are crate-private so external consumers (RL encoders,
+/// belief trackers, search) can only inspect game state through `PlayerView`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[repr(C, align(64))]
+pub struct MatchState {
+    pub(crate) header: Header64,
+    pub(crate) cards: [CardRow8; MAX_CARDS],
+    pub(crate) piles: [Pile4; MAX_PILES],
+    pub(crate) board: [InPlay16; MAX_BOARD_SLOTS],
+    pub(crate) frames: [Frame32; MAX_FRAMES],
+    pub(crate) effects: [Effect16; MAX_EFFECTS],
+    pub(crate) events: [Event8; MAX_EVENTS],
+    pub(crate) scratch: [u8; SCRATCH_BYTES],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InvariantError {
+    CardVisitedMultipleTimes(u8),
+    CardMissing(u8),
+    PileLinkMismatch { pile: usize, card: u8 },
+    PileLengthMismatch { pile: usize, expected: u8, actual: u8 },
+    BoardSlotCorrupt { slot: usize, detail: &'static str },
+    CapacityOutOfBounds(&'static str),
+}
+
+impl MatchState {
+    /// Explicit snapshot helper so full-state copies stay visible in review.
+    #[inline]
+    pub fn snapshot(&self) -> Self {
+        self.clone()
+    }
+
+    pub fn active_seat(&self) -> Seat {
+        Seat::from_u8(self.header.active_seat)
+    }
+
+    pub fn chooser(&self) -> Seat {
+        Seat::from_u8(self.header.chooser)
+    }
+
+    pub fn turn(&self) -> u16 {
+        self.header.turn
+    }
+
+    pub fn phase(&self) -> Phase {
+        Phase::from_u8(self.header.phase)
+    }
+
+    pub fn outcome(&self) -> Option<MatchOutcome> {
+        match self.header.outcome {
+            1 => Some(MatchOutcome::Winner(Seat::P0)),
+            2 => Some(MatchOutcome::Winner(Seat::P1)),
+            3 => Some(MatchOutcome::Draw),
+            4 => Some(MatchOutcome::SuddenDeathTiebreak),
+            _ => None,
+        }
+    }
+
+    pub fn mulligan_counts(&self) -> [u8; 2] {
+        self.header.mulligan_count
+    }
+
+    /// Construct an initial match state with all physical cards placed in each
+    /// player's ordered deck pile (`0..deck_size` for P0, `deck_size..2*deck_size` for P1).
+    pub fn new_initial(spec: &MatchSpec, run_seed: u64, episode_id: u64, first_seat: Seat) -> Self {
+        let mut st = Self {
+            header: Header64 {
+                run_seed,
+                episode_id,
+                rng_counter: 0,
+                ruleset: spec.format.ruleset as u16,
+                turn: 0,
+                next_incarnation: 1,
+                chance_outcomes: 0,
+                ability_group_used: [0, 0],
+                turn_limit: spec.format.turn_limit,
+                active_seat: first_seat as u8,
+                phase: Phase::SetupOpening as u8,
+                chooser: first_seat as u8,
+                outcome: 0,
+                flags: [0, 0],
+                bench_limit: [spec.format.bench_limit; 2],
+                mulligan_count: [0, 0],
+                mulligan_draws_pending: 0,
+                stadium_card: NONE_U8,
+                stadium_owner: NONE_U8,
+                frame_len: 0,
+                effect_len: 0,
+                event_len: 0,
+                prompt_kind: PromptKind::None as u8,
+                chance_kind: ChanceKind::SetupShuffleAndDeal as u8,
+                card_count: spec.card_count,
+                deck_size_per_seat: spec.format.deck_size_per_seat,
+                prizes_per_seat: spec.format.prizes_per_seat,
+                first_seat: first_seat as u8,
+                setup_done_mask: 0,
+                pending_promote_mask: 0,
+                checkup_stage: 0,
+                setup_mulligan_phase: 0,
+            },
+            cards: [CardRow8::default(); MAX_CARDS],
+            piles: [Pile4::default(); MAX_PILES],
+            board: [InPlay16::default(); MAX_BOARD_SLOTS],
+            frames: [Frame32::default(); MAX_FRAMES],
+            effects: [Effect16::default(); MAX_EFFECTS],
+            events: [Event8::default(); MAX_EVENTS],
+            scratch: [0; SCRATCH_BYTES],
+        };
+
+        for (slot, b) in st.board.iter_mut().enumerate() {
+            b.owner = slot_owner(slot) as u8;
+            b.slot_pos = if slot < 9 { slot as u8 } else { (slot - 9) as u8 };
+        }
+
+        let per_seat = spec.format.deck_size_per_seat as usize;
+        for i in 0..per_seat {
+            let cid = CardId(i as u8);
+            st.cards[i].owner = Seat::P0 as u8;
+            st.push_pile_back(deck_pile(Seat::P0), cid, Zone::Deck, 0);
+        }
+        for i in 0..per_seat {
+            let cid = CardId((per_seat + i) as u8);
+            st.cards[per_seat + i].owner = Seat::P1 as u8;
+            st.push_pile_back(deck_pile(Seat::P1), cid, Zone::Deck, 0);
+        }
+        st
+    }
+
+    // --- Ordered-zone doubly-linked list primitives ---
+
+    pub(crate) fn push_pile_back(
+        &mut self,
+        pile_idx: usize,
+        card: CardId,
+        zone: Zone,
+        reveal_mask: u8,
+    ) {
+        let id = card.0;
+        let old_tail = self.piles[pile_idx].tail;
+        let row = &mut self.cards[id as usize];
+        row.zone = zone as u8;
+        row.host = NONE_U8;
+        row.prev = old_tail;
+        row.next = NONE_U8;
+        row.reveal_mask = reveal_mask;
+        if old_tail != NONE_U8 {
+            self.cards[old_tail as usize].next = id;
+        } else {
+            self.piles[pile_idx].head = id;
+        }
+        self.piles[pile_idx].tail = id;
+        self.piles[pile_idx].len = self.piles[pile_idx]
+            .len
+            .checked_add(1)
+            .expect("pile len overflow");
+    }
+
+    pub(crate) fn pop_pile_front(&mut self, pile_idx: usize) -> Option<CardId> {
+        let head = self.piles[pile_idx].head;
+        if head == NONE_U8 {
+            return None;
+        }
+        self.remove_from_pile(pile_idx, CardId(head));
+        Some(CardId(head))
+    }
+
+    pub(crate) fn remove_from_pile(&mut self, pile_idx: usize, card: CardId) {
+        let id = card.0;
+        let prev = self.cards[id as usize].prev;
+        let next = self.cards[id as usize].next;
+        if prev != NONE_U8 {
+            self.cards[prev as usize].next = next;
+        } else {
+            debug_assert_eq!(self.piles[pile_idx].head, id);
+            self.piles[pile_idx].head = next;
+        }
+        if next != NONE_U8 {
+            self.cards[next as usize].prev = prev;
+        } else {
+            debug_assert_eq!(self.piles[pile_idx].tail, id);
+            self.piles[pile_idx].tail = prev;
+        }
+        self.cards[id as usize].prev = NONE_U8;
+        self.cards[id as usize].next = NONE_U8;
+        self.piles[pile_idx].len = self.piles[pile_idx]
+            .len
+            .checked_sub(1)
+            .expect("pile len underflow");
+    }
+
+    /// Collect all `CardId`s in a pile in exact head-to-tail order into a fixed stack buffer.
+    pub(crate) fn collect_pile(&self, pile_idx: usize, out: &mut [CardId; MAX_CARDS]) -> usize {
+        let mut cur = self.piles[pile_idx].head;
+        let mut n = 0usize;
+        while cur != NONE_U8 {
+            out[n] = CardId(cur);
+            n += 1;
+            cur = self.cards[cur as usize].next;
+        }
+        debug_assert_eq!(n, self.piles[pile_idx].len as usize);
+        n
+    }
+
+    /// Shuffle a pile in-place using the deterministic counter-based RNG.
+    pub(crate) fn shuffle_pile(&mut self, pile_idx: usize, zone: Zone, domain: RngDomain) {
+        let len = self.piles[pile_idx].len as usize;
+        if len <= 1 {
+            if let Some(cid) = self.pop_pile_front(pile_idx) {
+                self.push_pile_back(pile_idx, cid, zone, 0);
+            }
+            return;
+        }
+        let mut buf = [CardId(0); MAX_CARDS];
+        let mut n = 0usize;
+        while let Some(cid) = self.pop_pile_front(pile_idx) {
+            buf[n] = cid;
+            n += 1;
+        }
+        deterministic_shuffle(
+            &mut buf[..n],
+            self.header.run_seed,
+            self.header.episode_id,
+            domain,
+            &mut self.header.rng_counter,
+        );
+        for &cid in &buf[..n] {
+            self.push_pile_back(pile_idx, cid, zone, 0);
+        }
+    }
+
+    /// Push a public event into the bounded public event ring (`events[32]`).
+    pub(crate) fn record_public_event(&mut self, kind: u8, seat: Seat, def_id: CardDefId) {
+        let ev = Event8 {
+            amount: def_id.0,
+            flags: 0,
+            kind,
+            seat: seat as u8,
+            slot: 0,
+            card: 0,
+        };
+        if (self.header.event_len as usize) < MAX_EVENTS {
+            let idx = self.header.event_len as usize;
+            self.events[idx] = ev;
+            self.header.event_len += 1;
+        } else {
+            // Shift oldest out (bounded 32-event recent public event window).
+            for i in 1..MAX_EVENTS {
+                self.events[i - 1] = self.events[i];
+            }
+            self.events[MAX_EVENTS - 1] = ev;
+        }
+    }
+
+    // --- Board slot & incarnation primitives ---
+
+    pub(crate) fn alloc_incarnation(&mut self) -> IncarnationId {
+        let id = self.header.next_incarnation;
+        self.header.next_incarnation = id.checked_add(1).expect("incarnation id overflow");
+        IncarnationId(id)
+    }
+
+    /// Place a Basic creature (already detached from its previous pile) onto an empty board slot.
+    /// During setup, `face_down = true` hides `root_def` from the opponent until joint reveal.
+    pub(crate) fn place_basic_on_slot(&mut self, slot: usize, card: CardId, face_down: bool) {
+        debug_assert!(!self.board[slot].is_occupied());
+        let inc = self.alloc_incarnation();
+        let owner = slot_owner(slot);
+        self.board[slot] = InPlay16 {
+            incarnation: inc.0,
+            damage: 0,
+            turn_entered: self.header.turn,
+            root_card: card.0,
+            evo_head: NONE_U8,
+            attach_head: NONE_U8,
+            special_conditions: 0,
+            ability_used_mask: 0,
+            flags: 0,
+            owner: owner as u8,
+            slot_pos: if slot < 9 { slot as u8 } else { (slot - 9) as u8 },
+            reserved: [0; 2],
+        };
+        let row = &mut self.cards[card.0 as usize];
+        row.zone = Zone::BoardRoot as u8;
+        row.host = slot as u8;
+        row.prev = NONE_U8;
+        row.next = NONE_U8;
+        row.reveal_mask = if face_down {
+            reveal_bit_for(owner)
+        } else {
+            REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1
+        };
+    }
+
+    /// Reveal all face-down setup board placements simultaneously before turn 1.
+    pub(crate) fn reveal_all_board_slots(&mut self) {
+        for slot in &self.board {
+            if slot.is_occupied() {
+                self.cards[slot.root_card as usize].reveal_mask =
+                    REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1;
+            }
+        }
+    }
+
+    /// Evolve an occupied board slot with `evo_card` (already detached from hand).
+    /// Official rulebook (Standard2026_02): evolving clears Special Conditions and
+    /// creature-bound lasting effects, sets `turn_entered` to current turn, and
+    /// preserves damage and attachments.
+    pub(crate) fn evolve_slot(&mut self, slot: usize, evo_card: CardId) {
+        debug_assert!(self.board[slot].is_occupied());
+        let inc = self.board[slot].incarnation;
+        self.prune_incarnation_effects(inc);
+
+        let prev_root = self.board[slot].root_card;
+        let old_evo_head = self.board[slot].evo_head;
+
+        {
+            let r = &mut self.cards[prev_root as usize];
+            r.zone = Zone::AttachedEvolution as u8;
+            r.host = slot as u8;
+            r.prev = NONE_U8;
+            r.next = old_evo_head;
+            r.reveal_mask = REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1;
+        }
+        if old_evo_head != NONE_U8 {
+            self.cards[old_evo_head as usize].prev = prev_root;
+        }
+        self.board[slot].evo_head = prev_root;
+
+        {
+            let r = &mut self.cards[evo_card.0 as usize];
+            r.zone = Zone::BoardRoot as u8;
+            r.host = slot as u8;
+            r.prev = NONE_U8;
+            r.next = NONE_U8;
+            r.reveal_mask = REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1;
+        }
+        self.board[slot].root_card = evo_card.0;
+        self.board[slot].turn_entered = self.header.turn;
+        self.board[slot].special_conditions = 0;
+        self.board[slot].ability_used_mask = 0;
+    }
+
+    /// Apply a Special Condition enforcing official mutual exclusion among
+    /// `{Asleep, Confused, Paralyzed}` while allowing `Poisoned`/`Burned` to stack.
+    pub(crate) fn apply_special_condition(&mut self, slot: usize, cond: u8) {
+        if !self.board[slot].is_occupied() {
+            return;
+        }
+        if (cond & COND_ROTATION_MASK) != 0 {
+            self.board[slot].special_conditions &= !COND_ROTATION_MASK;
+        }
+        self.board[slot].special_conditions |= cond;
+    }
+
+    /// Attach an Energy or Tool card (already detached from its previous pile) to an occupied slot.
+    pub(crate) fn attach_card_to_slot(&mut self, slot: usize, card: CardId, zone: Zone) {
+        debug_assert!(self.board[slot].is_occupied());
+        debug_assert!(zone == Zone::AttachedEnergy || zone == Zone::AttachedTool);
+        let old_head = self.board[slot].attach_head;
+        {
+            let r = &mut self.cards[card.0 as usize];
+            r.zone = zone as u8;
+            r.host = slot as u8;
+            r.prev = NONE_U8;
+            r.next = old_head;
+            r.reveal_mask = REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1;
+        }
+        if old_head != NONE_U8 {
+            self.cards[old_head as usize].prev = card.0;
+        }
+        self.board[slot].attach_head = card.0;
+    }
+
+    /// Detach a specific attached card from `slot`'s `attach_head` list.
+    pub(crate) fn detach_card_from_slot(&mut self, slot: usize, card: CardId) {
+        let id = card.0;
+        let prev = self.cards[id as usize].prev;
+        let next = self.cards[id as usize].next;
+        if prev != NONE_U8 {
+            self.cards[prev as usize].next = next;
+        } else {
+            debug_assert_eq!(self.board[slot].attach_head, id);
+            self.board[slot].attach_head = next;
+        }
+        if next != NONE_U8 {
+            self.cards[next as usize].prev = prev;
+        }
+        self.cards[id as usize].prev = NONE_U8;
+        self.cards[id as usize].next = NONE_U8;
+        self.cards[id as usize].host = NONE_U8;
+    }
+
+    /// Move an entire occupied board slot (root + evolution chain + attachments)
+    /// into a destination pile and prune creature-bound lasting effects.
+    pub(crate) fn clear_slot_to_pile(
+        &mut self,
+        slot: usize,
+        dest_pile: usize,
+        dest_zone: Zone,
+        reveal: u8,
+    ) {
+        debug_assert!(self.board[slot].is_occupied());
+        let inc = self.board[slot].incarnation;
+        self.prune_incarnation_effects(inc);
+
+        let root = self.board[slot].root_card;
+        let mut evo = self.board[slot].evo_head;
+        let mut att = self.board[slot].attach_head;
+
+        let owner = self.board[slot].owner;
+        let pos = self.board[slot].slot_pos;
+        self.board[slot] = InPlay16 {
+            owner,
+            slot_pos: pos,
+            ..InPlay16::default()
+        };
+
+        self.cards[root as usize].prev = NONE_U8;
+        self.cards[root as usize].next = NONE_U8;
+        self.cards[root as usize].host = NONE_U8;
+        self.push_pile_back(dest_pile, CardId(root), dest_zone, reveal);
+
+        while evo != NONE_U8 {
+            let next = self.cards[evo as usize].next;
+            self.cards[evo as usize].prev = NONE_U8;
+            self.cards[evo as usize].next = NONE_U8;
+            self.cards[evo as usize].host = NONE_U8;
+            self.push_pile_back(dest_pile, CardId(evo), dest_zone, reveal);
+            evo = next;
+        }
+
+        while att != NONE_U8 {
+            let next = self.cards[att as usize].next;
+            self.cards[att as usize].prev = NONE_U8;
+            self.cards[att as usize].next = NONE_U8;
+            self.cards[att as usize].host = NONE_U8;
+            self.push_pile_back(dest_pile, CardId(att), dest_zone, reveal);
+            att = next;
+        }
+    }
+
+    /// Swap a seat's Active slot with one of its Bench slots. Moving out of Active
+    /// clears Special Conditions and creature-bound lasting effects on the departing Active.
+    pub(crate) fn swap_active_with_bench(&mut self, seat: Seat, bench_slot_idx: usize) {
+        let act = active_slot(seat);
+        debug_assert!(bench_slot_idx != act && slot_owner(bench_slot_idx) == seat);
+        debug_assert!(self.board[bench_slot_idx].is_occupied());
+
+        if self.board[act].is_occupied() {
+            let inc = self.board[act].incarnation;
+            self.prune_incarnation_effects(inc);
+            self.board[act].special_conditions = 0;
+        }
+
+        self.board.swap(act, bench_slot_idx);
+        self.board[act].slot_pos = 0;
+        self.board[bench_slot_idx].slot_pos = (bench_slot_idx - act) as u8;
+        self.rebind_slot_card_hosts(act);
+        self.rebind_slot_card_hosts(bench_slot_idx);
+    }
+
+    fn rebind_slot_card_hosts(&mut self, slot: usize) {
+        if !self.board[slot].is_occupied() {
+            return;
+        }
+        let root = self.board[slot].root_card;
+        self.cards[root as usize].host = slot as u8;
+        let mut evo = self.board[slot].evo_head;
+        while evo != NONE_U8 {
+            self.cards[evo as usize].host = slot as u8;
+            evo = self.cards[evo as usize].next;
+        }
+        let mut att = self.board[slot].attach_head;
+        while att != NONE_U8 {
+            self.cards[att as usize].host = slot as u8;
+            att = self.cards[att as usize].next;
+        }
+    }
+
+    /// Count attached energy provided by element on `slot`.
+    pub(crate) fn attached_energy_pool(&self, spec: &MatchSpec, slot: usize) -> [u8; Element::COUNT] {
+        let mut pool = [0u8; Element::COUNT];
+        let mut cur = self.board[slot].attach_head;
+        while cur != NONE_U8 {
+            if self.cards[cur as usize].zone == Zone::AttachedEnergy as u8 {
+                let def = spec.def_of(CardId(cur));
+                if def.supertype == Supertype::Energy {
+                    pool[def.energy_provides as usize] =
+                        pool[def.energy_provides as usize].saturating_add(def.energy_amount);
+                }
+            }
+            cur = self.cards[cur as usize].next;
+        }
+        pool
+    }
+
+    /// Collect distinct Energy `CardDefId`s attached to `slot` into a small stack buffer.
+    pub(crate) fn distinct_attached_energy_defs(
+        &self,
+        spec: &MatchSpec,
+        slot: usize,
+        out: &mut [CardDefId; MAX_CARDS],
+    ) -> usize {
+        let mut n = 0usize;
+        let mut cur = self.board[slot].attach_head;
+        while cur != NONE_U8 {
+            if self.cards[cur as usize].zone == Zone::AttachedEnergy as u8 {
+                let d = spec.def_id_of(CardId(cur));
+                if !out[..n].contains(&d) {
+                    out[n] = d;
+                    n += 1;
+                }
+            }
+            cur = self.cards[cur as usize].next;
+        }
+        out[..n].sort_unstable();
+        n
+    }
+
+    pub(crate) fn find_attached_energy_by_def(
+        &self,
+        spec: &MatchSpec,
+        slot: usize,
+        def_id: CardDefId,
+    ) -> Option<CardId> {
+        let mut cur = self.board[slot].attach_head;
+        while cur != NONE_U8 {
+            if self.cards[cur as usize].zone == Zone::AttachedEnergy as u8
+                && spec.def_id_of(CardId(cur)) == def_id
+            {
+                return Some(CardId(cur));
+            }
+            cur = self.cards[cur as usize].next;
+        }
+        None
+    }
+
+    /// Effective retreat cost of `slot`, accounting for Tool continuous modifiers.
+    pub(crate) fn effective_retreat_cost(&self, spec: &MatchSpec, slot: usize) -> u8 {
+        if !self.board[slot].is_occupied() {
+            return 0;
+        }
+        let root_def = spec.def_of(CardId(self.board[slot].root_card));
+        let mut cost = root_def.retreat_cost;
+        let mut cur = self.board[slot].attach_head;
+        while cur != NONE_U8 {
+            if self.cards[cur as usize].zone == Zone::AttachedTool as u8 {
+                let tdef = spec.def_of(CardId(cur));
+                if let crate::spec::PassiveEffect::RetreatCostReduction { amount } = tdef.passive {
+                    cost = cost.saturating_sub(amount);
+                }
+            }
+            cur = self.cards[cur as usize].next;
+        }
+        cost
+    }
+
+    pub(crate) fn slot_has_tool(&self, slot: usize) -> bool {
+        let mut cur = self.board[slot].attach_head;
+        while cur != NONE_U8 {
+            if self.cards[cur as usize].zone == Zone::AttachedTool as u8 {
+                return true;
+            }
+            cur = self.cards[cur as usize].next;
+        }
+        false
+    }
+
+    pub(crate) fn first_empty_bench_slot(&self, seat: Seat) -> Option<usize> {
+        let limit = self.header.bench_limit[seat as usize] as usize;
+        for b in 0..limit {
+            let s = bench_slot(seat, b);
+            if !self.board[s].is_occupied() {
+                return Some(s);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn bench_count(&self, seat: Seat) -> usize {
+        let limit = self.header.bench_limit[seat as usize] as usize;
+        (0..limit)
+            .filter(|&b| self.board[bench_slot(seat, b)].is_occupied())
+            .count()
+    }
+
+    /// Check seat-wide (`incarnation == 0`) or creature-bound (`incarnation == id`) lasting effect.
+    pub(crate) fn has_lasting_effect(
+        &self,
+        kind: EffectKind,
+        seat: Seat,
+        incarnation: u16,
+    ) -> bool {
+        self.effects
+            .iter()
+            .take(self.header.effect_len as usize)
+            .any(|e| {
+                e.kind == kind as u8
+                    && e.subject_seat == seat as u8
+                    && (e.subject_incarnation == 0 || e.subject_incarnation == incarnation)
+            })
+    }
+
+    pub(crate) fn push_effect(&mut self, effect: Effect16) {
+        let idx = self.header.effect_len as usize;
+        assert!(idx < MAX_EFFECTS, "MatchState effects capacity exceeded");
+        self.effects[idx] = effect;
+        self.header.effect_len += 1;
+    }
+
+    pub(crate) fn prune_incarnation_effects(&mut self, incarnation: u16) {
+        if incarnation == 0 {
+            return;
+        }
+        let len = self.header.effect_len as usize;
+        let mut write = 0usize;
+        for read in 0..len {
+            let e = self.effects[read];
+            if e.subject_incarnation != incarnation {
+                self.effects[write] = e;
+                write += 1;
+            }
+        }
+        for e in self.effects.iter_mut().take(len).skip(write) {
+            *e = Effect16::default();
+        }
+        self.header.effect_len = write as u8;
+    }
+
+    pub(crate) fn expire_effects(&mut self, turn: u16, phase: Phase) {
+        let mut write = 0usize;
+        let len = self.header.effect_len as usize;
+        for read in 0..len {
+            let e = self.effects[read];
+            let expired =
+                e.expiry_turn < turn || (e.expiry_turn == turn && e.expiry_phase == phase as u8);
+            if !expired {
+                self.effects[write] = e;
+                write += 1;
+            }
+        }
+        for e in self.effects.iter_mut().take(len).skip(write) {
+            *e = Effect16::default();
+        }
+        self.header.effect_len = write as u8;
+    }
+
+    /// Set a new Stadium card (already removed from hand), discarding any prior Stadium.
+    pub(crate) fn play_stadium(&mut self, owner: Seat, card: CardId) {
+        if self.header.stadium_card != NONE_U8 {
+            let old = CardId(self.header.stadium_card);
+            let old_owner = Seat::from_u8(self.cards[old.0 as usize].owner);
+            self.push_pile_back(
+                discard_pile(old_owner),
+                old,
+                Zone::Discard,
+                REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
+            );
+        }
+        self.header.stadium_card = card.0;
+        self.header.stadium_owner = owner as u8;
+        let row = &mut self.cards[card.0 as usize];
+        row.zone = Zone::Stadium as u8;
+        row.host = NONE_U8;
+        row.prev = NONE_U8;
+        row.next = NONE_U8;
+        row.reveal_mask = REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1;
+    }
+
+    /// Verify 100% physical card conservation, doubly-linked list integrity,
+    /// board topology, and live-length bounds.
+    pub fn verify_invariants(&self) -> Result<(), InvariantError> {
+        let count = self.header.card_count as usize;
+        if count > MAX_CARDS {
+            return Err(InvariantError::CapacityOutOfBounds("card_count"));
+        }
+        if self.header.frame_len as usize > MAX_FRAMES {
+            return Err(InvariantError::CapacityOutOfBounds("frame_len"));
+        }
+        if self.header.effect_len as usize > MAX_EFFECTS {
+            return Err(InvariantError::CapacityOutOfBounds("effect_len"));
+        }
+        if self.header.event_len as usize > MAX_EVENTS {
+            return Err(InvariantError::CapacityOutOfBounds("event_len"));
+        }
+
+        let mut seen = [false; MAX_CARDS];
+        let mut mark = |id: u8| -> Result<(), InvariantError> {
+            if (id as usize) >= count {
+                return Err(InvariantError::CapacityOutOfBounds("card id out of range"));
+            }
+            if seen[id as usize] {
+                return Err(InvariantError::CardVisitedMultipleTimes(id));
+            }
+            seen[id as usize] = true;
+            Ok(())
+        };
+
+        for (p_idx, pile) in self.piles.iter().enumerate() {
+            let mut cur = pile.head;
+            let mut prev = NONE_U8;
+            let mut n = 0u8;
+            while cur != NONE_U8 {
+                mark(cur)?;
+                let row = &self.cards[cur as usize];
+                if row.prev != prev {
+                    return Err(InvariantError::PileLinkMismatch {
+                        pile: p_idx,
+                        card: cur,
+                    });
+                }
+                prev = cur;
+                cur = row.next;
+                n = n.saturating_add(1);
+                if n > self.header.card_count {
+                    return Err(InvariantError::PileLinkMismatch {
+                        pile: p_idx,
+                        card: prev,
+                    });
+                }
+            }
+            if prev != pile.tail {
+                return Err(InvariantError::PileLinkMismatch {
+                    pile: p_idx,
+                    card: prev,
+                });
+            }
+            if n != pile.len {
+                return Err(InvariantError::PileLengthMismatch {
+                    pile: p_idx,
+                    expected: pile.len,
+                    actual: n,
+                });
+            }
+        }
+
+        for (slot_idx, slot) in self.board.iter().enumerate() {
+            if !slot.is_occupied() {
+                if slot.root_card != NONE_U8
+                    || slot.evo_head != NONE_U8
+                    || slot.attach_head != NONE_U8
+                {
+                    return Err(InvariantError::BoardSlotCorrupt {
+                        slot: slot_idx,
+                        detail: "empty slot holds card links",
+                    });
+                }
+                continue;
+            }
+            if slot.root_card == NONE_U8 {
+                return Err(InvariantError::BoardSlotCorrupt {
+                    slot: slot_idx,
+                    detail: "occupied slot missing root_card",
+                });
+            }
+            mark(slot.root_card)?;
+            let r = &self.cards[slot.root_card as usize];
+            if r.zone != Zone::BoardRoot as u8 || r.host != slot_idx as u8 {
+                return Err(InvariantError::BoardSlotCorrupt {
+                    slot: slot_idx,
+                    detail: "root card zone/host mismatch",
+                });
+            }
+
+            let mut cur = slot.evo_head;
+            let mut prev = NONE_U8;
+            while cur != NONE_U8 {
+                mark(cur)?;
+                let row = &self.cards[cur as usize];
+                if row.zone != Zone::AttachedEvolution as u8
+                    || row.host != slot_idx as u8
+                    || row.prev != prev
+                {
+                    return Err(InvariantError::BoardSlotCorrupt {
+                        slot: slot_idx,
+                        detail: "evolution chain corrupt",
+                    });
+                }
+                prev = cur;
+                cur = row.next;
+            }
+
+            let mut cur = slot.attach_head;
+            let mut prev = NONE_U8;
+            while cur != NONE_U8 {
+                mark(cur)?;
+                let row = &self.cards[cur as usize];
+                if (row.zone != Zone::AttachedEnergy as u8 && row.zone != Zone::AttachedTool as u8)
+                    || row.host != slot_idx as u8
+                    || row.prev != prev
+                {
+                    return Err(InvariantError::BoardSlotCorrupt {
+                        slot: slot_idx,
+                        detail: "attachment chain corrupt",
+                    });
+                }
+                prev = cur;
+                cur = row.next;
+            }
+        }
+
+        if self.header.stadium_card != NONE_U8 {
+            mark(self.header.stadium_card)?;
+            let row = &self.cards[self.header.stadium_card as usize];
+            if row.zone != Zone::Stadium as u8 {
+                return Err(InvariantError::BoardSlotCorrupt {
+                    slot: 0,
+                    detail: "stadium card zone mismatch",
+                });
+            }
+        }
+
+        for (i, &was_seen) in seen.iter().enumerate().take(count) {
+            if !was_seen {
+                return Err(InvariantError::CardMissing(i as u8));
+            }
+        }
+        Ok(())
+    }
+
+    /// Canonical 64-bit full-state hash over live logical fields only (never struct
+    /// padding or dead slots). For trusted simulation, replay, and open-info puzzles.
+    /// (Imperfect-information search MUST key on `PlayerView::infoset_hash`, never this.)
+    pub fn canonical_hash(&self, spec: &MatchSpec, include_rng: bool) -> u64 {
+        let mut h = FnvHasher::new();
+        if include_rng {
+            h.write_u64(self.header.run_seed);
+            h.write_u64(self.header.episode_id);
+            h.write_u64(self.header.rng_counter);
+        }
+        h.write_u16(self.header.ruleset);
+        h.write_u16(self.header.turn);
+        h.write_u16(self.header.next_incarnation);
+        h.write_u16(self.header.chance_outcomes);
+        h.write_u16(self.header.ability_group_used[0]);
+        h.write_u16(self.header.ability_group_used[1]);
+        h.write_u16(self.header.turn_limit);
+        h.write_u8(self.header.active_seat);
+        h.write_u8(self.header.phase);
+        h.write_u8(self.header.chooser);
+        h.write_u8(self.header.outcome);
+        h.write_bytes(&self.header.flags);
+        h.write_bytes(&self.header.bench_limit);
+        h.write_bytes(&self.header.mulligan_count);
+        h.write_u8(self.header.mulligan_draws_pending);
+        h.write_u8(self.header.prompt_kind);
+        h.write_u8(self.header.chance_kind);
+        h.write_u8(self.header.setup_done_mask);
+        h.write_u8(self.header.pending_promote_mask);
+        h.write_u8(self.header.checkup_stage);
+        h.write_u8(self.header.setup_mulligan_phase);
+
+        if self.header.stadium_card != NONE_U8 {
+            h.write_u8(1);
+            h.write_u8(self.header.stadium_owner);
+            h.write_u16(spec.def_id_of(CardId(self.header.stadium_card)).0);
+        } else {
+            h.write_u8(0);
+        }
+
+        for p_idx in 0..MAX_PILES {
+            h.write_u8(self.piles[p_idx].len);
+            let mut cur = self.piles[p_idx].head;
+            while cur != NONE_U8 {
+                h.write_u16(spec.def_id_of(CardId(cur)).0);
+                h.write_u8(self.cards[cur as usize].reveal_mask);
+                cur = self.cards[cur as usize].next;
+            }
+        }
+
+        for slot in &self.board {
+            if !slot.is_occupied() {
+                h.write_u8(0);
+                continue;
+            }
+            h.write_u8(1);
+            h.write_u16(slot.incarnation);
+            h.write_u16(slot.damage);
+            h.write_u16(slot.turn_entered);
+            h.write_u8(slot.special_conditions);
+            h.write_u8(slot.ability_used_mask);
+            h.write_u8(self.cards[slot.root_card as usize].reveal_mask);
+            h.write_u16(spec.def_id_of(CardId(slot.root_card)).0);
+            let mut cur = slot.evo_head;
+            while cur != NONE_U8 {
+                h.write_u16(spec.def_id_of(CardId(cur)).0);
+                cur = self.cards[cur as usize].next;
+            }
+            h.write_u16(u16::MAX);
+            let mut cur = slot.attach_head;
+            while cur != NONE_U8 {
+                h.write_u8(self.cards[cur as usize].zone);
+                h.write_u16(spec.def_id_of(CardId(cur)).0);
+                cur = self.cards[cur as usize].next;
+            }
+            h.write_u16(u16::MAX);
+        }
+
+        h.write_u8(self.header.frame_len);
+        for f in self.frames.iter().take(self.header.frame_len as usize) {
+            h.write_u16(f.program_id);
+            h.write_u16(f.pc);
+            h.write_u16(f.actor_incarnation);
+            h.write_u16(f.fuel);
+            for r in f.regs {
+                h.write_u16(r);
+            }
+            h.write_u8(f.actor_seat);
+            h.write_u8(f.resume_tag);
+            h.write_u8(f.stage);
+            h.write_bytes(&f.flags);
+        }
+
+        h.write_u8(self.header.effect_len);
+        for e in self.effects.iter().take(self.header.effect_len as usize) {
+            h.write_u16(e.subject_incarnation);
+            h.write_u16(e.expiry_turn);
+            h.write_u16(e.param);
+            h.write_u8(e.kind);
+            h.write_u8(e.subject_seat);
+            h.write_u8(e.expiry_phase);
+            h.write_u8(e.flags);
+        }
+
+        h.write_u8(self.header.event_len);
+        for ev in self.events.iter().take(self.header.event_len as usize) {
+            h.write_u16(ev.amount);
+            h.write_u16(ev.flags);
+            h.write_u8(ev.kind);
+            h.write_u8(ev.seat);
+            h.write_u8(ev.slot);
+        }
+
+        h.finish()
+    }
+
+    /// Permute all cards hidden from `viewer`, respecting exact viewer-known constraints
+    /// (known bottom-of-deck cards, active deck-search multiset, and kept setup opening
+    /// hands containing >=1 Basic).
+    pub fn clone_with_permuted_hidden(
+        &self,
+        spec: &MatchSpec,
+        viewer: Seat,
+        perm_seed: u64,
+    ) -> Self {
+        let mut cloned = self.snapshot();
+        let mut ctr = 0u64;
+        let opp = viewer.opponent();
+
+        // 1. Viewer's own hidden Deck + Prizes (cards known to viewer, such as
+        //    bottom-of-deck peeks, keep `reveal_bit_for(viewer)` and are untouched).
+        let viewer_searching_own_deck = self.phase() == Phase::AwaitPrompt
+            && PromptKind::from_u8(self.header.prompt_kind) == PromptKind::ChooseDeckSearchCard
+            && self.chooser() == viewer;
+        if viewer_searching_own_deck {
+            cloned.permute_hidden_piles(
+                &[(deck_pile(viewer), Zone::Deck)],
+                viewer,
+                perm_seed,
+                &mut ctr,
+            );
+            cloned.permute_hidden_piles(
+                &[(prize_pile(viewer), Zone::Prizes)],
+                viewer,
+                perm_seed.wrapping_add(3),
+                &mut ctr,
+            );
+        } else {
+            cloned.permute_hidden_piles(
+                &[
+                    (deck_pile(viewer), Zone::Deck),
+                    (prize_pile(viewer), Zone::Prizes),
+                ],
+                viewer,
+                perm_seed,
+                &mut ctr,
+            );
+        }
+
+        // 2. Opponent's hidden Deck + Hand + Prizes. During setup before opponent
+        //    has placed their Active, preserve the constraint that opponent's kept
+        //    opening hand contains >=1 Basic creature (keep hand separate or reject).
+        let opp_needs_basic_in_hand = matches!(
+            self.phase(),
+            Phase::SetupChooseActive | Phase::SetupChooseBench
+        ) && !self.board[active_slot(opp)].is_occupied();
+        if opp_needs_basic_in_hand {
+            // Permute opponent's deck+prizes freely and shuffle opponent's hand internally
+            // so the kept-Basic invariant is preserved.
+            cloned.permute_hidden_piles(
+                &[
+                    (deck_pile(opp), Zone::Deck),
+                    (prize_pile(opp), Zone::Prizes),
+                ],
+                viewer,
+                perm_seed.wrapping_add(1),
+                &mut ctr,
+            );
+            cloned.permute_hidden_piles(
+                &[(hand_pile(opp), Zone::Hand)],
+                viewer,
+                perm_seed.wrapping_add(2),
+                &mut ctr,
+            );
+            let _ = spec;
+        } else {
+            cloned.permute_hidden_piles(
+                &[
+                    (deck_pile(opp), Zone::Deck),
+                    (hand_pile(opp), Zone::Hand),
+                    (prize_pile(opp), Zone::Prizes),
+                ],
+                viewer,
+                perm_seed.wrapping_add(1),
+                &mut ctr,
+            );
+        }
+        cloned
+    }
+
+    fn permute_hidden_piles(
+        &mut self,
+        piles: &[(usize, Zone)],
+        viewer: Seat,
+        perm_seed: u64,
+        ctr: &mut u64,
+    ) {
+        let viewer_bit = reveal_bit_for(viewer);
+        let mut hidden_cards = [CardId(0); MAX_CARDS];
+        let mut hidden_len = 0usize;
+        let mut slots_per_pile = [0usize; 4];
+
+        for (i, &(p_idx, _)) in piles.iter().enumerate() {
+            let mut tmp = [CardId(0); MAX_CARDS];
+            let n = self.collect_pile(p_idx, &mut tmp);
+            let mut pulled = 0usize;
+            for &cid in &tmp[..n] {
+                let mask = self.cards[cid.0 as usize].reveal_mask;
+                if (mask & (REVEAL_PUBLIC | viewer_bit)) == 0 {
+                    self.remove_from_pile(p_idx, cid);
+                    hidden_cards[hidden_len] = cid;
+                    hidden_len += 1;
+                    pulled += 1;
+                }
+            }
+            slots_per_pile[i] = pulled;
+        }
+
+        deterministic_shuffle(
+            &mut hidden_cards[..hidden_len],
+            perm_seed,
+            0xDEAD_BEEF,
+            RngDomain::DeckShuffle,
+            ctr,
+        );
+
+        let mut cursor = 0usize;
+        for (i, &(p_idx, zone)) in piles.iter().enumerate() {
+            let take = slots_per_pile[i];
+            for &cid in &hidden_cards[cursor..cursor + take] {
+                let owner = Seat::from_u8(self.cards[cid.0 as usize].owner);
+                let reveal = if zone == Zone::Hand {
+                    reveal_bit_for(owner)
+                } else {
+                    0
+                };
+                self.push_pile_back(p_idx, cid, zone, reveal);
+            }
+            cursor += take;
+        }
+    }
+
+    pub(crate) fn find_first_in_pile_by_def(
+        &self,
+        spec: &MatchSpec,
+        pile_idx: usize,
+        def_id: CardDefId,
+    ) -> Option<CardId> {
+        let mut cur = self.piles[pile_idx].head;
+        while cur != NONE_U8 {
+            let cid = CardId(cur);
+            if spec.def_id_of(cid) == def_id {
+                return Some(cid);
+            }
+            cur = self.cards[cur as usize].next;
+        }
+        None
+    }
+
+    pub(crate) fn find_attached_energy_on_slot(&self, slot: usize) -> Option<CardId> {
+        let mut cur = self.board[slot].attach_head;
+        while cur != NONE_U8 {
+            if self.cards[cur as usize].zone == Zone::AttachedEnergy as u8 {
+                return Some(CardId(cur));
+            }
+            cur = self.cards[cur as usize].next;
+        }
+        None
+    }
+}
+
+impl Seat {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        if v == 0 { Self::P0 } else { Self::P1 }
+    }
+}
+
+impl Phase {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::SetupOpening,
+            1 => Self::SetupChooseActive,
+            2 => Self::SetupChooseBench,
+            3 => Self::SetupDealPrizes,
+            4 => Self::TurnStartDraw,
+            5 => Self::Main,
+            6 => Self::AwaitPrompt,
+            7 => Self::AwaitChance,
+            8 => Self::Checkup,
+            _ => Self::Terminal,
+        }
+    }
+}
+
+impl PromptKind {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::SetupActive,
+            2 => Self::SetupBench,
+            3 => Self::MainAction,
+            4 => Self::PromoteBenched,
+            5 => Self::ChooseOpponentBenchSwitch,
+            6 => Self::ChooseOwnBenchSwitch,
+            7 => Self::ChooseDeckSearchCard,
+            8 => Self::ChooseTopDeckKeep,
+            9 => Self::ChooseBenchSnipeTarget,
+            10 => Self::ChooseBenchCounterTarget,
+            11 => Self::ChooseOpponentEnergyDiscard,
+            12 => Self::ChooseOpponentEnergyCard,
+            13 => Self::ChooseRetreatEnergy,
+            14 => Self::ChooseMulliganDrawCount,
+            15 => Self::ChoosePrizeSlot,
+            _ => Self::None,
+        }
+    }
+}
+
+impl ChanceKind {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::SetupShuffleAndDeal,
+            2 => Self::CoinFlipAttackBonus,
+            3 => Self::CoinFlipConfusedAttack,
+            4 => Self::CoinFlipHammer,
+            5 => Self::ShuffleDeck,
+            6 => Self::CheckupBurnFlip,
+            7 => Self::CheckupSleepFlip,
+            _ => Self::None,
+        }
+    }
+}
+
+pub(crate) struct FnvHasher(u64);
+
+impl FnvHasher {
+    pub(crate) const fn new() -> Self {
+        Self(0xCBF2_9CE4_8422_2325)
+    }
+    #[inline]
+    pub(crate) fn write_u8(&mut self, b: u8) {
+        self.0 ^= b as u64;
+        self.0 = self.0.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    #[inline]
+    pub(crate) fn write_u16(&mut self, v: u16) {
+        self.write_bytes(&v.to_le_bytes());
+    }
+    #[inline]
+    pub(crate) fn write_u64(&mut self, v: u64) {
+        self.write_bytes(&v.to_le_bytes());
+    }
+    #[inline]
+    pub(crate) fn write_bytes(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u8(b);
+        }
+    }
+    #[inline]
+    pub(crate) const fn finish(self) -> u64 {
+        self.0
+    }
+}

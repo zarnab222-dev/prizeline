@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+prizeline-core = { path = "../prizeline-core", features = ["oracle-support"] }
 prizeline-dsl = { path = "../prizeline-dsl" }
 
 [lints]

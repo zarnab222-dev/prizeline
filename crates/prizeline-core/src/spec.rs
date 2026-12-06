@@ -1,0 +1,466 @@
+//! Immutable match specification and IP-free card/effect building blocks.
+//!
+//! Shared by both Tier 0a synthetic Micro-TCG and Standard cards. Zero heap
+//! allocation happens inside the step loop once `MatchSpec` is constructed.
+
+use crate::{CardId, MAX_CARDS, RulesetVersion};
+
+/// Dense identifier for a unique card definition within a `MatchSpec`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[repr(transparent)]
+pub struct CardDefId(pub u16);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Supertype {
+    Creature = 0,
+    Trainer = 1,
+    Energy = 2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Stage {
+    Basic = 0,
+    Stage1 = 1,
+    Stage2 = 2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum TrainerKind {
+    Item = 0,
+    Supporter = 1,
+    Stadium = 2,
+    Tool = 3,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum EnergyKind {
+    Basic = 0,
+    Special = 1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum Element {
+    #[default]
+    Colorless = 0,
+    Grass = 1,
+    Fire = 2,
+    Water = 3,
+    Lightning = 4,
+    Psychic = 5,
+    Fighting = 6,
+    Darkness = 7,
+    Metal = 8,
+    Dragon = 9,
+}
+
+impl Element {
+    pub const COUNT: usize = 10;
+}
+
+/// Filter predicate used by reusable deck/discard/hand search building blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CardFilter {
+    Any,
+    AnyCreature,
+    BasicCreature { max_hp: Option<u16> },
+    NonRuleBoxCreature,
+    Supporter,
+    BasicEnergy,
+    AnyEnergy,
+}
+
+/// Reusable attack effect primitives (zero-alloc, `Copy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AttackEffect {
+    None,
+    /// Flip a coin; if heads, add `bonus_damage` to base attack damage.
+    CoinFlipBonusDamage { bonus_damage: u16 },
+    /// Deal `damage` to any single opponent creature (no W/R on bench).
+    BenchSnipe { damage: u16 },
+    /// Place `counters` damage counters across opponent's Benched creatures.
+    DistributeBenchCounters { counters: u8 },
+    /// Apply next-turn Item lock to opponent.
+    LockOpponentItemsNextTurn,
+    /// Switch attacker with one of its own Benched creatures (if bench non-empty).
+    SwitchSelfWithBench,
+    /// Confuse opponent's Active creature.
+    ConfuseOpponentActive,
+    /// Draw `count` cards after attack damage.
+    DrawAfterAttack { count: u8 },
+}
+
+/// Energy cost specification (up to 2 specific elemental pairs + colorless remainder).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct EnergyCost {
+    pub total: u8,
+    /// Specific element requirements `(element, count)`.
+    pub specific: [(Element, u8); 2],
+}
+
+impl EnergyCost {
+    pub const FREE: Self = Self {
+        total: 0,
+        specific: [(Element::Colorless, 0); 2],
+    };
+
+    pub const fn colorless(total: u8) -> Self {
+        Self {
+            total,
+            specific: [(Element::Colorless, 0); 2],
+        }
+    }
+
+    pub const fn single(elem: Element, req: u8, extra_colorless: u8) -> Self {
+        Self {
+            total: req + extra_colorless,
+            specific: [(elem, req), (Element::Colorless, 0)],
+        }
+    }
+
+    pub const fn dual(e1: Element, c1: u8, e2: Element, c2: u8, extra_colorless: u8) -> Self {
+        Self {
+            total: c1 + c2 + extra_colorless,
+            specific: [(e1, c1), (e2, c2)],
+        }
+    }
+
+    /// Check whether a pool of provided energy counts by `Element` satisfies this cost.
+    /// Accumulates repeated elemental requirements before checking.
+    pub fn is_satisfied_by(&self, provided: &[u8; Element::COUNT]) -> bool {
+        let sum: u8 = provided.iter().copied().fold(0u8, u8::saturating_add);
+        if sum < self.total {
+            return false;
+        }
+        let mut required = [0u8; Element::COUNT];
+        for &(elem, req) in &self.specific {
+            if req > 0 && elem != Element::Colorless {
+                required[elem as usize] = required[elem as usize].saturating_add(req);
+            }
+        }
+        for i in 1..Element::COUNT {
+            if provided[i] < required[i] {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AttackDef {
+    pub cost: EnergyCost,
+    pub base_damage: u16,
+    pub effect: AttackEffect,
+}
+
+/// Reusable Trainer / Ability effect primitives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SimpleEffect {
+    /// Draw `count` cards.
+    Draw { count: u8 },
+    /// Shuffle hand into deck, then draw `count` cards.
+    ShuffleHandAndDraw { count: u8 },
+    /// Search deck for `min_count..=max_count` cards matching `filter`, optionally
+    /// emit a public reveal event, put into hand, then shuffle deck.
+    SearchDeckToHand {
+        filter: CardFilter,
+        min_count: u8,
+        max_count: u8,
+        reveal_public: bool,
+    },
+    /// Search deck for `min_count..=max_count` matching Basic creatures, put onto bench, shuffle deck.
+    SearchDeckToBench {
+        filter: CardFilter,
+        min_count: u8,
+        max_count: u8,
+    },
+    /// Look at top `look` cards of deck, put 1 into hand, put rest on bottom of deck.
+    TopDeckSplit { look: u8 },
+    /// Switch 1 opponent Benched creature with opponent Active.
+    SwitchOpponentActive,
+    /// Flip a coin; if heads, discard 1 energy from an opponent creature.
+    CoinFlipDiscardOppEnergy,
+    /// Heal `amount` damage (multiple of 10) from own Active creature.
+    HealActive { amount: u16 },
+}
+
+/// Static continuous passive rules attached to a card in play.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PassiveEffect {
+    None,
+    /// Prevent attack damage to own non-Rule-Box benched creatures.
+    PreventBenchAttackDamageNonRuleBox,
+    /// Prevent damage counters placed on any bench by opponent attacks/abilities (Stadium).
+    PreventBenchCountersStadium,
+    /// Reduce attached host's retreat cost by `amount`.
+    RetreatCostReduction { amount: u8 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AbilityDef {
+    /// Optional once-per-turn named group bit (`0..16`); `None` = per-incarnation once/turn.
+    pub named_group_bit: Option<u8>,
+    pub requires_opp_ko_last_turn: bool,
+    pub effect: SimpleEffect,
+}
+
+/// Complete IP-free definition of one card species in a `MatchSpec`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CardDef {
+    pub id: CardDefId,
+    /// Species identity used for evolution chains and copy limits.
+    pub species_id: u16,
+    pub supertype: Supertype,
+    pub stage: Option<Stage>,
+    pub evolves_from_species: Option<u16>,
+    pub trainer_kind: Option<TrainerKind>,
+    pub energy_kind: Option<EnergyKind>,
+    pub element: Element,
+    pub hp: u16,
+    pub weakness: Option<Element>,
+    pub resistance: Option<Element>,
+    pub retreat_cost: u8,
+    pub prize_value: u8,
+    pub has_rule_box: bool,
+    pub is_tera: bool,
+    pub is_ace_spec: bool,
+    pub energy_provides: Element,
+    pub energy_amount: u8,
+    pub attacks: [Option<AttackDef>; 2],
+    pub ability: Option<AbilityDef>,
+    pub trainer_effect: Option<SimpleEffect>,
+    pub passive: PassiveEffect,
+}
+
+impl CardDef {
+    pub const fn basic_energy(id: CardDefId, species_id: u16, element: Element) -> Self {
+        Self {
+            id,
+            species_id,
+            supertype: Supertype::Energy,
+            stage: None,
+            evolves_from_species: None,
+            trainer_kind: None,
+            energy_kind: Some(EnergyKind::Basic),
+            element,
+            hp: 0,
+            weakness: None,
+            resistance: None,
+            retreat_cost: 0,
+            prize_value: 0,
+            has_rule_box: false,
+            is_tera: false,
+            is_ace_spec: false,
+            energy_provides: element,
+            energy_amount: 1,
+            attacks: [None, None],
+            ability: None,
+            trainer_effect: None,
+            passive: PassiveEffect::None,
+        }
+    }
+
+    pub fn is_basic_creature(&self) -> bool {
+        self.supertype == Supertype::Creature && self.stage == Some(Stage::Basic)
+    }
+
+    pub fn matches_filter(&self, filter: CardFilter) -> bool {
+        match filter {
+            CardFilter::Any => true,
+            CardFilter::AnyCreature => self.supertype == Supertype::Creature,
+            CardFilter::BasicCreature { max_hp } => {
+                self.is_basic_creature() && max_hp.is_none_or(|cap| self.hp <= cap)
+            }
+            CardFilter::NonRuleBoxCreature => {
+                self.supertype == Supertype::Creature && !self.has_rule_box
+            }
+            CardFilter::Supporter => {
+                self.supertype == Supertype::Trainer
+                    && self.trainer_kind == Some(TrainerKind::Supporter)
+            }
+            CardFilter::BasicEnergy => {
+                self.supertype == Supertype::Energy && self.energy_kind == Some(EnergyKind::Basic)
+            }
+            CardFilter::AnyEnergy => self.supertype == Supertype::Energy,
+        }
+    }
+}
+
+/// Format parameters distinguishing Tier 0a Micro-TCG from full 60-card Standard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FormatConfig {
+    pub ruleset: RulesetVersion,
+    pub deck_size_per_seat: u8,
+    pub opening_hand_size: u8,
+    pub prizes_per_seat: u8,
+    pub bench_limit: u8,
+    /// `0` = unlimited turns (Standard); non-zero caps turn count (Tier 0a exact solving).
+    pub turn_limit: u16,
+    pub allow_turn1_supporter: bool,
+    pub allow_turn1_attack: bool,
+}
+
+impl FormatConfig {
+    pub const STANDARD_2026_02: Self = Self {
+        ruleset: RulesetVersion::Standard2026_02,
+        deck_size_per_seat: 60,
+        opening_hand_size: 7,
+        prizes_per_seat: 6,
+        bench_limit: 5,
+        turn_limit: 0,
+        allow_turn1_supporter: false,
+        allow_turn1_attack: false,
+    };
+
+    pub const TIER_0A_MICRO: Self = Self {
+        ruleset: RulesetVersion::Standard2026_02,
+        deck_size_per_seat: 12,
+        opening_hand_size: 4,
+        prizes_per_seat: 2,
+        bench_limit: 1,
+        turn_limit: 16,
+        allow_turn1_supporter: false,
+        allow_turn1_attack: false,
+    };
+}
+
+/// Immutable match specification shared across states, workers, and replays.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchSpec {
+    pub format: FormatConfig,
+    pub card_defs: Vec<CardDef>,
+    /// Physical `CardId(0..card_count)` -> `CardDefId`.
+    pub card_to_def: [CardDefId; MAX_CARDS],
+    /// Total physical cards in this match (`2 * deck_size_per_seat`).
+    pub card_count: u8,
+}
+
+impl MatchSpec {
+    /// Construct and validate an immutable `MatchSpec` from two exact decklists.
+    pub fn new(
+        format: FormatConfig,
+        card_defs: Vec<CardDef>,
+        p0_deck: &[CardDefId],
+        p1_deck: &[CardDefId],
+    ) -> Result<Self, &'static str> {
+        let expected = format.deck_size_per_seat as usize;
+        if expected == 0 || p0_deck.len() != expected || p1_deck.len() != expected {
+            return Err("deck length does not match FormatConfig::deck_size_per_seat");
+        }
+        if expected * 2 > MAX_CARDS {
+            return Err("combined deck size exceeds MAX_CARDS (120)");
+        }
+        if format.opening_hand_size == 0 {
+            return Err("opening_hand_size must be >= 1");
+        }
+        if (format.opening_hand_size as usize) + (format.prizes_per_seat as usize) >= expected {
+            return Err("opening_hand_size + prizes_per_seat must leave >= 1 card in deck");
+        }
+        if format.bench_limit > 8 {
+            return Err("bench_limit exceeds MAX_BOARD_SLOTS per side (8)");
+        }
+
+        // Validate every admitted CardDef upfront.
+        for (idx, def) in card_defs.iter().enumerate() {
+            if def.id.0 as usize != idx {
+                return Err("CardDef::id must equal its dense index in card_defs");
+            }
+            if def.supertype == Supertype::Creature && def.hp == 0 {
+                return Err("Creature CardDef must have hp > 0");
+            }
+            if def.supertype == Supertype::Energy && def.energy_amount == 0 {
+                return Err("Energy CardDef must provide energy_amount > 0");
+            }
+            if let Some(ab) = def.ability {
+                if let Some(bit) = ab.named_group_bit
+                    && bit >= 16
+                {
+                    return Err("AbilityDef::named_group_bit must be < 16");
+                }
+                validate_simple_effect(ab.effect)?;
+            }
+            if let Some(eff) = def.trainer_effect {
+                validate_simple_effect(eff)?;
+            }
+        }
+
+        let mut card_to_def = [CardDefId(0); MAX_CARDS];
+        let mut p0_has_basic = false;
+        let mut p1_has_basic = false;
+        for (i, &def_id) in p0_deck.iter().enumerate() {
+            let def = card_defs
+                .get(def_id.0 as usize)
+                .ok_or("p0 deck references unknown CardDefId")?;
+            if def.is_basic_creature() {
+                p0_has_basic = true;
+            }
+            card_to_def[i] = def_id;
+        }
+        for (i, &def_id) in p1_deck.iter().enumerate() {
+            let def = card_defs
+                .get(def_id.0 as usize)
+                .ok_or("p1 deck references unknown CardDefId")?;
+            if def.is_basic_creature() {
+                p1_has_basic = true;
+            }
+            card_to_def[expected + i] = def_id;
+        }
+        if !p0_has_basic || !p1_has_basic {
+            return Err("each deck must contain at least one Basic creature");
+        }
+        Ok(Self {
+            format,
+            card_defs,
+            card_to_def,
+            card_count: (expected * 2) as u8,
+        })
+    }
+
+    #[inline]
+    pub fn def_of(&self, card: CardId) -> &CardDef {
+        let def_id = self.card_to_def[card.0 as usize];
+        &self.card_defs[def_id.0 as usize]
+    }
+
+    #[inline]
+    pub fn def_id_of(&self, card: CardId) -> CardDefId {
+        self.card_to_def[card.0 as usize]
+    }
+
+    #[inline]
+    pub fn def(&self, def_id: CardDefId) -> &CardDef {
+        &self.card_defs[def_id.0 as usize]
+    }
+}
+
+fn validate_simple_effect(eff: SimpleEffect) -> Result<(), &'static str> {
+    match eff {
+        SimpleEffect::SearchDeckToHand {
+            min_count,
+            max_count,
+            ..
+        }
+        | SimpleEffect::SearchDeckToBench {
+            min_count,
+            max_count,
+            ..
+        } => {
+            if max_count == 0 || min_count > max_count {
+                return Err("search effect requires 0 <= min_count <= max_count and max_count > 0");
+            }
+            Ok(())
+        }
+        SimpleEffect::TopDeckSplit { look } => {
+            if look == 0 {
+                return Err("TopDeckSplit requires look >= 1");
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}

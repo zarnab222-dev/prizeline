@@ -1,0 +1,472 @@
+//! Strict `PlayerView` information boundary and canonical small-buffer `ActionList`.
+//!
+//! Hidden cards never expose physical `CardId`s or decklist ordering; opponent
+//! legal actions and face-down setup placements are never exposed.
+
+use crate::spec::{CardDefId, MatchSpec};
+use crate::state::{
+    FnvHasher, MatchState, NONE_U8, PUB_EVENT_MULLIGAN_REVEAL, PUB_EVENT_SEARCH_REVEAL, Phase,
+    PromptKind, REVEAL_PUBLIC, Zone, deck_pile, discard_pile, hand_pile, lost_pile, prize_pile,
+    reveal_bit_for, reveal_pile, seat_slot_range,
+};
+use crate::{CardId, IncarnationId, MAX_BOARD_SLOTS, MatchOutcome, Seat};
+
+pub const MAX_INLINE_ACTIONS: usize = 256;
+
+/// Canonical player action referencing only viewer-observable identities
+/// (`CardDefId` for hand/search/energy choices, public `slot` `0..18` for board targets,
+/// `index` for observable prize slots, `count` for optional draw counts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Action {
+    /// Setup: choose a Basic creature from hand as starting Active (placed face down).
+    SetupPlaceActive { def_id: CardDefId },
+    /// Setup: place an additional Basic creature from hand onto Bench (placed face down).
+    SetupPlaceBench { def_id: CardDefId },
+    /// Setup / multi-pick: finish optional selection (or fail-to-find in filtered deck search).
+    Done,
+    /// Main: play a Basic creature from hand onto the first open Bench slot.
+    PlayBasicToBench { def_id: CardDefId },
+    /// Main: evolve occupied board `slot` using evolution `def_id` from hand.
+    Evolve { def_id: CardDefId, slot: u8 },
+    /// Main: attach Energy `def_id` from hand to occupied board `slot`.
+    AttachEnergy { def_id: CardDefId, slot: u8 },
+    /// Main: attach Tool `def_id` from hand to occupied board `slot`.
+    AttachTool { def_id: CardDefId, slot: u8 },
+    /// Main: play Item, Supporter, or Stadium `def_id` from hand.
+    PlayTrainer { def_id: CardDefId },
+    /// Main: activate Ability on occupied board `slot`.
+    UseAbility { slot: u8 },
+    /// Main: retreat own Active by promoting occupied own Bench `bench_slot`.
+    Retreat { bench_slot: u8 },
+    /// Main: declare attack `attack_idx` (`0` or `1`) of own Active creature.
+    Attack { attack_idx: u8 },
+    /// Main: pass turn without attacking.
+    EndTurn,
+    /// Prompt: choose a board slot (promote after KO, switch target, snipe/counter target, energy discard host).
+    ChooseSlot { slot: u8 },
+    /// Prompt: choose a `CardDefId` (deck search, top-deck peek, retreat energy payment, opponent energy discard).
+    ChooseCardDef { def_id: CardDefId },
+    /// Prompt: choose an optional count (e.g., bonus mulligan draws `0..=max`).
+    ChooseCount { count: u8 },
+    /// Prompt: choose an observable prize pile position (`0..prizes_len`).
+    ChoosePrizeIndex { index: u8 },
+}
+
+/// Inline-buffered legal-action list: zero heap allocations up to 256 actions,
+/// with transparent spill to heap for pathological decks (never panics).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionList {
+    inline: [Action; MAX_INLINE_ACTIONS],
+    len: usize,
+    overflow: Option<Vec<Action>>,
+}
+
+impl Default for ActionList {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ActionList {
+    pub const fn new() -> Self {
+        Self {
+            inline: [Action::Done; MAX_INLINE_ACTIONS],
+            len: 0,
+            overflow: None,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.len = 0;
+        if let Some(v) = &mut self.overflow {
+            v.clear();
+        }
+    }
+
+    #[inline]
+    pub fn push(&mut self, action: Action) {
+        if let Some(v) = &mut self.overflow {
+            v.push(action);
+            return;
+        }
+        if self.len < MAX_INLINE_ACTIONS {
+            self.inline[self.len] = action;
+            self.len += 1;
+        } else {
+            let mut v = Vec::with_capacity(MAX_INLINE_ACTIONS * 2);
+            v.extend_from_slice(&self.inline[..self.len]);
+            v.push(action);
+            self.overflow = Some(v);
+        }
+    }
+
+    #[inline]
+    pub fn as_slice(&self) -> &[Action] {
+        match &self.overflow {
+            Some(v) => v.as_slice(),
+            None => &self.inline[..self.len],
+        }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    #[inline]
+    pub fn contains(&self, action: &Action) -> bool {
+        self.as_slice().contains(action)
+    }
+
+    /// Sort and deduplicate actions into canonical order.
+    pub fn canonicalize(&mut self) {
+        if let Some(v) = &mut self.overflow {
+            v.sort_unstable();
+            v.dedup();
+            return;
+        }
+        let slice = &mut self.inline[..self.len];
+        slice.sort_unstable();
+        if self.len <= 1 {
+            return;
+        }
+        let mut write = 1usize;
+        for read in 1..self.len {
+            if self.inline[read] != self.inline[write - 1] {
+                self.inline[write] = self.inline[read];
+                write += 1;
+            }
+        }
+        self.len = write;
+    }
+}
+
+/// Publicly observable event emitted by rules (e.g., revealed searched cards or mulligan reveals).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PublicEvent {
+    SearchReveal { seat: Seat, def_id: CardDefId },
+    MulliganReveal { seat: Seat, def_id: CardDefId },
+}
+
+/// Publicly observable snapshot of one occupied board slot.
+///
+/// While a setup placement is still face down to the opponent, `root_def` and
+/// `incarnation` are `None` so the second setup chooser cannot inspect the first
+/// player's opening board.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardSlotView {
+    pub slot: u8,
+    pub incarnation: Option<IncarnationId>,
+    pub root_def: Option<CardDefId>,
+    pub under_evolutions: Vec<CardDefId>,
+    pub attached_energy: Vec<CardDefId>,
+    pub attached_tools: Vec<CardDefId>,
+    pub damage: u16,
+    pub special_conditions: u8,
+    pub turn_entered: u16,
+    pub ability_used_mask: u8,
+}
+
+/// Strictly redacted player observation constructed solely from `MatchState` + `MatchSpec`.
+///
+/// Guarantees noninterference: permuting any zones hidden from `viewer` produces
+/// a byte-identical `PlayerView`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerView {
+    pub viewer: Seat,
+    pub active_seat: Seat,
+    pub chooser: Seat,
+    pub turn: u16,
+    pub phase: Phase,
+    pub prompt_kind: PromptKind,
+    pub outcome: Option<MatchOutcome>,
+    pub viewer_flags: u8,
+    pub stadium: Option<(CardDefId, Seat)>,
+    /// Viewer's own hand sorted canonically by `CardDefId` (no physical IDs or draw order).
+    pub own_hand: Vec<CardDefId>,
+    pub own_deck_len: u8,
+    pub own_prizes_len: u8,
+    pub own_discard: Vec<CardDefId>,
+    pub own_lost: Vec<CardDefId>,
+    /// Cards currently revealed privately to `viewer` (e.g., top-deck peek or active deck search).
+    pub own_revealed: Vec<CardDefId>,
+    pub opp_hand_len: u8,
+    /// Only populated when opponent hand cards are publicly revealed by a hand-reveal effect.
+    pub opp_revealed_hand: Vec<CardDefId>,
+    pub opp_deck_len: u8,
+    pub opp_prizes_len: u8,
+    pub opp_discard: Vec<CardDefId>,
+    pub opp_lost: Vec<CardDefId>,
+    pub board: [Option<BoardSlotView>; MAX_BOARD_SLOTS],
+    pub public_events: Vec<PublicEvent>,
+    /// Legal actions only when `chooser == viewer`; always empty otherwise.
+    pub legal_actions: Vec<Action>,
+}
+
+impl PlayerView {
+    /// Seat-observable hash suitable as an imperfect-information state/infoset key
+    /// (depends strictly on `PlayerView` fields, never hidden deck/prize order).
+    pub fn infoset_hash(&self) -> u64 {
+        let mut h = FnvHasher::new();
+        h.write_u8(self.viewer as u8);
+        h.write_u8(self.active_seat as u8);
+        h.write_u8(self.chooser as u8);
+        h.write_u16(self.turn);
+        h.write_u8(self.phase as u8);
+        h.write_u8(self.prompt_kind as u8);
+        h.write_u8(self.viewer_flags);
+        h.write_u8(self.own_deck_len);
+        h.write_u8(self.own_prizes_len);
+        h.write_u8(self.opp_hand_len);
+        h.write_u8(self.opp_deck_len);
+        h.write_u8(self.opp_prizes_len);
+        if let Some((d, s)) = self.stadium {
+            h.write_u8(1);
+            h.write_u16(d.0);
+            h.write_u8(s as u8);
+        } else {
+            h.write_u8(0);
+        }
+        for slice in [
+            &self.own_hand,
+            &self.own_discard,
+            &self.own_lost,
+            &self.own_revealed,
+            &self.opp_revealed_hand,
+            &self.opp_discard,
+            &self.opp_lost,
+        ] {
+            h.write_u16(slice.len() as u16);
+            for &d in slice {
+                h.write_u16(d.0);
+            }
+        }
+        for slot in &self.board {
+            match slot {
+                None => h.write_u8(0),
+                Some(b) => {
+                    h.write_u8(1);
+                    h.write_u8(b.slot);
+                    match b.root_def {
+                        Some(d) => {
+                            h.write_u8(1);
+                            h.write_u16(d.0);
+                            h.write_u16(b.incarnation.map_or(0, |i| i.0));
+                        }
+                        None => h.write_u8(0),
+                    }
+                    h.write_u16(b.damage);
+                    h.write_u8(b.special_conditions);
+                    h.write_u16(b.turn_entered);
+                    h.write_u8(b.ability_used_mask);
+                    h.write_u8(b.under_evolutions.len() as u8);
+                    for &d in &b.under_evolutions {
+                        h.write_u16(d.0);
+                    }
+                    h.write_u8(b.attached_energy.len() as u8);
+                    for &d in &b.attached_energy {
+                        h.write_u16(d.0);
+                    }
+                    h.write_u8(b.attached_tools.len() as u8);
+                    for &d in &b.attached_tools {
+                        h.write_u16(d.0);
+                    }
+                }
+            }
+        }
+        h.write_u16(self.public_events.len() as u16);
+        for ev in &self.public_events {
+            match *ev {
+                PublicEvent::SearchReveal { seat, def_id } => {
+                    h.write_u8(1);
+                    h.write_u8(seat as u8);
+                    h.write_u16(def_id.0);
+                }
+                PublicEvent::MulliganReveal { seat, def_id } => {
+                    h.write_u8(2);
+                    h.write_u8(seat as u8);
+                    h.write_u16(def_id.0);
+                }
+            }
+        }
+        h.finish()
+    }
+}
+
+impl MatchState {
+    /// Construct the redacted `PlayerView` for `viewer`.
+    pub fn player_view(&self, spec: &MatchSpec, viewer: Seat) -> PlayerView {
+        let opp = viewer.opponent();
+        let viewer_bit = reveal_bit_for(viewer);
+
+        let own_hand = self.pile_defs_sorted(spec, hand_pile(viewer));
+        let own_discard = self.pile_defs_sorted(spec, discard_pile(viewer));
+        let own_lost = self.pile_defs_sorted(spec, lost_pile(viewer));
+        let own_revealed = if self.phase() == Phase::AwaitPrompt
+            && PromptKind::from_u8(self.header.prompt_kind) == PromptKind::ChooseDeckSearchCard
+            && self.chooser() == viewer
+        {
+            self.pile_defs_sorted(spec, deck_pile(viewer))
+        } else {
+            self.pile_defs_sorted(spec, reveal_pile(viewer))
+        };
+
+        // Opponent hand: only expose cards explicitly revealed to viewer/public.
+        let mut opp_revealed_hand = Vec::new();
+        {
+            let mut cur = self.piles[hand_pile(opp)].head;
+            while cur != NONE_U8 {
+                let mask = self.cards[cur as usize].reveal_mask;
+                if (mask & (REVEAL_PUBLIC | viewer_bit)) != 0 {
+                    opp_revealed_hand.push(spec.def_id_of(CardId(cur)));
+                }
+                cur = self.cards[cur as usize].next;
+            }
+            opp_revealed_hand.sort_unstable();
+        }
+
+        let opp_discard = self.pile_defs_sorted(spec, discard_pile(opp));
+        let opp_lost = self.pile_defs_sorted(spec, lost_pile(opp));
+
+        let mut board: [Option<BoardSlotView>; MAX_BOARD_SLOTS] = core::array::from_fn(|_| None);
+        for seat in [Seat::P0, Seat::P1] {
+            for slot_idx in seat_slot_range(seat) {
+                let s = &self.board[slot_idx];
+                if !s.is_occupied() {
+                    continue;
+                }
+                let root_mask = self.cards[s.root_card as usize].reveal_mask;
+                let visible_to_viewer = (root_mask & (REVEAL_PUBLIC | viewer_bit)) != 0;
+                if !visible_to_viewer {
+                    // Face-down setup placement: opponent sees occupancy only, never identity.
+                    board[slot_idx] = Some(BoardSlotView {
+                        slot: slot_idx as u8,
+                        incarnation: None,
+                        root_def: None,
+                        under_evolutions: Vec::new(),
+                        attached_energy: Vec::new(),
+                        attached_tools: Vec::new(),
+                        damage: 0,
+                        special_conditions: 0,
+                        turn_entered: 0,
+                        ability_used_mask: 0,
+                    });
+                    continue;
+                }
+
+                let mut under_evolutions = Vec::new();
+                let mut cur = s.evo_head;
+                while cur != NONE_U8 {
+                    under_evolutions.push(spec.def_id_of(CardId(cur)));
+                    cur = self.cards[cur as usize].next;
+                }
+                let mut attached_energy = Vec::new();
+                let mut attached_tools = Vec::new();
+                let mut cur = s.attach_head;
+                while cur != NONE_U8 {
+                    let row = &self.cards[cur as usize];
+                    if row.zone == Zone::AttachedEnergy as u8 {
+                        attached_energy.push(spec.def_id_of(CardId(cur)));
+                    } else if row.zone == Zone::AttachedTool as u8 {
+                        attached_tools.push(spec.def_id_of(CardId(cur)));
+                    }
+                    cur = row.next;
+                }
+                attached_energy.sort_unstable();
+                attached_tools.sort_unstable();
+                board[slot_idx] = Some(BoardSlotView {
+                    slot: slot_idx as u8,
+                    incarnation: Some(IncarnationId(s.incarnation)),
+                    root_def: Some(spec.def_id_of(CardId(s.root_card))),
+                    under_evolutions,
+                    attached_energy,
+                    attached_tools,
+                    damage: s.damage,
+                    special_conditions: s.special_conditions,
+                    turn_entered: s.turn_entered,
+                    ability_used_mask: s.ability_used_mask,
+                });
+            }
+        }
+
+        let stadium = if self.header.stadium_card != NONE_U8 {
+            Some((
+                spec.def_id_of(CardId(self.header.stadium_card)),
+                Seat::from_u8(self.header.stadium_owner),
+            ))
+        } else {
+            None
+        };
+
+        let mut public_events = Vec::with_capacity(self.header.event_len as usize);
+        for ev in self.events.iter().take(self.header.event_len as usize) {
+            let seat = Seat::from_u8(ev.seat);
+            let def_id = CardDefId(ev.amount);
+            match ev.kind {
+                PUB_EVENT_SEARCH_REVEAL => {
+                    public_events.push(PublicEvent::SearchReveal { seat, def_id });
+                }
+                PUB_EVENT_MULLIGAN_REVEAL => {
+                    public_events.push(PublicEvent::MulliganReveal { seat, def_id });
+                }
+                _ => {}
+            }
+        }
+
+        let legal_actions = if self.chooser() == viewer
+            && matches!(
+                self.phase(),
+                Phase::SetupChooseActive
+                    | Phase::SetupChooseBench
+                    | Phase::Main
+                    | Phase::AwaitPrompt
+            ) {
+            self.legal_actions(spec).as_slice().to_vec()
+        } else {
+            Vec::new()
+        };
+
+        PlayerView {
+            viewer,
+            active_seat: self.active_seat(),
+            chooser: self.chooser(),
+            turn: self.turn(),
+            phase: self.phase(),
+            prompt_kind: PromptKind::from_u8(self.header.prompt_kind),
+            outcome: self.outcome(),
+            viewer_flags: self.header.flags[viewer as usize],
+            stadium,
+            own_hand,
+            own_deck_len: self.piles[deck_pile(viewer)].len,
+            own_prizes_len: self.piles[prize_pile(viewer)].len,
+            own_discard,
+            own_lost,
+            own_revealed,
+            opp_hand_len: self.piles[hand_pile(opp)].len,
+            opp_revealed_hand,
+            opp_deck_len: self.piles[deck_pile(opp)].len,
+            opp_prizes_len: self.piles[prize_pile(opp)].len,
+            opp_discard,
+            opp_lost,
+            board,
+            public_events,
+            legal_actions,
+        }
+    }
+
+    fn pile_defs_sorted(&self, spec: &MatchSpec, pile_idx: usize) -> Vec<CardDefId> {
+        let mut out = Vec::with_capacity(self.piles[pile_idx].len as usize);
+        let mut cur = self.piles[pile_idx].head;
+        while cur != NONE_U8 {
+            out.push(spec.def_id_of(CardId(cur)));
+            cur = self.cards[cur as usize].next;
+        }
+        out.sort_unstable();
+        out
+    }
+}

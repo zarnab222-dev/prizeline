@@ -3,6 +3,27 @@
 //! This crate is strictly IP-free: it contains no franchise names, artwork, or
 //! real-card definitions.
 
+pub mod engine;
+pub mod rng;
+pub mod spec;
+pub mod state;
+pub mod view;
+
+pub use engine::StepError;
+pub use rng::{RngDomain, deterministic_shuffle, keyed_bounded, keyed_u64};
+pub use spec::{
+    AbilityDef, AttackDef, AttackEffect, CardDef, CardDefId, CardFilter, Element, EnergyCost,
+    EnergyKind, FormatConfig, MatchSpec, PassiveEffect, SimpleEffect, Stage, Supertype,
+    TrainerKind,
+};
+pub use state::{
+    COND_ASLEEP, COND_BURNED, COND_CONFUSED, COND_PARALYZED, COND_POISONED, CardRow8, ChanceKind,
+    Effect16, EffectKind, Event8, Frame32, Header64, InPlay16, InvariantError, MatchState, NONE_U8,
+    Phase, Pile4, PromptKind, Zone, active_slot, bench_slot, deck_pile, discard_pile, hand_pile,
+    lost_pile, prize_pile, reveal_pile,
+};
+pub use view::{Action, ActionList, BoardSlotView, MAX_INLINE_ACTIONS, PlayerView, PublicEvent};
+
 pub const MAX_CARDS: usize = 120;
 pub const MAX_PILES: usize = 16;
 pub const MAX_BOARD_SLOTS: usize = 18;
@@ -48,90 +69,38 @@ pub enum RulesetVersion {
 #[repr(transparent)]
 pub struct CardId(pub u8);
 
-/// Monotonic identity assigned each time a Pokemon enters play so leaving and
+/// Monotonic identity assigned each time a creature enters play so leaving and
 /// returning to play never revives a stale lasting effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(transparent)]
 pub struct IncarnationId(pub u16);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
-pub struct Header64 {
-    pub raw: [u8; 64],
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
-pub struct CardRow8 {
-    pub raw: [u8; 8],
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
-pub struct Pile4 {
-    pub raw: [u8; 4],
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
-pub struct InPlay16 {
-    pub raw: [u8; 16],
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
-pub struct Frame32 {
-    pub raw: [u8; 32],
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
-pub struct Effect16 {
-    pub raw: [u8; 16],
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
-pub struct Event8 {
-    pub raw: [u8; 8],
-}
-
-/// Pointer-free baseline snapshot layout (2,816 bytes, 64-byte aligned).
-///
-/// Field internals will be refined against the frozen v0.1 card corpus while
-/// keeping exact size/alignment and zero-allocation invariants enforced by CI.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[repr(C, align(64))]
-pub struct MatchState {
-    pub header: Header64,
-    pub cards: [CardRow8; MAX_CARDS],
-    pub piles: [Pile4; MAX_PILES],
-    pub board: [InPlay16; MAX_BOARD_SLOTS],
-    pub frames: [Frame32; MAX_FRAMES],
-    pub effects: [Effect16; MAX_EFFECTS],
-    pub events: [Event8; MAX_EVENTS],
-    pub scratch: [u8; SCRATCH_BYTES],
-}
-
-impl MatchState {
-    /// Explicit snapshot helper so full-state copies stay visible in review.
-    #[inline]
-    pub fn snapshot(&self) -> Self {
-        self.clone()
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MatchOutcome {
     Winner(Seat),
+    /// Turn-cap draw (synthetic bounded games).
     Draw,
+    /// Simultaneous equal win conditions under Standard2026_02 (triggers 6-prize tiebreaker game).
+    SuddenDeathTiebreak,
+}
+
+/// Distinguishes exact finite discrete chance distributions from macro shuffles
+/// so exact solvers never mistake a seed-conditioned shuffle for a 1-outcome node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChanceSpec {
+    /// Fair coin flip: `0` = tails (1/2), `1` = heads (1/2).
+    FairCoin,
+    /// Macro deck shuffle (sampled in simulation; factored/weighted in exact traversal).
+    MacroShuffle { seat: Seat, pile_len: u8 },
+    /// Opening setup shuffle & deal (sampled in simulation; factored in exact traversal).
+    OpeningDeal,
 }
 
 /// Resumable kernel step boundary shared by simulation and exact search.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StepOutcome {
     Decision { chooser: Seat },
-    Chance { outcomes: u16 },
+    Chance { spec: ChanceSpec, outcomes: u16 },
     Terminal { outcome: MatchOutcome },
 }
 

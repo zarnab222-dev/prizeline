@@ -1,0 +1,1907 @@
+//! Resumable rules kernel FSM (`advance`, `legal_actions`, `fill_legal_actions`,
+//! `apply_action`, `apply_verified_action`, `apply_chance`, `sample_chance`).
+//!
+//! Unified contract for both simulation and exact search: every random branch
+//! surfaces as `StepOutcome::Chance { spec, outcomes }`.
+
+use crate::rng::{RngDomain, keyed_u64};
+use crate::spec::{
+    AttackDef, AttackEffect, CardDefId, CardFilter, MatchSpec, PassiveEffect, SimpleEffect, Stage,
+    Supertype, TrainerKind,
+};
+use crate::state::{
+    COND_ASLEEP, COND_BURNED, COND_CONFUSED, COND_PARALYZED, COND_POISONED, ChanceKind, Effect16,
+    EffectKind, Frame32, MatchState, NONE_U8, PUB_EVENT_MULLIGAN_REVEAL, PUB_EVENT_SEARCH_REVEAL,
+    Phase, PromptKind, REVEAL_P0, REVEAL_P1, REVEAL_PUBLIC, SEAT_FLAG_ENERGY_ATTACHED,
+    SEAT_FLAG_KO_BY_OPP_THIS_TURN, SEAT_FLAG_KO_DURING_OPP_LAST_TURN, SEAT_FLAG_RETREATED,
+    SEAT_FLAG_STADIUM_PLAYED, SEAT_FLAG_SUPPORTER_PLAYED, Zone, active_slot, bench_slot, deck_pile,
+    discard_pile, hand_pile, is_active_slot, prize_pile, reveal_bit_for, reveal_pile,
+    seat_slot_range, slot_owner,
+};
+use crate::view::{Action, ActionList};
+use crate::{CardId, ChanceSpec, MAX_CARDS, MAX_FRAMES, MatchOutcome, Seat, StepOutcome};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepError {
+    NotAtDecision,
+    NotAtChance,
+    IllegalAction(Action),
+    InvalidChanceOutcome { got: u16, max: u16 },
+    MatchAlreadyTerminal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KoWindow {
+    Main,
+    Attack,
+    Checkup,
+}
+
+/// Frame resume tags for multi-step prompts & chance continuations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum ResumeTag {
+    None = 0,
+    AfterAttack = 1,
+    AttackConfusedFlip = 2,
+    AttackBonusFlip = 3,
+    AttackBenchSnipe = 4,
+    AttackBenchCounters = 5,
+    AttackSwitchSelf = 6,
+    TrainerSwitchOpp = 7,
+    TrainerHammerFlip = 8,
+    TrainerHammerDiscardSlot = 9,
+    TrainerHammerDiscardCard = 10,
+    DeckSearchHand = 11,
+    DeckSearchBench = 12,
+    TopDeckSplit = 13,
+    AfterCheckupPromote = 14,
+    AfterMainPromote = 15,
+    RetreatPayEnergy = 16,
+    ShuffleThenDraw = 17,
+    ShuffleThenMain = 18,
+}
+
+impl ResumeTag {
+    const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::AfterAttack,
+            2 => Self::AttackConfusedFlip,
+            3 => Self::AttackBonusFlip,
+            4 => Self::AttackBenchSnipe,
+            5 => Self::AttackBenchCounters,
+            6 => Self::AttackSwitchSelf,
+            7 => Self::TrainerSwitchOpp,
+            8 => Self::TrainerHammerFlip,
+            9 => Self::TrainerHammerDiscardSlot,
+            10 => Self::TrainerHammerDiscardCard,
+            11 => Self::DeckSearchHand,
+            12 => Self::DeckSearchBench,
+            13 => Self::TopDeckSplit,
+            14 => Self::AfterCheckupPromote,
+            15 => Self::AfterMainPromote,
+            16 => Self::RetreatPayEnergy,
+            17 => Self::ShuffleThenDraw,
+            18 => Self::ShuffleThenMain,
+            _ => Self::None,
+        }
+    }
+}
+
+impl MatchState {
+    /// Advance deterministic kernel transitions until the next `Decision`,
+    /// `Chance`, or `Terminal` boundary.
+    pub fn advance(&mut self, spec: &MatchSpec) -> StepOutcome {
+        loop {
+            match self.phase() {
+                Phase::Terminal => {
+                    return StepOutcome::Terminal {
+                        outcome: self.outcome().expect("terminal state must have outcome"),
+                    };
+                }
+                Phase::SetupOpening => {
+                    self.header.phase = Phase::AwaitChance as u8;
+                    self.header.prompt_kind = PromptKind::None as u8;
+                    self.header.chance_kind = ChanceKind::SetupShuffleAndDeal as u8;
+                    self.header.chance_outcomes = 1;
+                    return StepOutcome::Chance {
+                        spec: ChanceSpec::OpeningDeal,
+                        outcomes: 1,
+                    };
+                }
+                Phase::SetupChooseActive => {
+                    self.header.prompt_kind = PromptKind::SetupActive as u8;
+                    return StepOutcome::Decision {
+                        chooser: self.chooser(),
+                    };
+                }
+                Phase::SetupChooseBench => {
+                    self.header.prompt_kind = PromptKind::SetupBench as u8;
+                    return StepOutcome::Decision {
+                        chooser: self.chooser(),
+                    };
+                }
+                Phase::SetupDealPrizes => {
+                    if self.deal_prizes_and_maybe_prompt_mulligan(spec) {
+                        return StepOutcome::Decision {
+                            chooser: self.chooser(),
+                        };
+                    }
+                    self.finish_setup_into_turn_one();
+                }
+                Phase::TurnStartDraw => {
+                    self.start_turn_and_draw(spec);
+                }
+                Phase::Main => {
+                    self.header.prompt_kind = PromptKind::MainAction as u8;
+                    self.header.chooser = self.header.active_seat;
+                    return StepOutcome::Decision {
+                        chooser: self.active_seat(),
+                    };
+                }
+                Phase::AwaitPrompt => {
+                    return StepOutcome::Decision {
+                        chooser: self.chooser(),
+                    };
+                }
+                Phase::AwaitChance => {
+                    self.header.prompt_kind = PromptKind::None as u8;
+                    return StepOutcome::Chance {
+                        spec: self.current_chance_spec(),
+                        outcomes: self.header.chance_outcomes,
+                    };
+                }
+                Phase::Checkup => {
+                    self.run_checkup(spec);
+                }
+            }
+        }
+    }
+
+    fn current_chance_spec(&self) -> ChanceSpec {
+        match ChanceKind::from_u8(self.header.chance_kind) {
+            ChanceKind::SetupShuffleAndDeal => ChanceSpec::OpeningDeal,
+            ChanceKind::ShuffleDeck => {
+                let seat = self
+                    .top_frame()
+                    .map_or(self.active_seat(), |f| Seat::from_u8(f.actor_seat));
+                ChanceSpec::MacroShuffle {
+                    seat,
+                    pile_len: self.piles[deck_pile(seat)].len,
+                }
+            }
+            _ => ChanceSpec::FairCoin,
+        }
+    }
+
+    /// Generate all canonical legal actions for the current `Decision` point.
+    pub fn legal_actions(&self, spec: &MatchSpec) -> ActionList {
+        let mut list = ActionList::new();
+        self.fill_legal_actions(spec, &mut list);
+        list
+    }
+
+    /// Populate a caller-owned `ActionList` with zero heap allocations in the common case.
+    pub fn fill_legal_actions(&self, spec: &MatchSpec, list: &mut ActionList) {
+        list.clear();
+        let chooser = self.chooser();
+        match self.phase() {
+            Phase::SetupChooseActive => {
+                let mut defs = [CardDefId(0); MAX_CARDS];
+                let n = self.collect_distinct_pile_defs(spec, hand_pile(chooser), &mut defs);
+                for &def_id in &defs[..n] {
+                    if spec.def(def_id).is_basic_creature() {
+                        list.push(Action::SetupPlaceActive { def_id });
+                    }
+                }
+            }
+            Phase::SetupChooseBench => {
+                list.push(Action::Done);
+                if self.first_empty_bench_slot(chooser).is_some() {
+                    let mut defs = [CardDefId(0); MAX_CARDS];
+                    let n = self.collect_distinct_pile_defs(spec, hand_pile(chooser), &mut defs);
+                    for &def_id in &defs[..n] {
+                        if spec.def(def_id).is_basic_creature() {
+                            list.push(Action::SetupPlaceBench { def_id });
+                        }
+                    }
+                }
+            }
+            Phase::Main => {
+                self.collect_main_legal_actions(spec, chooser, list);
+            }
+            Phase::AwaitPrompt => {
+                self.collect_prompt_legal_actions(spec, chooser, list);
+            }
+            _ => {}
+        }
+        list.canonicalize();
+    }
+
+    fn collect_distinct_pile_defs(
+        &self,
+        spec: &MatchSpec,
+        pile_idx: usize,
+        out: &mut [CardDefId; MAX_CARDS],
+    ) -> usize {
+        let mut n = 0usize;
+        let mut cur = self.piles[pile_idx].head;
+        while cur != NONE_U8 {
+            let d = spec.def_id_of(CardId(cur));
+            if !out[..n].contains(&d) {
+                out[n] = d;
+                n += 1;
+            }
+            cur = self.cards[cur as usize].next;
+        }
+        n
+    }
+
+    fn collect_main_legal_actions(&self, spec: &MatchSpec, seat: Seat, list: &mut ActionList) {
+        let flags = self.header.flags[seat as usize];
+        let turn = self.header.turn;
+        let can_attach_energy = (flags & SEAT_FLAG_ENERGY_ATTACHED) == 0;
+        let can_play_supporter = (flags & SEAT_FLAG_SUPPORTER_PLAYED) == 0
+            && (turn > 1 || spec.format.allow_turn1_supporter);
+        let can_play_stadium = (flags & SEAT_FLAG_STADIUM_PLAYED) == 0;
+        let item_locked = self.has_lasting_effect(EffectKind::ItemLock, seat, 0);
+        let ace_locked = self.has_lasting_effect(EffectKind::AceSpecLock, seat, 0);
+        let has_open_bench = self.first_empty_bench_slot(seat).is_some();
+
+        // 1. Hand-card actions: deduplicate distinct hand CardDefIds UPFRONT so
+        //    even 22 copies of one Basic Energy emit at most 1 * board_slots actions.
+        let mut distinct_hand = [CardDefId(0); MAX_CARDS];
+        let hand_n = self.collect_distinct_pile_defs(spec, hand_pile(seat), &mut distinct_hand);
+
+        for &def_id in &distinct_hand[..hand_n] {
+            let def = spec.def(def_id);
+            match def.supertype {
+                Supertype::Creature => {
+                    if def.stage == Some(Stage::Basic) && has_open_bench {
+                        list.push(Action::PlayBasicToBench { def_id });
+                    } else if matches!(def.stage, Some(Stage::Stage1 | Stage::Stage2))
+                        && turn > 2
+                        && let Some(req_species) = def.evolves_from_species
+                    {
+                        for slot_idx in seat_slot_range(seat) {
+                            let s = &self.board[slot_idx];
+                            if s.is_occupied() && s.turn_entered < turn {
+                                let target_def = spec.def_of(CardId(s.root_card));
+                                if target_def.species_id == req_species {
+                                    list.push(Action::Evolve {
+                                        def_id,
+                                        slot: slot_idx as u8,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+                Supertype::Energy => {
+                    if can_attach_energy && !(def.is_ace_spec && ace_locked) {
+                        for slot_idx in seat_slot_range(seat) {
+                            if self.board[slot_idx].is_occupied() {
+                                list.push(Action::AttachEnergy {
+                                    def_id,
+                                    slot: slot_idx as u8,
+                                });
+                            }
+                        }
+                    }
+                }
+                Supertype::Trainer => {
+                    if def.is_ace_spec && ace_locked {
+                        continue;
+                    }
+                    match def.trainer_kind {
+                        Some(TrainerKind::Tool) => {
+                            for slot_idx in seat_slot_range(seat) {
+                                if self.board[slot_idx].is_occupied()
+                                    && !self.slot_has_tool(slot_idx)
+                                {
+                                    list.push(Action::AttachTool {
+                                        def_id,
+                                        slot: slot_idx as u8,
+                                    });
+                                }
+                            }
+                        }
+                        Some(TrainerKind::Item) => {
+                            if !item_locked && self.trainer_effect_playable(seat, def.trainer_effect)
+                            {
+                                list.push(Action::PlayTrainer { def_id });
+                            }
+                        }
+                        Some(TrainerKind::Supporter) => {
+                            if can_play_supporter
+                                && self.trainer_effect_playable(seat, def.trainer_effect)
+                            {
+                                list.push(Action::PlayTrainer { def_id });
+                            }
+                        }
+                        Some(TrainerKind::Stadium) => {
+                            let same_stadium = self.header.stadium_card != NONE_U8
+                                && spec.def_of(CardId(self.header.stadium_card)).species_id
+                                    == def.species_id;
+                            if can_play_stadium && !same_stadium {
+                                list.push(Action::PlayTrainer { def_id });
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+
+        // 2. Board abilities.
+        for slot_idx in seat_slot_range(seat) {
+            let s = &self.board[slot_idx];
+            if !s.is_occupied() {
+                continue;
+            }
+            let def = spec.def_of(CardId(s.root_card));
+            if let Some(ab) = def.ability {
+                let not_used = match ab.named_group_bit {
+                    Some(bit) => (self.header.ability_group_used[seat as usize] & (1u16 << bit)) == 0,
+                    None => (s.ability_used_mask & 1) == 0,
+                };
+                let ko_ok = !ab.requires_opp_ko_last_turn
+                    || (flags & SEAT_FLAG_KO_DURING_OPP_LAST_TURN) != 0;
+                if not_used && ko_ok && self.trainer_effect_playable(seat, Some(ab.effect)) {
+                    list.push(Action::UseAbility {
+                        slot: slot_idx as u8,
+                    });
+                }
+            }
+        }
+
+        // 3. Retreat.
+        let act = active_slot(seat);
+        let act_slot = &self.board[act];
+        if (flags & SEAT_FLAG_RETREATED) == 0
+            && act_slot.is_occupied()
+            && (act_slot.special_conditions & (COND_ASLEEP | COND_PARALYZED)) == 0
+        {
+            let cost = self.effective_retreat_cost(spec, act);
+            let pool = self.attached_energy_pool(spec, act);
+            let total_e: u8 = pool.iter().copied().fold(0u8, u8::saturating_add);
+            if total_e >= cost {
+                let limit = self.header.bench_limit[seat as usize] as usize;
+                for b in 0..limit {
+                    let bs = bench_slot(seat, b);
+                    if self.board[bs].is_occupied() {
+                        list.push(Action::Retreat {
+                            bench_slot: bs as u8,
+                        });
+                    }
+                }
+            }
+        }
+
+        // 4. Attack.
+        if (turn > 1 || spec.format.allow_turn1_attack)
+            && act_slot.is_occupied()
+            && (act_slot.special_conditions & (COND_ASLEEP | COND_PARALYZED)) == 0
+        {
+            let root_def = spec.def_of(CardId(act_slot.root_card));
+            let pool = self.attached_energy_pool(spec, act);
+            for (i, maybe_atk) in root_def.attacks.iter().enumerate() {
+                if let Some(atk) = maybe_atk
+                    && atk.cost.is_satisfied_by(&pool)
+                {
+                    list.push(Action::Attack {
+                        attack_idx: i as u8,
+                    });
+                }
+            }
+        }
+
+        list.push(Action::EndTurn);
+    }
+
+    fn trainer_effect_playable(&self, seat: Seat, effect: Option<SimpleEffect>) -> bool {
+        let Some(eff) = effect else {
+            return true;
+        };
+        match eff {
+            SimpleEffect::Draw { .. }
+            | SimpleEffect::TopDeckSplit { .. }
+            | SimpleEffect::SearchDeckToHand { .. } => self.piles[deck_pile(seat)].len > 0,
+            SimpleEffect::ShuffleHandAndDraw { .. } => {
+                self.piles[hand_pile(seat)].len > 0 || self.piles[deck_pile(seat)].len > 0
+            }
+            SimpleEffect::SearchDeckToBench { .. } => {
+                self.piles[deck_pile(seat)].len > 0 && self.first_empty_bench_slot(seat).is_some()
+            }
+            SimpleEffect::SwitchOpponentActive => self.bench_count(seat.opponent()) > 0,
+            SimpleEffect::CoinFlipDiscardOppEnergy => seat_slot_range(seat.opponent()).any(|s| {
+                self.board[s].is_occupied() && self.find_attached_energy_on_slot(s).is_some()
+            }),
+            SimpleEffect::HealActive { .. } => {
+                let act = active_slot(seat);
+                self.board[act].is_occupied() && self.board[act].damage > 0
+            }
+        }
+    }
+
+    fn collect_prompt_legal_actions(&self, spec: &MatchSpec, chooser: Seat, list: &mut ActionList) {
+        match PromptKind::from_u8(self.header.prompt_kind) {
+            PromptKind::ChooseMulliganDrawCount => {
+                let max_draw = self
+                    .header
+                    .mulligan_draws_pending
+                    .min(self.piles[deck_pile(chooser)].len);
+                for count in 0..=max_draw {
+                    list.push(Action::ChooseCount { count });
+                }
+            }
+            PromptKind::PromoteBenched => {
+                let limit = self.header.bench_limit[chooser as usize] as usize;
+                for b in 0..limit {
+                    let s = bench_slot(chooser, b);
+                    if self.board[s].is_occupied() {
+                        list.push(Action::ChooseSlot { slot: s as u8 });
+                    }
+                }
+            }
+            PromptKind::ChooseOpponentBenchSwitch => {
+                let opp = chooser.opponent();
+                let limit = self.header.bench_limit[opp as usize] as usize;
+                for b in 0..limit {
+                    let s = bench_slot(opp, b);
+                    if self.board[s].is_occupied() {
+                        list.push(Action::ChooseSlot { slot: s as u8 });
+                    }
+                }
+            }
+            PromptKind::ChooseOwnBenchSwitch => {
+                let limit = self.header.bench_limit[chooser as usize] as usize;
+                for b in 0..limit {
+                    let s = bench_slot(chooser, b);
+                    if self.board[s].is_occupied() {
+                        list.push(Action::ChooseSlot { slot: s as u8 });
+                    }
+                }
+            }
+            PromptKind::ChooseBenchSnipeTarget => {
+                let opp = chooser.opponent();
+                for s in seat_slot_range(opp) {
+                    if self.board[s].is_occupied() {
+                        list.push(Action::ChooseSlot { slot: s as u8 });
+                    }
+                }
+            }
+            PromptKind::ChooseBenchCounterTarget => {
+                let opp = chooser.opponent();
+                let limit = self.header.bench_limit[opp as usize] as usize;
+                for b in 0..limit {
+                    let s = bench_slot(opp, b);
+                    if self.board[s].is_occupied() {
+                        list.push(Action::ChooseSlot { slot: s as u8 });
+                    }
+                }
+            }
+            PromptKind::ChooseOpponentEnergyDiscard => {
+                let opp = chooser.opponent();
+                for s in seat_slot_range(opp) {
+                    if self.board[s].is_occupied() && self.find_attached_energy_on_slot(s).is_some()
+                    {
+                        list.push(Action::ChooseSlot { slot: s as u8 });
+                    }
+                }
+            }
+            PromptKind::ChooseOpponentEnergyCard => {
+                let frame = self.top_frame().expect("opp energy card frame");
+                let target_slot = frame.flags[0] as usize;
+                let mut defs = [CardDefId(0); MAX_CARDS];
+                let n = self.distinct_attached_energy_defs(spec, target_slot, &mut defs);
+                for &def_id in &defs[..n] {
+                    list.push(Action::ChooseCardDef { def_id });
+                }
+            }
+            PromptKind::ChooseRetreatEnergy => {
+                let act = active_slot(chooser);
+                let mut defs = [CardDefId(0); MAX_CARDS];
+                let n = self.distinct_attached_energy_defs(spec, act, &mut defs);
+                for &def_id in &defs[..n] {
+                    list.push(Action::ChooseCardDef { def_id });
+                }
+            }
+            PromptKind::ChooseDeckSearchCard => {
+                let frame = self.top_frame().expect("deck search frame must exist");
+                let filter = decode_filter(frame.flags[0], frame.regs[1]);
+                let min_remaining = frame.flags[2];
+                let mut defs = [CardDefId(0); MAX_CARDS];
+                let n = self.collect_distinct_pile_defs(spec, deck_pile(chooser), &mut defs);
+                let mut matching = 0usize;
+                for &def_id in &defs[..n] {
+                    if spec.def(def_id).matches_filter(filter) {
+                        list.push(Action::ChooseCardDef { def_id });
+                        matching += 1;
+                    }
+                }
+                // Fail-to-find is legal iff min_remaining == 0 OR no matching cards exist.
+                if min_remaining == 0 || matching == 0 {
+                    list.push(Action::Done);
+                }
+            }
+            PromptKind::ChooseTopDeckKeep => {
+                let mut defs = [CardDefId(0); MAX_CARDS];
+                let n = self.collect_distinct_pile_defs(spec, reveal_pile(chooser), &mut defs);
+                for &def_id in &defs[..n] {
+                    list.push(Action::ChooseCardDef { def_id });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Validate and apply a player `Action` at a `Decision` point.
+    pub fn apply_action(&mut self, spec: &MatchSpec, action: Action) -> Result<StepOutcome, StepError> {
+        if self.phase() == Phase::Terminal {
+            return Err(StepError::MatchAlreadyTerminal);
+        }
+        if !matches!(
+            self.phase(),
+            Phase::SetupChooseActive | Phase::SetupChooseBench | Phase::Main | Phase::AwaitPrompt
+        ) {
+            return Err(StepError::NotAtDecision);
+        }
+        let legal = self.legal_actions(spec);
+        if !legal.contains(&action) {
+            return Err(StepError::IllegalAction(action));
+        }
+        Ok(self.apply_verified_action(spec, action))
+    }
+
+    /// Fast-path action application when the caller already selected `action`
+    /// from `legal_actions` / `fill_legal_actions` (avoids redundant regeneration
+    /// and sorting in hot RL/search loops).
+    pub fn apply_verified_action(&mut self, spec: &MatchSpec, action: Action) -> StepOutcome {
+        let chooser = self.chooser();
+        match self.phase() {
+            Phase::SetupChooseActive => {
+                if let Action::SetupPlaceActive { def_id } = action {
+                    let cid = self
+                        .find_first_in_pile_by_def(spec, hand_pile(chooser), def_id)
+                        .expect("legal active card must exist in hand");
+                    self.remove_from_pile(hand_pile(chooser), cid);
+                    // Face down during setup so second chooser cannot see first starter!
+                    self.place_basic_on_slot(active_slot(chooser), cid, true);
+                    self.header.phase = Phase::SetupChooseBench as u8;
+                }
+            }
+            Phase::SetupChooseBench => match action {
+                Action::SetupPlaceBench { def_id } => {
+                    let cid = self
+                        .find_first_in_pile_by_def(spec, hand_pile(chooser), def_id)
+                        .expect("legal bench card must exist in hand");
+                    let slot = self
+                        .first_empty_bench_slot(chooser)
+                        .expect("legal bench slot must exist");
+                    self.remove_from_pile(hand_pile(chooser), cid);
+                    self.place_basic_on_slot(slot, cid, true);
+                }
+                Action::Done => {
+                    if self.header.setup_mulligan_phase == 1 {
+                        self.header.setup_mulligan_phase = 0;
+                        self.finish_setup_into_turn_one();
+                    } else {
+                        self.header.setup_done_mask |= 1 << (chooser as u8);
+                        let opp = chooser.opponent();
+                        if (self.header.setup_done_mask & (1 << (opp as u8))) == 0 {
+                            self.header.chooser = opp as u8;
+                            self.header.phase = Phase::SetupChooseActive as u8;
+                        } else {
+                            self.header.phase = Phase::SetupDealPrizes as u8;
+                        }
+                    }
+                }
+                _ => unreachable!(),
+            },
+            Phase::Main => {
+                self.apply_main_action(spec, chooser, action);
+            }
+            Phase::AwaitPrompt => {
+                self.apply_prompt_action(spec, chooser, action);
+            }
+            _ => unreachable!(),
+        }
+        self.advance(spec)
+    }
+
+    /// Resolve a `Chance` node with an explicit `outcome_idx` (`0..chance_outcomes`).
+    /// For `FairCoin` outcomes, deterministically advances `rng_counter` by 1 so
+    /// replayed and sampled states stay bit-identical through subsequent shuffles.
+    pub fn apply_chance(
+        &mut self,
+        spec: &MatchSpec,
+        outcome_idx: u16,
+    ) -> Result<StepOutcome, StepError> {
+        if self.phase() == Phase::Terminal {
+            return Err(StepError::MatchAlreadyTerminal);
+        }
+        if self.phase() != Phase::AwaitChance {
+            return Err(StepError::NotAtChance);
+        }
+        if outcome_idx >= self.header.chance_outcomes {
+            return Err(StepError::InvalidChanceOutcome {
+                got: outcome_idx,
+                max: self.header.chance_outcomes,
+            });
+        }
+
+        let kind = ChanceKind::from_u8(self.header.chance_kind);
+        self.header.chance_kind = ChanceKind::None as u8;
+        self.header.chance_outcomes = 0;
+
+        match kind {
+            ChanceKind::SetupShuffleAndDeal => {
+                self.perform_opening_shuffle_and_deal(spec);
+                self.header.chooser = self.header.first_seat;
+                self.header.phase = Phase::SetupChooseActive as u8;
+            }
+            ChanceKind::CoinFlipConfusedAttack => {
+                self.header.rng_counter = self.header.rng_counter.wrapping_add(1);
+                let frame = self.pop_frame().expect("confused frame");
+                let seat = Seat::from_u8(frame.actor_seat);
+                let attack_idx = frame.flags[0] as usize;
+                if outcome_idx == 1 {
+                    self.begin_attack_execution(spec, seat, attack_idx);
+                } else {
+                    let act = active_slot(seat);
+                    self.board[act].damage = self.board[act].damage.saturating_add(30);
+                    self.finish_attack_phase(spec);
+                }
+            }
+            ChanceKind::CoinFlipAttackBonus => {
+                self.header.rng_counter = self.header.rng_counter.wrapping_add(1);
+                let frame = self.pop_frame().expect("bonus flip frame");
+                let seat = Seat::from_u8(frame.actor_seat);
+                let base_damage = frame.regs[0];
+                let bonus = frame.regs[1];
+                let total = if outcome_idx == 1 {
+                    base_damage.saturating_add(bonus)
+                } else {
+                    base_damage
+                };
+                self.apply_active_attack_damage(spec, seat, total);
+                self.finish_attack_phase(spec);
+            }
+            ChanceKind::CoinFlipHammer => {
+                self.header.rng_counter = self.header.rng_counter.wrapping_add(1);
+                let frame = self.pop_frame().expect("hammer flip frame");
+                let seat = Seat::from_u8(frame.actor_seat);
+                if outcome_idx == 1 {
+                    let opp = seat.opponent();
+                    let has_target = seat_slot_range(opp).any(|s| {
+                        self.board[s].is_occupied()
+                            && self.find_attached_energy_on_slot(s).is_some()
+                    });
+                    if has_target {
+                        self.push_frame(Frame32 {
+                            actor_seat: seat as u8,
+                            resume_tag: ResumeTag::TrainerHammerDiscardSlot as u8,
+                            ..Frame32::default()
+                        });
+                        self.header.chooser = seat as u8;
+                        self.header.prompt_kind = PromptKind::ChooseOpponentEnergyDiscard as u8;
+                        self.header.phase = Phase::AwaitPrompt as u8;
+                    } else {
+                        self.header.phase = Phase::Main as u8;
+                    }
+                } else {
+                    self.header.phase = Phase::Main as u8;
+                }
+            }
+            ChanceKind::ShuffleDeck => {
+                let frame = self.pop_frame().expect("shuffle frame");
+                let seat = Seat::from_u8(frame.actor_seat);
+                self.shuffle_pile(deck_pile(seat), Zone::Deck, RngDomain::DeckShuffle);
+                if ResumeTag::from_u8(frame.resume_tag) == ResumeTag::ShuffleThenDraw {
+                    let count = frame.flags[0] as usize;
+                    self.draw_cards(seat, count);
+                }
+                self.header.phase = Phase::Main as u8;
+            }
+            ChanceKind::CheckupBurnFlip => {
+                self.header.rng_counter = self.header.rng_counter.wrapping_add(1);
+                let frame = self.pop_frame().expect("burn flip frame");
+                let slot = frame.flags[0] as usize;
+                if outcome_idx == 1 && self.board[slot].is_occupied() {
+                    self.board[slot].special_conditions &= !COND_BURNED;
+                }
+                self.header.phase = Phase::Checkup as u8;
+            }
+            ChanceKind::CheckupSleepFlip => {
+                self.header.rng_counter = self.header.rng_counter.wrapping_add(1);
+                let frame = self.pop_frame().expect("sleep flip frame");
+                let slot = frame.flags[0] as usize;
+                if outcome_idx == 1 && self.board[slot].is_occupied() {
+                    self.board[slot].special_conditions &= !COND_ASLEEP;
+                }
+                self.header.phase = Phase::Checkup as u8;
+            }
+            ChanceKind::None => unreachable!(),
+        }
+        Ok(self.advance(spec))
+    }
+
+    /// Sample the current `Chance` node using the deterministic counter-based RNG
+    /// and apply the sampled outcome. For fair coins, reads `rng_counter` purely so
+    /// `apply_chance(sampled_outcome)` produces the exact same RNG state.
+    pub fn sample_chance(&mut self, spec: &MatchSpec) -> Result<(u16, StepOutcome), StepError> {
+        if self.phase() != Phase::AwaitChance {
+            return Err(StepError::NotAtChance);
+        }
+        let n = self.header.chance_outcomes;
+        let outcome_idx = if n <= 1 {
+            0
+        } else if n == 2 {
+            (keyed_u64(
+                self.header.run_seed,
+                self.header.episode_id,
+                RngDomain::CoinFlip,
+                self.header.rng_counter,
+            ) & 1) as u16
+        } else {
+            (keyed_u64(
+                self.header.run_seed,
+                self.header.episode_id,
+                RngDomain::CoinFlip,
+                self.header.rng_counter,
+            ) % (n as u64)) as u16
+        };
+        let step = self.apply_chance(spec, outcome_idx)?;
+        Ok((outcome_idx, step))
+    }
+
+    // --- Internal execution helpers ---
+
+    fn perform_opening_shuffle_and_deal(&mut self, spec: &MatchSpec) {
+        let hand_size = spec.format.opening_hand_size as usize;
+        for seat in [Seat::P0, Seat::P1] {
+            loop {
+                self.shuffle_pile(deck_pile(seat), Zone::Deck, RngDomain::SetupShuffle);
+                let mut has_basic = false;
+                for _ in 0..hand_size {
+                    if let Some(cid) = self.pop_pile_front(deck_pile(seat)) {
+                        if spec.def_of(cid).is_basic_creature() {
+                            has_basic = true;
+                        }
+                        self.push_pile_back(hand_pile(seat), cid, Zone::Hand, reveal_bit_for(seat));
+                    }
+                }
+                if has_basic {
+                    break;
+                }
+                // Official mulligan procedure: reveal failed hand publicly, increment count, return to deck.
+                self.header.mulligan_count[seat as usize] =
+                    self.header.mulligan_count[seat as usize].saturating_add(1);
+                while let Some(cid) = self.pop_pile_front(hand_pile(seat)) {
+                    self.record_public_event(PUB_EVENT_MULLIGAN_REVEAL, seat, spec.def_id_of(cid));
+                    self.push_pile_back(deck_pile(seat), cid, Zone::Deck, 0);
+                }
+            }
+        }
+    }
+
+    /// Deal prizes and, if net mulligans > 0, prompt the opponent for optional
+    /// bonus draws (returning `true` if suspended at a mulligan prompt).
+    fn deal_prizes_and_maybe_prompt_mulligan(&mut self, spec: &MatchSpec) -> bool {
+        let prizes = spec.format.prizes_per_seat as usize;
+        for seat in [Seat::P0, Seat::P1] {
+            for _ in 0..prizes {
+                if let Some(cid) = self.pop_pile_front(deck_pile(seat)) {
+                    self.push_pile_back(prize_pile(seat), cid, Zone::Prizes, 0);
+                }
+            }
+        }
+        let m0 = self.header.mulligan_count[0];
+        let m1 = self.header.mulligan_count[1];
+        if m0 != m1 {
+            let (beneficiary, diff) = if m0 > m1 {
+                (Seat::P1, m0 - m1)
+            } else {
+                (Seat::P0, m1 - m0)
+            };
+            let max_draw = diff.min(self.piles[deck_pile(beneficiary)].len);
+            if max_draw > 0 {
+                self.header.mulligan_draws_pending = max_draw;
+                self.header.chooser = beneficiary as u8;
+                self.header.prompt_kind = PromptKind::ChooseMulliganDrawCount as u8;
+                self.header.phase = Phase::AwaitPrompt as u8;
+                return true;
+            }
+        }
+        false
+    }
+
+    fn finish_setup_into_turn_one(&mut self) {
+        // Joint simultaneous reveal of all setup Active + Bench placements!
+        self.reveal_all_board_slots();
+        self.header.turn = 1;
+        self.header.active_seat = self.header.first_seat;
+        self.header.chooser = self.header.first_seat;
+        self.header.phase = Phase::TurnStartDraw as u8;
+    }
+
+    fn start_turn_and_draw(&mut self, _spec: &MatchSpec) {
+        let seat = self.active_seat();
+        let turn = self.header.turn;
+        self.expire_effects(turn, Phase::TurnStartDraw);
+
+        let keep_ko = self.header.flags[seat as usize] & SEAT_FLAG_KO_DURING_OPP_LAST_TURN;
+        self.header.flags[seat as usize] = keep_ko;
+        self.header.ability_group_used[seat as usize] = 0;
+        for slot_idx in seat_slot_range(seat) {
+            self.board[slot_idx].ability_used_mask = 0;
+        }
+
+        if let Some(cid) = self.pop_pile_front(deck_pile(seat)) {
+            self.push_pile_back(hand_pile(seat), cid, Zone::Hand, reveal_bit_for(seat));
+            self.header.phase = Phase::Main as u8;
+            self.header.chooser = seat as u8;
+            self.header.prompt_kind = PromptKind::MainAction as u8;
+        } else {
+            self.set_terminal(MatchOutcome::Winner(seat.opponent()));
+        }
+    }
+
+    fn draw_cards(&mut self, seat: Seat, count: usize) -> usize {
+        let mut drawn = 0usize;
+        for _ in 0..count {
+            if let Some(cid) = self.pop_pile_front(deck_pile(seat)) {
+                self.push_pile_back(hand_pile(seat), cid, Zone::Hand, reveal_bit_for(seat));
+                drawn += 1;
+            } else {
+                break;
+            }
+        }
+        drawn
+    }
+
+    fn apply_main_action(&mut self, spec: &MatchSpec, seat: Seat, action: Action) {
+        match action {
+            Action::PlayBasicToBench { def_id } => {
+                let cid = self
+                    .find_first_in_pile_by_def(spec, hand_pile(seat), def_id)
+                    .expect("legal basic");
+                let slot = self.first_empty_bench_slot(seat).expect("open bench");
+                self.remove_from_pile(hand_pile(seat), cid);
+                self.place_basic_on_slot(slot, cid, false);
+            }
+            Action::Evolve { def_id, slot } => {
+                let cid = self
+                    .find_first_in_pile_by_def(spec, hand_pile(seat), def_id)
+                    .expect("legal evo");
+                self.remove_from_pile(hand_pile(seat), cid);
+                self.evolve_slot(slot as usize, cid);
+                // Main-phase KO checkpoint (e.g., evolving a damaged creature into lower HP).
+                self.resolve_knockouts(spec, KoWindow::Main, ResumeTag::AfterMainPromote);
+            }
+            Action::AttachEnergy { def_id, slot } => {
+                let cid = self
+                    .find_first_in_pile_by_def(spec, hand_pile(seat), def_id)
+                    .expect("legal energy");
+                self.remove_from_pile(hand_pile(seat), cid);
+                self.attach_card_to_slot(slot as usize, cid, Zone::AttachedEnergy);
+                self.header.flags[seat as usize] |= SEAT_FLAG_ENERGY_ATTACHED;
+            }
+            Action::AttachTool { def_id, slot } => {
+                let cid = self
+                    .find_first_in_pile_by_def(spec, hand_pile(seat), def_id)
+                    .expect("legal tool");
+                self.remove_from_pile(hand_pile(seat), cid);
+                self.attach_card_to_slot(slot as usize, cid, Zone::AttachedTool);
+            }
+            Action::PlayTrainer { def_id } => {
+                let cid = self
+                    .find_first_in_pile_by_def(spec, hand_pile(seat), def_id)
+                    .expect("legal trainer");
+                let def = *spec.def_of(cid);
+                self.remove_from_pile(hand_pile(seat), cid);
+                match def.trainer_kind {
+                    Some(TrainerKind::Stadium) => {
+                        self.header.flags[seat as usize] |= SEAT_FLAG_STADIUM_PLAYED;
+                        self.play_stadium(seat, cid);
+                    }
+                    Some(TrainerKind::Supporter) => {
+                        self.header.flags[seat as usize] |= SEAT_FLAG_SUPPORTER_PLAYED;
+                        self.push_pile_back(
+                            discard_pile(seat),
+                            cid,
+                            Zone::Discard,
+                            REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
+                        );
+                        if let Some(eff) = def.trainer_effect {
+                            self.execute_simple_effect(spec, seat, eff);
+                        }
+                    }
+                    Some(TrainerKind::Item) => {
+                        self.push_pile_back(
+                            discard_pile(seat),
+                            cid,
+                            Zone::Discard,
+                            REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
+                        );
+                        if let Some(eff) = def.trainer_effect {
+                            self.execute_simple_effect(spec, seat, eff);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Action::UseAbility { slot } => {
+                let slot_idx = slot as usize;
+                let ab = spec
+                    .def_of(CardId(self.board[slot_idx].root_card))
+                    .ability
+                    .expect("legal ability");
+                match ab.named_group_bit {
+                    Some(bit) => {
+                        self.header.ability_group_used[seat as usize] |= 1u16 << bit;
+                    }
+                    None => {
+                        self.board[slot_idx].ability_used_mask |= 1;
+                    }
+                }
+                self.execute_simple_effect(spec, seat, ab.effect);
+            }
+            Action::Retreat { bench_slot } => {
+                let act = active_slot(seat);
+                let cost = self.effective_retreat_cost(spec, act);
+                self.begin_retreat_payment(spec, seat, bench_slot, cost);
+            }
+            Action::Attack { attack_idx } => {
+                let act = active_slot(seat);
+                if (self.board[act].special_conditions & COND_CONFUSED) != 0 {
+                    let mut frame = Frame32 {
+                        actor_seat: seat as u8,
+                        resume_tag: ResumeTag::AttackConfusedFlip as u8,
+                        ..Frame32::default()
+                    };
+                    frame.flags[0] = attack_idx;
+                    self.push_frame(frame);
+                    self.header.phase = Phase::AwaitChance as u8;
+                    self.header.prompt_kind = PromptKind::None as u8;
+                    self.header.chance_kind = ChanceKind::CoinFlipConfusedAttack as u8;
+                    self.header.chance_outcomes = 2;
+                } else {
+                    self.begin_attack_execution(spec, seat, attack_idx as usize);
+                }
+            }
+            Action::EndTurn => {
+                self.header.prompt_kind = PromptKind::None as u8;
+                self.header.checkup_stage = 0;
+                self.header.phase = Phase::Checkup as u8;
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    /// Pay retreat energy cost safely by energy units (`energy_amount`).
+    /// Prompts player whenever `remaining > 0` and >1 distinct Energy def is attached;
+    /// otherwise pays deterministically in-place with zero extra branching.
+    fn begin_retreat_payment(
+        &mut self,
+        spec: &MatchSpec,
+        seat: Seat,
+        bench_slot: u8,
+        mut remaining: u8,
+    ) {
+        let act = active_slot(seat);
+        while remaining > 0 {
+            let mut defs = [CardDefId(0); MAX_CARDS];
+            let n = self.distinct_attached_energy_defs(spec, act, &mut defs);
+            if n == 0 {
+                break;
+            }
+            if n > 1 {
+                let mut frame = Frame32 {
+                    actor_seat: seat as u8,
+                    resume_tag: ResumeTag::RetreatPayEnergy as u8,
+                    ..Frame32::default()
+                };
+                frame.flags[0] = bench_slot;
+                frame.flags[1] = remaining;
+                self.push_frame(frame);
+                self.header.chooser = seat as u8;
+                self.header.prompt_kind = PromptKind::ChooseRetreatEnergy as u8;
+                self.header.phase = Phase::AwaitPrompt as u8;
+                return;
+            }
+            // Fast path: all attached energy cards are identical.
+            let e_cid = self
+                .find_attached_energy_by_def(spec, act, defs[0])
+                .expect("attached energy must exist");
+            let amt = spec.def_of(e_cid).energy_amount;
+            self.detach_card_from_slot(act, e_cid);
+            self.push_pile_back(
+                discard_pile(seat),
+                e_cid,
+                Zone::Discard,
+                REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
+            );
+            remaining = remaining.saturating_sub(amt);
+        }
+        self.swap_active_with_bench(seat, bench_slot as usize);
+        self.header.flags[seat as usize] |= SEAT_FLAG_RETREATED;
+        self.header.phase = Phase::Main as u8;
+    }
+
+    fn execute_simple_effect(&mut self, _spec: &MatchSpec, seat: Seat, effect: SimpleEffect) {
+        match effect {
+            SimpleEffect::Draw { count } => {
+                self.draw_cards(seat, count as usize);
+            }
+            SimpleEffect::ShuffleHandAndDraw { count } => {
+                while let Some(cid) = self.pop_pile_front(hand_pile(seat)) {
+                    self.push_pile_back(deck_pile(seat), cid, Zone::Deck, 0);
+                }
+                let mut frame = Frame32 {
+                    actor_seat: seat as u8,
+                    resume_tag: ResumeTag::ShuffleThenDraw as u8,
+                    ..Frame32::default()
+                };
+                frame.flags[0] = count;
+                self.push_frame(frame);
+                self.header.phase = Phase::AwaitChance as u8;
+                self.header.prompt_kind = PromptKind::None as u8;
+                self.header.chance_kind = ChanceKind::ShuffleDeck as u8;
+                self.header.chance_outcomes = 1;
+            }
+            SimpleEffect::SearchDeckToHand {
+                filter,
+                min_count,
+                max_count,
+                reveal_public,
+            } => {
+                let (tag, param) = encode_filter(filter);
+                let mut frame = Frame32 {
+                    actor_seat: seat as u8,
+                    resume_tag: ResumeTag::DeckSearchHand as u8,
+                    ..Frame32::default()
+                };
+                frame.flags[0] = tag;
+                frame.flags[1] = max_count;
+                frame.flags[2] = min_count;
+                frame.flags[3] = u8::from(reveal_public);
+                frame.regs[1] = param;
+                self.push_frame(frame);
+                self.header.chooser = seat as u8;
+                self.header.prompt_kind = PromptKind::ChooseDeckSearchCard as u8;
+                self.header.phase = Phase::AwaitPrompt as u8;
+            }
+            SimpleEffect::SearchDeckToBench {
+                filter,
+                min_count,
+                max_count,
+            } => {
+                let (tag, param) = encode_filter(filter);
+                let mut frame = Frame32 {
+                    actor_seat: seat as u8,
+                    resume_tag: ResumeTag::DeckSearchBench as u8,
+                    ..Frame32::default()
+                };
+                frame.flags[0] = tag;
+                frame.flags[1] = max_count;
+                frame.flags[2] = min_count;
+                frame.flags[3] = 0;
+                frame.regs[1] = param;
+                self.push_frame(frame);
+                self.header.chooser = seat as u8;
+                self.header.prompt_kind = PromptKind::ChooseDeckSearchCard as u8;
+                self.header.phase = Phase::AwaitPrompt as u8;
+            }
+            SimpleEffect::TopDeckSplit { look } => {
+                let mut moved = 0u8;
+                for _ in 0..look {
+                    if let Some(cid) = self.pop_pile_front(deck_pile(seat)) {
+                        self.push_pile_back(
+                            reveal_pile(seat),
+                            cid,
+                            Zone::TempReveal,
+                            reveal_bit_for(seat),
+                        );
+                        moved += 1;
+                    }
+                }
+                if moved == 1 {
+                    if let Some(cid) = self.pop_pile_front(reveal_pile(seat)) {
+                        self.push_pile_back(hand_pile(seat), cid, Zone::Hand, reveal_bit_for(seat));
+                    }
+                } else if moved > 1 {
+                    self.push_frame(Frame32 {
+                        actor_seat: seat as u8,
+                        resume_tag: ResumeTag::TopDeckSplit as u8,
+                        ..Frame32::default()
+                    });
+                    self.header.chooser = seat as u8;
+                    self.header.prompt_kind = PromptKind::ChooseTopDeckKeep as u8;
+                    self.header.phase = Phase::AwaitPrompt as u8;
+                }
+            }
+            SimpleEffect::SwitchOpponentActive => {
+                self.push_frame(Frame32 {
+                    actor_seat: seat as u8,
+                    resume_tag: ResumeTag::TrainerSwitchOpp as u8,
+                    ..Frame32::default()
+                });
+                self.header.chooser = seat as u8;
+                self.header.prompt_kind = PromptKind::ChooseOpponentBenchSwitch as u8;
+                self.header.phase = Phase::AwaitPrompt as u8;
+            }
+            SimpleEffect::CoinFlipDiscardOppEnergy => {
+                self.push_frame(Frame32 {
+                    actor_seat: seat as u8,
+                    resume_tag: ResumeTag::TrainerHammerFlip as u8,
+                    ..Frame32::default()
+                });
+                self.header.phase = Phase::AwaitChance as u8;
+                self.header.prompt_kind = PromptKind::None as u8;
+                self.header.chance_kind = ChanceKind::CoinFlipHammer as u8;
+                self.header.chance_outcomes = 2;
+            }
+            SimpleEffect::HealActive { amount } => {
+                let act = active_slot(seat);
+                self.board[act].damage = self.board[act].damage.saturating_sub(amount);
+            }
+        }
+    }
+
+    fn begin_attack_execution(&mut self, spec: &MatchSpec, seat: Seat, attack_idx: usize) {
+        let act = active_slot(seat);
+        let root_def = *spec.def_of(CardId(self.board[act].root_card));
+        let atk: AttackDef = root_def.attacks[attack_idx].expect("legal attack");
+
+        match atk.effect {
+            AttackEffect::None => {
+                self.apply_active_attack_damage(spec, seat, atk.base_damage);
+                self.finish_attack_phase(spec);
+            }
+            AttackEffect::CoinFlipBonusDamage { bonus_damage } => {
+                let mut frame = Frame32 {
+                    actor_seat: seat as u8,
+                    resume_tag: ResumeTag::AttackBonusFlip as u8,
+                    ..Frame32::default()
+                };
+                frame.regs[0] = atk.base_damage;
+                frame.regs[1] = bonus_damage;
+                self.push_frame(frame);
+                self.header.phase = Phase::AwaitChance as u8;
+                self.header.prompt_kind = PromptKind::None as u8;
+                self.header.chance_kind = ChanceKind::CoinFlipAttackBonus as u8;
+                self.header.chance_outcomes = 2;
+            }
+            AttackEffect::BenchSnipe { damage } => {
+                let mut frame = Frame32 {
+                    actor_seat: seat as u8,
+                    resume_tag: ResumeTag::AttackBenchSnipe as u8,
+                    ..Frame32::default()
+                };
+                frame.regs[0] = damage;
+                self.push_frame(frame);
+                self.header.chooser = seat as u8;
+                self.header.prompt_kind = PromptKind::ChooseBenchSnipeTarget as u8;
+                self.header.phase = Phase::AwaitPrompt as u8;
+            }
+            AttackEffect::DistributeBenchCounters { counters } => {
+                self.apply_active_attack_damage(spec, seat, atk.base_damage);
+                let opp = seat.opponent();
+                let blocked_by_stadium = self.stadium_blocks_bench_counters(spec);
+                if counters > 0 && !blocked_by_stadium && self.bench_count(opp) > 0 {
+                    let mut frame = Frame32 {
+                        actor_seat: seat as u8,
+                        resume_tag: ResumeTag::AttackBenchCounters as u8,
+                        ..Frame32::default()
+                    };
+                    frame.flags[0] = counters;
+                    self.push_frame(frame);
+                    self.header.chooser = seat as u8;
+                    self.header.prompt_kind = PromptKind::ChooseBenchCounterTarget as u8;
+                    self.header.phase = Phase::AwaitPrompt as u8;
+                } else {
+                    self.finish_attack_phase(spec);
+                }
+            }
+            AttackEffect::LockOpponentItemsNextTurn => {
+                self.apply_active_attack_damage(spec, seat, atk.base_damage);
+                self.push_effect(Effect16 {
+                    subject_incarnation: 0,
+                    expiry_turn: self.header.turn.saturating_add(2),
+                    param: 0,
+                    source_card: self.board[act].root_card,
+                    kind: EffectKind::ItemLock as u8,
+                    subject_seat: seat.opponent() as u8,
+                    expiry_phase: Phase::TurnStartDraw as u8,
+                    flags: 0,
+                    reserved: [0; 5],
+                });
+                self.finish_attack_phase(spec);
+            }
+            AttackEffect::SwitchSelfWithBench => {
+                self.apply_active_attack_damage(spec, seat, atk.base_damage);
+                if self.bench_count(seat) > 0 {
+                    self.push_frame(Frame32 {
+                        actor_seat: seat as u8,
+                        resume_tag: ResumeTag::AttackSwitchSelf as u8,
+                        ..Frame32::default()
+                    });
+                    self.header.chooser = seat as u8;
+                    self.header.prompt_kind = PromptKind::ChooseOwnBenchSwitch as u8;
+                    self.header.phase = Phase::AwaitPrompt as u8;
+                } else {
+                    self.finish_attack_phase(spec);
+                }
+            }
+            AttackEffect::ConfuseOpponentActive => {
+                self.apply_active_attack_damage(spec, seat, atk.base_damage);
+                let opp_act = active_slot(seat.opponent());
+                self.apply_special_condition(opp_act, COND_CONFUSED);
+                self.finish_attack_phase(spec);
+            }
+            AttackEffect::DrawAfterAttack { count } => {
+                self.apply_active_attack_damage(spec, seat, atk.base_damage);
+                self.draw_cards(seat, count as usize);
+                self.finish_attack_phase(spec);
+            }
+        }
+    }
+
+    fn apply_active_attack_damage(&mut self, spec: &MatchSpec, attacker_seat: Seat, base_damage: u16) {
+        if base_damage == 0 {
+            return;
+        }
+        let att_slot = active_slot(attacker_seat);
+        let def_slot = active_slot(attacker_seat.opponent());
+        if !self.board[att_slot].is_occupied() || !self.board[def_slot].is_occupied() {
+            return;
+        }
+        let att_elem = spec.def_of(CardId(self.board[att_slot].root_card)).element;
+        let def_card = spec.def_of(CardId(self.board[def_slot].root_card));
+        let mut dmg = base_damage;
+        if def_card.weakness == Some(att_elem) {
+            dmg = dmg.saturating_mul(2);
+        }
+        if def_card.resistance == Some(att_elem) {
+            dmg = dmg.saturating_sub(30);
+        }
+        self.board[def_slot].damage = self.board[def_slot].damage.saturating_add(dmg);
+    }
+
+    fn is_bench_attack_damage_prevented(&self, spec: &MatchSpec, target_slot: usize) -> bool {
+        if is_active_slot(target_slot) || !self.board[target_slot].is_occupied() {
+            return false;
+        }
+        let target_def = spec.def_of(CardId(self.board[target_slot].root_card));
+        if target_def.is_tera {
+            return true;
+        }
+        if !target_def.has_rule_box {
+            let owner = slot_owner(target_slot);
+            for s in seat_slot_range(owner) {
+                if self.board[s].is_occupied() {
+                    let def = spec.def_of(CardId(self.board[s].root_card));
+                    if def.passive == PassiveEffect::PreventBenchAttackDamageNonRuleBox {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn stadium_blocks_bench_counters(&self, spec: &MatchSpec) -> bool {
+        if self.header.stadium_card == NONE_U8 {
+            return false;
+        }
+        spec.def_of(CardId(self.header.stadium_card)).passive
+            == PassiveEffect::PreventBenchCountersStadium
+    }
+
+    fn apply_prompt_action(&mut self, spec: &MatchSpec, chooser: Seat, action: Action) {
+        let prompt = PromptKind::from_u8(self.header.prompt_kind);
+        self.header.prompt_kind = PromptKind::None as u8;
+        match prompt {
+            PromptKind::ChooseMulliganDrawCount => {
+                self.header.mulligan_draws_pending = 0;
+                if let Action::ChooseCount { count } = action {
+                    let drawn = self.draw_cards(chooser, count as usize);
+                    // Official mulligan rule: if beneficiary drew bonus cards and has
+                    // open bench + Basic in hand, allow optional face-down benching.
+                    let has_basic_in_hand = {
+                        let mut found = false;
+                        let mut cur = self.piles[hand_pile(chooser)].head;
+                        while cur != NONE_U8 {
+                            if spec.def_of(CardId(cur)).is_basic_creature() {
+                                found = true;
+                                break;
+                            }
+                            cur = self.cards[cur as usize].next;
+                        }
+                        found
+                    };
+                    if drawn > 0 && has_basic_in_hand && self.first_empty_bench_slot(chooser).is_some()
+                    {
+                        self.header.setup_mulligan_phase = 1;
+                        self.header.chooser = chooser as u8;
+                        self.header.phase = Phase::SetupChooseBench as u8;
+                    } else {
+                        self.finish_setup_into_turn_one();
+                    }
+                }
+            }
+            PromptKind::PromoteBenched => {
+                if let Action::ChooseSlot { slot } = action {
+                    self.swap_active_with_bench(chooser, slot as usize);
+                    self.header.pending_promote_mask &= !(1 << (chooser as u8));
+                    self.continue_pending_promotions_or_resume();
+                }
+            }
+            PromptKind::ChooseOpponentBenchSwitch => {
+                let _ = self.pop_frame();
+                if let Action::ChooseSlot { slot } = action {
+                    self.swap_active_with_bench(chooser.opponent(), slot as usize);
+                }
+                self.header.phase = Phase::Main as u8;
+            }
+            PromptKind::ChooseOwnBenchSwitch => {
+                let _ = self.pop_frame();
+                if let Action::ChooseSlot { slot } = action {
+                    self.swap_active_with_bench(chooser, slot as usize);
+                }
+                self.finish_attack_phase(spec);
+            }
+            PromptKind::ChooseBenchSnipeTarget => {
+                let frame = self.pop_frame().expect("snipe frame");
+                let damage = frame.regs[0];
+                if let Action::ChooseSlot { slot } = action {
+                    let target = slot as usize;
+                    if is_active_slot(target) {
+                        self.apply_active_attack_damage(spec, chooser, damage);
+                    } else if !self.is_bench_attack_damage_prevented(spec, target) {
+                        self.board[target].damage = self.board[target].damage.saturating_add(damage);
+                    }
+                }
+                self.finish_attack_phase(spec);
+            }
+            PromptKind::ChooseBenchCounterTarget => {
+                let mut frame = self.pop_frame().expect("counter frame");
+                if let Action::ChooseSlot { slot } = action {
+                    self.board[slot as usize].damage =
+                        self.board[slot as usize].damage.saturating_add(10);
+                }
+                frame.flags[0] = frame.flags[0].saturating_sub(1);
+                if frame.flags[0] > 0 {
+                    self.push_frame(frame);
+                    self.header.chooser = chooser as u8;
+                    self.header.prompt_kind = PromptKind::ChooseBenchCounterTarget as u8;
+                    self.header.phase = Phase::AwaitPrompt as u8;
+                } else {
+                    self.finish_attack_phase(spec);
+                }
+            }
+            PromptKind::ChooseOpponentEnergyDiscard => {
+                let _ = self.pop_frame();
+                if let Action::ChooseSlot { slot } = action {
+                    let target = slot as usize;
+                    let mut defs = [CardDefId(0); MAX_CARDS];
+                    let n = self.distinct_attached_energy_defs(spec, target, &mut defs);
+                    if n > 1 {
+                        let mut frame = Frame32 {
+                            actor_seat: chooser as u8,
+                            resume_tag: ResumeTag::TrainerHammerDiscardCard as u8,
+                            ..Frame32::default()
+                        };
+                        frame.flags[0] = slot;
+                        self.push_frame(frame);
+                        self.header.chooser = chooser as u8;
+                        self.header.prompt_kind = PromptKind::ChooseOpponentEnergyCard as u8;
+                        self.header.phase = Phase::AwaitPrompt as u8;
+                        return;
+                    }
+                    if let Some(e_cid) = self.find_attached_energy_on_slot(target) {
+                        self.detach_card_from_slot(target, e_cid);
+                        let owner = Seat::from_u8(self.cards[e_cid.0 as usize].owner);
+                        self.push_pile_back(
+                            discard_pile(owner),
+                            e_cid,
+                            Zone::Discard,
+                            REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
+                        );
+                    }
+                }
+                self.header.phase = Phase::Main as u8;
+            }
+            PromptKind::ChooseOpponentEnergyCard => {
+                let frame = self.pop_frame().expect("opp energy card frame");
+                let target = frame.flags[0] as usize;
+                if let Action::ChooseCardDef { def_id } = action
+                    && let Some(e_cid) = self.find_attached_energy_by_def(spec, target, def_id)
+                {
+                    self.detach_card_from_slot(target, e_cid);
+                    let owner = Seat::from_u8(self.cards[e_cid.0 as usize].owner);
+                    self.push_pile_back(
+                        discard_pile(owner),
+                        e_cid,
+                        Zone::Discard,
+                        REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
+                    );
+                }
+                self.header.phase = Phase::Main as u8;
+            }
+            PromptKind::ChooseRetreatEnergy => {
+                let frame = self.pop_frame().expect("retreat energy frame");
+                let bench_slot = frame.flags[0];
+                let mut remaining = frame.flags[1];
+                let act = active_slot(chooser);
+                if let Action::ChooseCardDef { def_id } = action
+                    && let Some(e_cid) = self.find_attached_energy_by_def(spec, act, def_id)
+                {
+                    let amt = spec.def_of(e_cid).energy_amount;
+                    self.detach_card_from_slot(act, e_cid);
+                    self.push_pile_back(
+                        discard_pile(chooser),
+                        e_cid,
+                        Zone::Discard,
+                        REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
+                    );
+                    remaining = remaining.saturating_sub(amt);
+                }
+                self.begin_retreat_payment(spec, chooser, bench_slot, remaining);
+            }
+            PromptKind::ChooseDeckSearchCard => {
+                let mut frame = self.pop_frame().expect("deck search frame");
+                let is_bench = ResumeTag::from_u8(frame.resume_tag) == ResumeTag::DeckSearchBench;
+                let reveal_public = frame.flags[3] != 0;
+                match action {
+                    Action::Done => {
+                        self.queue_deck_shuffle(chooser, ResumeTag::ShuffleThenMain);
+                    }
+                    Action::ChooseCardDef { def_id } => {
+                        if let Some(cid) =
+                            self.find_first_in_pile_by_def(spec, deck_pile(chooser), def_id)
+                        {
+                            self.remove_from_pile(deck_pile(chooser), cid);
+                            if is_bench {
+                                if let Some(slot) = self.first_empty_bench_slot(chooser) {
+                                    self.place_basic_on_slot(slot, cid, false);
+                                }
+                            } else {
+                                if reveal_public {
+                                    self.record_public_event(
+                                        PUB_EVENT_SEARCH_REVEAL,
+                                        chooser,
+                                        def_id,
+                                    );
+                                }
+                                self.push_pile_back(
+                                    hand_pile(chooser),
+                                    cid,
+                                    Zone::Hand,
+                                    reveal_bit_for(chooser),
+                                );
+                            }
+                        }
+                        frame.flags[1] = frame.flags[1].saturating_sub(1);
+                        frame.flags[2] = frame.flags[2].saturating_sub(1);
+                        let can_continue = frame.flags[1] > 0
+                            && (!is_bench || self.first_empty_bench_slot(chooser).is_some());
+                        if can_continue {
+                            self.push_frame(frame);
+                            self.header.chooser = chooser as u8;
+                            self.header.prompt_kind = PromptKind::ChooseDeckSearchCard as u8;
+                            self.header.phase = Phase::AwaitPrompt as u8;
+                        } else {
+                            self.queue_deck_shuffle(chooser, ResumeTag::ShuffleThenMain);
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            PromptKind::ChooseTopDeckKeep => {
+                let _ = self.pop_frame();
+                if let Action::ChooseCardDef { def_id } = action
+                    && let Some(cid) =
+                        self.find_first_in_pile_by_def(spec, reveal_pile(chooser), def_id)
+                {
+                    self.remove_from_pile(reveal_pile(chooser), cid);
+                    self.push_pile_back(
+                        hand_pile(chooser),
+                        cid,
+                        Zone::Hand,
+                        reveal_bit_for(chooser),
+                    );
+                }
+                // Put remaining peeked cards on bottom of deck retaining owner's knowledge
+                // (hidden from opponent, known to chooser so hidden permutation respects it).
+                while let Some(rem) = self.pop_pile_front(reveal_pile(chooser)) {
+                    self.push_pile_back(deck_pile(chooser), rem, Zone::Deck, reveal_bit_for(chooser));
+                }
+                self.header.phase = Phase::Main as u8;
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn queue_deck_shuffle(&mut self, seat: Seat, resume: ResumeTag) {
+        self.push_frame(Frame32 {
+            actor_seat: seat as u8,
+            resume_tag: resume as u8,
+            ..Frame32::default()
+        });
+        self.header.phase = Phase::AwaitChance as u8;
+        self.header.prompt_kind = PromptKind::None as u8;
+        self.header.chance_kind = ChanceKind::ShuffleDeck as u8;
+        self.header.chance_outcomes = 1;
+    }
+
+    fn finish_attack_phase(&mut self, spec: &MatchSpec) {
+        if self.resolve_knockouts(spec, KoWindow::Attack, ResumeTag::AfterAttack) {
+            return;
+        }
+        self.header.checkup_stage = 0;
+        self.header.phase = Phase::Checkup as u8;
+    }
+
+    /// Simultaneous KO capture -> full cohort removal -> prize awards -> win-condition
+    /// check -> promotion priority (next-turn player first on end-of-turn KOs).
+    fn resolve_knockouts(
+        &mut self,
+        spec: &MatchSpec,
+        window: KoWindow,
+        resume_tag: ResumeTag,
+    ) -> bool {
+        let mut ko_slots = [NONE_U8; 18];
+        let mut ko_owners = [Seat::P0; 18];
+        let mut ko_prizes = [0u8; 18];
+        let mut ko_len = 0usize;
+
+        // 1. Capture entire KO cohort before mutating board.
+        for (slot_idx, s) in self.board.iter().enumerate() {
+            if !s.is_occupied() {
+                continue;
+            }
+            let def = spec.def_of(CardId(s.root_card));
+            if s.damage >= def.hp {
+                ko_slots[ko_len] = slot_idx as u8;
+                ko_owners[ko_len] = slot_owner(slot_idx);
+                ko_prizes[ko_len] = def.prize_value;
+                ko_len += 1;
+            }
+        }
+
+        if ko_len == 0 {
+            return false;
+        }
+
+        // 2. Remove ALL KO'd creatures & attachments to Discard simultaneously.
+        let active = self.active_seat();
+        for i in 0..ko_len {
+            let slot_idx = ko_slots[i] as usize;
+            let owner = ko_owners[i];
+            // Only attribute opponent-turn KOs (NEVER own-turn self-KO or Checkup KO).
+            if window != KoWindow::Checkup && owner == active.opponent() {
+                self.header.flags[owner as usize] |= SEAT_FLAG_KO_BY_OPP_THIS_TURN;
+            }
+            self.clear_slot_to_pile(
+                slot_idx,
+                discard_pile(owner),
+                Zone::Discard,
+                REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
+            );
+        }
+
+        // 3. Award prizes after full cohort removal.
+        for i in 0..ko_len {
+            let opp = ko_owners[i].opponent();
+            for _ in 0..ko_prizes[i] {
+                if let Some(p_cid) = self.pop_pile_front(prize_pile(opp)) {
+                    self.push_pile_back(hand_pile(opp), p_cid, Zone::Hand, reveal_bit_for(opp));
+                }
+            }
+        }
+
+        // 4. Evaluate simultaneous win conditions.
+        let mut p0_wins = 0u8;
+        let mut p1_wins = 0u8;
+        if self.piles[prize_pile(Seat::P0)].len == 0 {
+            p0_wins += 1;
+        }
+        if self.piles[prize_pile(Seat::P1)].len == 0 {
+            p1_wins += 1;
+        }
+        let p0_no_board = !self.board[active_slot(Seat::P0)].is_occupied()
+            && self.bench_count(Seat::P0) == 0;
+        let p1_no_board = !self.board[active_slot(Seat::P1)].is_occupied()
+            && self.bench_count(Seat::P1) == 0;
+        if p1_no_board {
+            p0_wins += 1;
+        }
+        if p0_no_board {
+            p1_wins += 1;
+        }
+
+        if p0_wins > 0 || p1_wins > 0 {
+            let outcome = if p0_wins > p1_wins {
+                MatchOutcome::Winner(Seat::P0)
+            } else if p1_wins > p0_wins {
+                MatchOutcome::Winner(Seat::P1)
+            } else if self.header.turn_limit == 0 {
+                // Standard2026_02 equal win-condition tie -> 6-prize tiebreaker game.
+                MatchOutcome::SuddenDeathTiebreak
+            } else {
+                MatchOutcome::Draw
+            };
+            self.set_terminal(outcome);
+            return true;
+        }
+
+        // 5. Queue replacement promotions.
+        //    Official Advanced Manual p.12: on Attack/Checkup KOs, the player taking the
+        //    NEXT turn promotes first; on Main-phase KOs, the current turn player promotes first.
+        let mut mask = 0u8;
+        for seat in [Seat::P0, Seat::P1] {
+            if !self.board[active_slot(seat)].is_occupied() && self.bench_count(seat) > 0 {
+                mask |= 1 << (seat as u8);
+            }
+        }
+        if mask != 0 {
+            let first_promoter = match window {
+                KoWindow::Main => active,
+                KoWindow::Attack | KoWindow::Checkup => active.opponent(),
+            };
+            self.header.pending_promote_mask = mask;
+            let mut frame = Frame32 {
+                actor_seat: first_promoter as u8,
+                resume_tag: resume_tag as u8,
+                ..Frame32::default()
+            };
+            frame.flags[0] = first_promoter as u8;
+            self.push_frame(frame);
+            self.continue_pending_promotions_or_resume();
+            return true;
+        }
+        false
+    }
+
+    fn continue_pending_promotions_or_resume(&mut self) {
+        let first_promoter = self
+            .top_frame()
+            .map_or(self.active_seat(), |f| Seat::from_u8(f.flags[0]));
+        let second_promoter = first_promoter.opponent();
+        let next_seat = if (self.header.pending_promote_mask & (1 << (first_promoter as u8))) != 0 {
+            Some(first_promoter)
+        } else if (self.header.pending_promote_mask & (1 << (second_promoter as u8))) != 0 {
+            Some(second_promoter)
+        } else {
+            None
+        };
+        if let Some(seat) = next_seat {
+            self.header.chooser = seat as u8;
+            self.header.prompt_kind = PromptKind::PromoteBenched as u8;
+            self.header.phase = Phase::AwaitPrompt as u8;
+        } else {
+            let frame = self.pop_frame().expect("promote resume frame");
+            match ResumeTag::from_u8(frame.resume_tag) {
+                ResumeTag::AfterAttack => {
+                    self.header.checkup_stage = 0;
+                    self.header.phase = Phase::Checkup as u8;
+                }
+                ResumeTag::AfterCheckupPromote => {
+                    self.advance_to_next_turn();
+                }
+                ResumeTag::AfterMainPromote => {
+                    self.header.phase = Phase::Main as u8;
+                }
+                _ => {
+                    self.header.checkup_stage = 0;
+                    self.header.phase = Phase::Checkup as u8;
+                }
+            }
+        }
+    }
+
+    /// Official Pokemon Checkup sequence:
+    /// 0: Poison (+10 to each Poisoned Active)
+    /// 1: Burn (+20 + coin flip to cure, per Burned Active)
+    /// 2: Asleep (coin flip to wake, per Asleep Active)
+    /// 3: Paralyzed (auto-clears on ending active seat's Active)
+    /// 4: Checkup KO resolution -> advance turn
+    fn run_checkup(&mut self, spec: &MatchSpec) {
+        let act_seat = self.active_seat();
+        let order = [act_seat, act_seat.opponent()];
+
+        loop {
+            match self.header.checkup_stage {
+                0 => {
+                    for seat in order {
+                        let slot = active_slot(seat);
+                        if self.board[slot].is_occupied()
+                            && (self.board[slot].special_conditions & COND_POISONED) != 0
+                        {
+                            self.board[slot].damage = self.board[slot].damage.saturating_add(10);
+                        }
+                    }
+                    self.header.checkup_stage = 1;
+                }
+                1 => {
+                    // Burn on ending active seat.
+                    self.header.checkup_stage = 2;
+                    let slot = active_slot(order[0]);
+                    if self.board[slot].is_occupied()
+                        && (self.board[slot].special_conditions & COND_BURNED) != 0
+                    {
+                        self.board[slot].damage = self.board[slot].damage.saturating_add(20);
+                        self.queue_checkup_flip(order[0], slot as u8, ChanceKind::CheckupBurnFlip);
+                        return;
+                    }
+                }
+                2 => {
+                    // Burn on opponent active seat.
+                    self.header.checkup_stage = 3;
+                    let slot = active_slot(order[1]);
+                    if self.board[slot].is_occupied()
+                        && (self.board[slot].special_conditions & COND_BURNED) != 0
+                    {
+                        self.board[slot].damage = self.board[slot].damage.saturating_add(20);
+                        self.queue_checkup_flip(order[1], slot as u8, ChanceKind::CheckupBurnFlip);
+                        return;
+                    }
+                }
+                3 => {
+                    // Asleep on ending active seat.
+                    self.header.checkup_stage = 4;
+                    let slot = active_slot(order[0]);
+                    if self.board[slot].is_occupied()
+                        && (self.board[slot].special_conditions & COND_ASLEEP) != 0
+                    {
+                        self.queue_checkup_flip(order[0], slot as u8, ChanceKind::CheckupSleepFlip);
+                        return;
+                    }
+                }
+                4 => {
+                    // Asleep on opponent active seat.
+                    self.header.checkup_stage = 5;
+                    let slot = active_slot(order[1]);
+                    if self.board[slot].is_occupied()
+                        && (self.board[slot].special_conditions & COND_ASLEEP) != 0
+                    {
+                        self.queue_checkup_flip(order[1], slot as u8, ChanceKind::CheckupSleepFlip);
+                        return;
+                    }
+                }
+                5 => {
+                    let act_slot = active_slot(act_seat);
+                    if self.board[act_slot].is_occupied() {
+                        self.board[act_slot].special_conditions &= !COND_PARALYZED;
+                    }
+                    self.header.checkup_stage = 6;
+                }
+                _ => {
+                    self.header.checkup_stage = 0;
+                    if self.resolve_knockouts(spec, KoWindow::Checkup, ResumeTag::AfterCheckupPromote)
+                    {
+                        return;
+                    }
+                    self.advance_to_next_turn();
+                    return;
+                }
+            }
+        }
+    }
+
+    fn queue_checkup_flip(&mut self, seat: Seat, slot: u8, kind: ChanceKind) {
+        let mut frame = Frame32 {
+            actor_seat: seat as u8,
+            ..Frame32::default()
+        };
+        frame.flags[0] = slot;
+        self.push_frame(frame);
+        self.header.phase = Phase::AwaitChance as u8;
+        self.header.prompt_kind = PromptKind::None as u8;
+        self.header.chance_kind = kind as u8;
+        self.header.chance_outcomes = 2;
+    }
+
+    fn advance_to_next_turn(&mut self) {
+        let ending_seat = self.active_seat();
+        let next_seat = ending_seat.opponent();
+
+        // Roll KO_BY_OPP_THIS_TURN on `next_seat` into `KO_DURING_OPP_LAST_TURN`.
+        let opp_kod = (self.header.flags[next_seat as usize] & SEAT_FLAG_KO_BY_OPP_THIS_TURN) != 0;
+        self.header.flags[next_seat as usize] &=
+            !(SEAT_FLAG_KO_BY_OPP_THIS_TURN | SEAT_FLAG_KO_DURING_OPP_LAST_TURN);
+        if opp_kod {
+            self.header.flags[next_seat as usize] |= SEAT_FLAG_KO_DURING_OPP_LAST_TURN;
+        }
+        // Always clear ending seat's flags so self-KOs can never leak across turns.
+        self.header.flags[ending_seat as usize] &=
+            !(SEAT_FLAG_KO_BY_OPP_THIS_TURN | SEAT_FLAG_KO_DURING_OPP_LAST_TURN);
+
+        if self.header.turn_limit > 0 && self.header.turn >= self.header.turn_limit {
+            self.set_terminal(MatchOutcome::Draw);
+            return;
+        }
+        self.header.turn = self.header.turn.saturating_add(1);
+        self.header.active_seat = next_seat as u8;
+        self.header.chooser = next_seat as u8;
+        self.header.phase = Phase::TurnStartDraw as u8;
+    }
+
+    fn set_terminal(&mut self, outcome: MatchOutcome) {
+        self.header.outcome = match outcome {
+            MatchOutcome::Winner(Seat::P0) => 1,
+            MatchOutcome::Winner(Seat::P1) => 2,
+            MatchOutcome::Draw => 3,
+            MatchOutcome::SuddenDeathTiebreak => 4,
+        };
+        self.header.phase = Phase::Terminal as u8;
+        self.header.prompt_kind = PromptKind::None as u8;
+        self.header.chance_kind = ChanceKind::None as u8;
+    }
+
+    fn push_frame(&mut self, frame: Frame32) {
+        let idx = self.header.frame_len as usize;
+        assert!(idx < MAX_FRAMES, "MatchState frame stack overflow");
+        self.frames[idx] = frame;
+        self.header.frame_len += 1;
+    }
+
+    fn pop_frame(&mut self) -> Option<Frame32> {
+        if self.header.frame_len == 0 {
+            return None;
+        }
+        self.header.frame_len -= 1;
+        let idx = self.header.frame_len as usize;
+        let f = self.frames[idx];
+        self.frames[idx] = Frame32::default();
+        Some(f)
+    }
+
+    fn top_frame(&self) -> Option<&Frame32> {
+        if self.header.frame_len == 0 {
+            return None;
+        }
+        Some(&self.frames[(self.header.frame_len - 1) as usize])
+    }
+
+    pub fn total_card_count(&self) -> usize {
+        self.header.card_count as usize
+    }
+
+    /// Gated oracle-support inspection helper (unavailable in production policy/env crates).
+    #[cfg(any(test, feature = "oracle-support"))]
+    pub fn debug_pile_card_defs(&self, spec: &MatchSpec, pile_idx: usize) -> Vec<CardDefId> {
+        let mut buf = [CardId(0); MAX_CARDS];
+        let n = self.collect_pile(pile_idx, &mut buf);
+        buf[..n].iter().map(|&c| spec.def_id_of(c)).collect()
+    }
+}
+
+fn encode_filter(filter: CardFilter) -> (u8, u16) {
+    match filter {
+        CardFilter::Any => (0, 0),
+        CardFilter::AnyCreature => (1, 0),
+        CardFilter::BasicCreature { max_hp } => (2, max_hp.unwrap_or(0)),
+        CardFilter::NonRuleBoxCreature => (3, 0),
+        CardFilter::Supporter => (4, 0),
+        CardFilter::BasicEnergy => (5, 0),
+        CardFilter::AnyEnergy => (6, 0),
+    }
+}
+
+fn decode_filter(tag: u8, param: u16) -> CardFilter {
+    match tag {
+        1 => CardFilter::AnyCreature,
+        2 => CardFilter::BasicCreature {
+            max_hp: if param == 0 { None } else { Some(param) },
+        },
+        3 => CardFilter::NonRuleBoxCreature,
+        4 => CardFilter::Supporter,
+        5 => CardFilter::BasicEnergy,
+        6 => CardFilter::AnyEnergy,
+        _ => CardFilter::Any,
+    }
+}
