@@ -74,14 +74,6 @@ pub const REVEAL_KNOWN_NOT_PRIZE: u8 = 1 << 4;
 /// (e.g., shuffled from hand or top-deck look to bottom of deck). Never exposed to opponent
 /// or enforced when resampling from opponent's perspective.
 pub const REVEAL_OWNER_KNOWN_NOT_PRIZE: u8 = 1 << 5;
-/// Owner-private bottom-group tags: consecutive bottom-of-deck shuffles alternate between
-/// `A` and `B` so contiguous runs at the bottom of `deck_pile(owner)` preserve exact group
-/// order across arbitrarily many bottom shuffles. Cleared on full-deck shuffle, on leaving
-/// `Zone::Deck`/`Zone::TempReveal`, and during opponent-perspective resampling.
-pub const REVEAL_OWNER_KNOWN_BOTTOM_A: u8 = 1 << 6;
-pub const REVEAL_OWNER_KNOWN_BOTTOM_B: u8 = 1 << 7;
-pub const REVEAL_OWNER_KNOWN_BOTTOM_MASK: u8 =
-    REVEAL_OWNER_KNOWN_BOTTOM_A | REVEAL_OWNER_KNOWN_BOTTOM_B;
 
 /// Public event kinds stored in `MatchState::events`.
 pub const PUB_EVENT_SEARCH_REVEAL: u8 = 1;
@@ -674,23 +666,11 @@ impl MatchState {
                     if old_mask & REVEAL_OWNER_KNOWN_NOT_PRIZE != 0 {
                         m |= REVEAL_OWNER_KNOWN_NOT_PRIZE;
                     }
-                    if matches!(zone, Zone::Deck | Zone::TempReveal)
-                        && (m & REVEAL_OWNER_KNOWN_BOTTOM_MASK) == 0
-                        && (old_mask & REVEAL_OWNER_KNOWN_BOTTOM_MASK) != 0
-                    {
-                        m |= old_mask & REVEAL_OWNER_KNOWN_BOTTOM_MASK;
-                    }
-                }
-                if zone == Zone::Hand {
-                    m &= !REVEAL_OWNER_KNOWN_BOTTOM_MASK;
                 }
                 m
             }
             Zone::Prizes => {
-                reveal_mask
-                    & !(REVEAL_KNOWN_NOT_PRIZE
-                        | REVEAL_OWNER_KNOWN_NOT_PRIZE
-                        | REVEAL_OWNER_KNOWN_BOTTOM_MASK)
+                reveal_mask & !(REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_KNOWN_NOT_PRIZE)
             }
             _ => reveal_mask,
         }
@@ -713,6 +693,9 @@ impl MatchState {
         row.prev = old_tail;
         row.next = NONE_U8;
         row.reveal_mask = effective;
+        if zone != Zone::Deck {
+            row.flags = 0;
+        }
         if old_tail != NONE_U8 {
             self.cards[old_tail as usize].next = id;
         } else {
@@ -742,6 +725,9 @@ impl MatchState {
         row.prev = NONE_U8;
         row.next = old_head;
         row.reveal_mask = effective;
+        if zone != Zone::Deck {
+            row.flags = 0;
+        }
         if old_head != NONE_U8 {
             self.cards[old_head as usize].prev = id;
         } else {
@@ -809,13 +795,27 @@ impl MatchState {
         n
     }
 
+    /// Allocate a fresh nonzero owner-private bottom-group ID unused in `deck_pile(seat)`.
+    /// Because a deck holds at most 60 cards, `1..=255` always has an unused ID.
+    pub(crate) fn next_deck_bottom_group_id(&self, seat: Seat) -> u8 {
+        let mut used = [false; 256];
+        let mut cur = self.piles[deck_pile(seat)].head;
+        while cur != NONE_U8 {
+            used[self.cards[cur as usize].flags as usize] = true;
+            cur = self.cards[cur as usize].next;
+        }
+        (1u8..=u8::MAX)
+            .find(|&id| !used[id as usize])
+            .expect("deck has at most 60 cards")
+    }
+
     /// Shuffle a pile in-place using the deterministic counter-based RNG.
     pub(crate) fn shuffle_pile(&mut self, pile_idx: usize, zone: Zone, domain: RngDomain) {
         let len = self.piles[pile_idx].len as usize;
         if len <= 1 {
             if let Some(cid) = self.pop_pile_front(pile_idx) {
                 if zone == Zone::Deck {
-                    self.cards[cid.0 as usize].reveal_mask &= !REVEAL_OWNER_KNOWN_BOTTOM_MASK;
+                    self.cards[cid.0 as usize].flags = 0;
                 }
                 self.push_pile_back(pile_idx, cid, zone, 0);
             }
@@ -825,7 +825,7 @@ impl MatchState {
         let mut n = 0usize;
         while let Some(cid) = self.pop_pile_front(pile_idx) {
             if zone == Zone::Deck {
-                self.cards[cid.0 as usize].reveal_mask &= !REVEAL_OWNER_KNOWN_BOTTOM_MASK;
+                self.cards[cid.0 as usize].flags = 0;
             }
             buf[n] = cid;
             n += 1;
@@ -925,6 +925,7 @@ impl MatchState {
         row.host = slot as u8;
         row.prev = NONE_U8;
         row.next = NONE_U8;
+        row.flags = 0;
         row.reveal_mask = if face_down {
             reveal_bit_for(owner)
         } else {
@@ -977,6 +978,7 @@ impl MatchState {
             r.host = slot as u8;
             r.prev = NONE_U8;
             r.next = NONE_U8;
+            r.flags = 0;
             r.reveal_mask = REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1;
         }
         self.board[slot].root_card = evo_card.0;
@@ -1050,6 +1052,7 @@ impl MatchState {
             r.host = slot as u8;
             r.prev = NONE_U8;
             r.next = old_head;
+            r.flags = 0;
             r.reveal_mask = REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1;
         }
         if old_head != NONE_U8 {
@@ -1785,6 +1788,7 @@ impl MatchState {
         row.host = NONE_U8;
         row.prev = NONE_U8;
         row.next = NONE_U8;
+        row.flags = 0;
         row.reveal_mask = REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1;
     }
 
@@ -1844,12 +1848,14 @@ impl MatchState {
         row1.host = NONE_U8;
         row1.prev = NONE_U8;
         row1.next = second.0;
+        row1.flags = 0;
         row1.reveal_mask = REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1;
         let row2 = &mut self.cards[second.0 as usize];
         row2.zone = Zone::Stadium as u8;
         row2.host = NONE_U8;
         row2.prev = first.0;
         row2.next = NONE_U8;
+        row2.flags = 0;
         row2.reveal_mask = REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1;
     }
 
@@ -2079,6 +2085,9 @@ impl MatchState {
                 h.write_u16(spec.def_id_of(CardId(cur)).0);
                 h.write_u8(self.cards[cur as usize].owner);
                 h.write_u8(self.cards[cur as usize].reveal_mask);
+                if self.cards[cur as usize].flags != 0 {
+                    h.write_u8(self.cards[cur as usize].flags);
+                }
                 cur = self.cards[cur as usize].next;
             }
         }
@@ -2284,17 +2293,17 @@ impl MatchState {
         let mut bottom_tags = [0u8; MAX_CARDS];
         let mut bottom_pos = [0usize; MAX_CARDS];
         let mut n_bottom = 0usize;
-        let mut positions = [(CardId(0), 0u8); MAX_CARDS];
+        let mut positions = [(CardId(0), 0u8, 0u8); MAX_CARDS];
         let mut ends = [0; MAX_PILES];
         let mut n = 0;
         let mut n_hidden = 0;
         for (i, &(pile, zone)) in piles.iter().enumerate() {
             while let Some(card) = self.pop_pile_front(pile) {
                 let mask = self.cards[card.0 as usize].reveal_mask;
-                positions[n] = (card, mask);
+                let btag = self.cards[card.0 as usize].flags;
+                positions[n] = (card, mask, btag);
                 n += 1;
                 if mask & known_mask == 0 {
-                    let btag = mask & REVEAL_OWNER_KNOWN_BOTTOM_MASK;
                     if zone == Zone::Deck
                         && self.cards[card.0 as usize].owner == viewer as u8
                         && btag != 0
@@ -2541,11 +2550,11 @@ impl MatchState {
         if let Some(i) = setup_hand.filter(|_| !self.board[active_slot(opp)].is_occupied()) {
             let start = if i == 0 { 0 } else { ends[i - 1] };
             let hand = &positions[start..ends[i]];
-            let known_basic = hand.iter().any(|&(card, mask)| {
+            let known_basic = hand.iter().any(|&(card, mask, _)| {
                 mask & known_mask != 0 && spec.def_of(card).is_basic_creature()
             });
             if !known_basic {
-                let concealed = |p: &&(CardId, u8)| p.1 & known_mask == 0;
+                let concealed = |p: &&(CardId, u8, u8)| p.1 & known_mask == 0;
                 let offset = positions[..start].iter().filter(concealed).count();
                 let length = hand.iter().filter(concealed).count();
                 // Condition the uniform permutation on the publicly known keep.
@@ -2567,34 +2576,30 @@ impl MatchState {
         let mut bottom_replacements = bottom_hidden[..n_bottom].iter();
         let mut start = 0;
         for (i, &(pile, zone)) in piles.iter().enumerate() {
-            for &(original, mask) in &positions[start..ends[i]] {
-                let (card, out_mask) = if mask & known_mask == 0 {
+            for &(original, mask, bgroup) in &positions[start..ends[i]] {
+                let (card, out_mask, out_group) = if mask & known_mask == 0 {
                     let is_own_bottom = zone == Zone::Deck
                         && self.cards[original.0 as usize].owner == viewer as u8
-                        && (mask & REVEAL_OWNER_KNOWN_BOTTOM_MASK) != 0;
+                        && bgroup != 0;
                     if is_own_bottom {
                         let c = *bottom_replacements
                             .next()
                             .expect("one replacement per known-bottom position");
                         let c_mask = self.cards[c.0 as usize].reveal_mask;
-                        (c, c_mask)
+                        (c, c_mask, bgroup)
                     } else {
                         let c = *replacements
                             .next()
                             .expect("one replacement per hidden position");
-                        let strip_bits = REVEAL_KNOWN_NOT_PRIZE
-                            | REVEAL_OWNER_KNOWN_NOT_PRIZE
-                            | REVEAL_OWNER_KNOWN_BOTTOM_MASK;
-                        // Opponent-perspective resampling scrambles the owner's private bottom
-                        // ordering, so clear bottom-group bits on any card moved here.
-                        self.cards[c.0 as usize].reveal_mask &= !REVEAL_OWNER_KNOWN_BOTTOM_MASK;
+                        let strip_bits = REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_KNOWN_NOT_PRIZE;
                         let keep_not_prize = self.cards[c.0 as usize].reveal_mask
                             & (REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_KNOWN_NOT_PRIZE);
-                        (c, (mask & !strip_bits) | keep_not_prize)
+                        (c, (mask & !strip_bits) | keep_not_prize, 0)
                     }
                 } else {
-                    (original, mask)
+                    (original, mask, bgroup)
                 };
+                self.cards[card.0 as usize].flags = if zone == Zone::Deck { out_group } else { 0 };
                 self.push_pile_back(pile, card, zone, out_mask);
             }
             start = ends[i];
