@@ -105,10 +105,12 @@ impl GroupKnowledge {
         let ignore_mixed = owns && state.deck_multiset_known(viewer);
         let mut owner_partial = 0;
         if owns {
-            for &(p, zone) in piles {
-                if !matches!(zone, Zone::Deck | Zone::Prizes) {
-                    continue;
-                }
+            for p in [
+                deck_pile(viewer),
+                prize_pile(viewer),
+                hand_pile(viewer),
+                reveal_pile(viewer),
+            ] {
                 let mut cur = state.piles[p].head;
                 while cur != NONE_U8 {
                     let row = state.cards[cur as usize];
@@ -134,14 +136,11 @@ impl GroupKnowledge {
                 flags & BOTTOM_GROUP_PUBLIC != 0
             }
     }
-    pub(super) fn full_with_mask(self, mask: u8, flags: u8) -> bool {
-        if self.ignore_mixed && (mask & REVEAL_MIXED_GROUP) != 0 {
-            return false;
-        }
+    pub(super) fn full_with_mask(self, _mask: u8, flags: u8) -> bool {
         self.full(flags)
     }
     pub(super) fn member(self, mask: u8, flags: u8) -> bool {
-        if self.ignore_mixed && (mask & REVEAL_MIXED_GROUP) != 0 {
+        if self.ignore_mixed && (mask & REVEAL_MIXED_GROUP) != 0 && !self.full(flags) {
             return false;
         }
         group_member_known(self.owns, mask, flags)

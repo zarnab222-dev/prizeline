@@ -694,14 +694,42 @@ impl MatchState {
         if owner == viewer && self.deck_multiset_known(owner) {
             return Vec::new();
         }
+        let shuffled_deck = self.mixed_deck_shuffled(owner);
+        if shuffled_deck {
+            let mut cur = self.piles[deck_pile(owner)].head;
+            while cur != NONE_U8 {
+                let r = self.cards[cur as usize];
+                if (r.reveal_mask & crate::state::REVEAL_MIXED_GROUP) != 0
+                    && (r.reveal_mask & crate::state::REVEAL_DECK_SHUFFLED_POOL) == 0
+                    && (r.flags & (crate::state::BOTTOM_GROUP_PUBLIC | crate::state::BOTTOM_GROUP_MEMBER_PUBLIC)) == 0
+                {
+                    return Vec::new();
+                }
+                cur = r.next;
+            }
+        }
         let mut groups: Vec<(u8, MixedPrizeGroup<T>)> = Vec::new();
-        for (in_deck, pile) in [(true, deck_pile(owner)), (false, prize_pile(owner))] {
+        let piles: &[(bool, usize)] = if shuffled_deck {
+            &[
+                (true, deck_pile(owner)),
+                (true, hand_pile(owner)),
+                (true, reveal_pile(owner)),
+                (false, prize_pile(owner)),
+            ]
+        } else {
+            &[(true, deck_pile(owner)), (false, prize_pile(owner))]
+        };
+        for &(in_deck, pile) in piles {
             let mut cur = self.piles[pile].head;
             let mut position = 0;
             while cur != NONE_U8 {
                 let row = self.cards[cur as usize];
                 if row.reveal_mask & crate::state::REVEAL_MIXED_GROUP != 0 {
-                    let gid = row.flags & crate::state::BOTTOM_GROUP_ID_MASK;
+                    let gid = if shuffled_deck {
+                        0
+                    } else {
+                        row.flags & crate::state::BOTTOM_GROUP_ID_MASK
+                    };
                     let idx = groups.iter().position(|(id, _)| *id == gid).unwrap_or_else(|| {
                         groups.push((gid, MixedPrizeGroup { deck: (0,0), prizes: (0,0), members: Vec::new() }));
                         groups.len() - 1
@@ -718,8 +746,7 @@ impl MatchState {
                 cur = row.next;
             }
         }
-        let shuffled_deck = self.mixed_deck_shuffled(owner);
-        groups.into_iter().filter(|(_, group)| !group.members.is_empty()).map(|(_, mut group)| {
+        groups.into_iter().filter(|(_, group)| !group.members.is_empty() && group.prizes.1 > 0).map(|(_, mut group)| {
             if shuffled_deck && group.deck.1 > 0 {
                 group.deck.0 = u8::MAX;
             }
@@ -831,11 +858,6 @@ impl MatchState {
             }
             let btag = row.flags;
             let gid = btag & crate::state::BOTTOM_GROUP_ID_MASK;
-            if row.reveal_mask & crate::state::REVEAL_MIXED_GROUP != 0 {
-                cur = row.next;
-                pos += 1;
-                continue;
-            }
             if gid != 0 {
                 let start_pos = pos;
                 let mut span_len = 0u8;
@@ -847,7 +869,8 @@ impl MatchState {
                     {
                         break;
                     }
-                    if crate::state::group_member_known(owner == viewer, r.reveal_mask, r.flags)
+                    if (r.reveal_mask & crate::state::REVEAL_MIXED_GROUP) == 0
+                        && crate::state::group_member_known(owner == viewer, r.reveal_mask, r.flags)
                     {
                         defs.push(card_ref(CardId(cur)));
                     }
