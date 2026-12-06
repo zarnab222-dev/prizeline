@@ -13,8 +13,9 @@ use prizeline_env::{
     ActionAdapter, ObsMode, ObsPacker, OutBuffers, PoolConfig, SchemaDescriptor, VecEnvPool,
 };
 
-/// Generous family row caps (`F5, F2, F1a, F1b, F4, F3`).
-pub const BIG_CAPS: [u32; 6] = [16, 18, 8, 160, 256, 40];
+/// Generous family row caps (`F5, F2, F1a, F1b, F4, F3`). F1a holds the five hidden
+/// buckets plus every viewer-known top-of-deck card, so it is bounded by deck size.
+pub const BIG_CAPS: [u32; 6] = [16, 18, 64, 160, 256, 40];
 
 pub fn mix(a: u64, b: u64) -> u64 {
     keyed_u64(a, b, RngDomain::DrawChoice, 0x7E57)

@@ -820,7 +820,7 @@ impl MatchState {
                     self.begin_attack_execution(spec, seat, attack_idx);
                 } else {
                     let act = active_slot(seat);
-                    self.board[act].damage = self.board[act].damage.saturating_add(30);
+                    self.add_slot_damage(spec, act, 30);
                     self.finish_attack_phase(spec);
                 }
             }
@@ -983,6 +983,7 @@ impl MatchState {
                 }
             }
         }
+        self.scratch[crate::state::DECK_MULTISET_KNOWN] = 0;
         let m0 = self.header.mulligan_count[0];
         let m1 = self.header.mulligan_count[1];
         if m0 != m1 {
@@ -1310,6 +1311,7 @@ impl MatchState {
                 frame.regs[2] = (param >> 16) as u16;
                 frame.source_card = source.0;
                 self.push_frame(frame);
+                self.conceal_searched_deck_positions(seat);
                 self.header.chooser = seat as u8;
                 self.header.prompt_kind = PromptKind::ChooseDeckSearchCard as u8;
                 self.header.phase = Phase::AwaitPrompt as u8;
@@ -1333,6 +1335,7 @@ impl MatchState {
                 frame.regs[2] = (param >> 16) as u16;
                 frame.source_card = source.0;
                 self.push_frame(frame);
+                self.conceal_searched_deck_positions(seat);
                 self.header.chooser = seat as u8;
                 self.header.prompt_kind = PromptKind::ChooseDeckSearchCard as u8;
                 self.header.phase = Phase::AwaitPrompt as u8;
@@ -1622,8 +1625,13 @@ impl MatchState {
         let hp = self.effective_hp(spec, target);
         let prior = self.board[target].damage;
         self.board[target].damage = prior.saturating_add(damage);
-        if prior < hp && self.board[target].damage >= hp {
-            self.board[target].flags |= crate::state::SLOT_KO_BY_ATTACK_DAMAGE;
+        if prior < hp {
+            // Record the cause of this lethal crossing, or clear a stale marker.
+            if self.board[target].damage >= hp {
+                self.board[target].flags |= crate::state::SLOT_KO_BY_ATTACK_DAMAGE;
+            } else {
+                self.board[target].flags &= !crate::state::SLOT_KO_BY_ATTACK_DAMAGE;
+            }
         }
         if damage > 0 && is_active_slot(target) {
             self.capture_active_damaged_tool_triggers(spec, target);
@@ -1747,7 +1755,7 @@ impl MatchState {
             PromptKind::ChooseBenchCounterTarget => {
                 let mut frame = self.pop_frame().expect("counter frame");
                 if let Action::ChooseSlot { slot } = action && !self.attack_effect_shield(spec, slot as usize) {
-                    self.board[slot as usize].damage = self.board[slot as usize].damage.saturating_add(10);
+                    self.add_slot_damage(spec, slot as usize, 10);
                 }
                 frame.flags[0] = frame.flags[0].saturating_sub(1);
                 if frame.flags[0] > 0 {
@@ -2136,7 +2144,7 @@ impl MatchState {
                         if self.board[slot].is_occupied()
                             && (self.board[slot].special_conditions & COND_POISONED) != 0
                         {
-                            self.board[slot].damage = self.board[slot].damage.saturating_add(10);
+                            self.add_slot_damage(spec, slot, 10);
                         }
                     }
                     self.header.checkup_stage = 1;
@@ -2148,7 +2156,7 @@ impl MatchState {
                     if self.board[slot].is_occupied()
                         && (self.board[slot].special_conditions & COND_BURNED) != 0
                     {
-                        self.board[slot].damage = self.board[slot].damage.saturating_add(20);
+                        self.add_slot_damage(spec, slot, 20);
                         self.queue_checkup_flip(order[0], slot as u8, ChanceKind::CheckupBurnFlip);
                         return;
                     }
@@ -2160,7 +2168,7 @@ impl MatchState {
                     if self.board[slot].is_occupied()
                         && (self.board[slot].special_conditions & COND_BURNED) != 0
                     {
-                        self.board[slot].damage = self.board[slot].damage.saturating_add(20);
+                        self.add_slot_damage(spec, slot, 20);
                         self.queue_checkup_flip(order[1], slot as u8, ChanceKind::CheckupBurnFlip);
                         return;
                     }

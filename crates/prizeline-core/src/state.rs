@@ -21,6 +21,9 @@ const LIMIT_EFFECTS: u8 = 3;
 
 /// Former stadium owner plus one while an expanded bench is being reduced.
 pub(crate) const BENCH_DISCARD_PRIORITY: usize = 3;
+/// Per-seat bit: the seat knows its deck multiset (see `MatchState::deck_multiset_known`).
+/// Last scratch byte, past the deferred-trigger region.
+pub(crate) const DECK_MULTISET_KNOWN: usize = SCRATCH_BYTES - 1;
 pub(crate) const SLOT_KO_BY_ATTACK_DAMAGE: u8 = 1 << 1;
 pub const NONE_U8: u8 = 255;
 
@@ -1068,24 +1071,27 @@ impl MatchState {
     }
 
     /// The two public Active lock sources resolved against each other: `[P0, P1]` holds each
-    /// seat's lock if it is in effect. A lock is switched off when the opposing raw lock
-    /// covers its source and is a different ability; an identical opposing lock leaves it on
-    /// (it only locks the source's other abilities). Two different locks that cover each
-    /// other switch each other off: there is no ordering between simultaneous passives.
+    /// seat's lock if it is in effect. A lock is switched off when the opposing raw lock is a
+    /// different ability that covers its source. When two different locks cover each other,
+    /// the first player's lock takes precedence. Identical locks never affect each other
+    /// (see `abilities_locked`).
     pub(crate) fn resolved_active_ability_locks(&self, spec: &MatchSpec) -> [Option<PassiveEffect>; 2] {
         let raw = [
             self.raw_active_ability_lock(spec, Seat::P0),
             self.raw_active_ability_lock(spec, Seat::P1),
         ];
-        let mut out = raw;
-        for seat in [Seat::P0, Seat::P1] {
-            let (own, other) = (raw[seat as usize], raw[seat.opponent() as usize]);
-            if let (Some(own), Some(other)) = (own, other)
-                && own != other
-                && self.lock_covers(spec, seat.opponent(), other, active_slot(seat))
-            {
-                out[seat as usize] = None;
+        let suppressed_by_other = |seat: Seat| match (raw[seat as usize], raw[seat.opponent() as usize]) {
+            (Some(own), Some(other)) => {
+                own != other && self.lock_covers(spec, seat.opponent(), other, active_slot(seat))
             }
+            _ => false,
+        };
+        let mut out = raw;
+        let first = Seat::from_u8(self.header.first_seat);
+        match (suppressed_by_other(first), suppressed_by_other(first.opponent())) {
+            (true, true) | (false, true) => out[first.opponent() as usize] = None,
+            (true, false) => out[first as usize] = None,
+            (false, false) => {}
         }
         out
     }
@@ -1096,12 +1102,16 @@ impl MatchState {
         }
         let resolved = self.resolved_active_ability_locks(spec);
         [Seat::P0, Seat::P1].into_iter().any(|seat| {
-            let in_effect = resolved[seat as usize];
+            let raw_own = self.raw_active_ability_lock(spec, seat);
             // A raw source switched off by the opposing lock has its abilities locked.
-            (slot == active_slot(seat)
-                && in_effect.is_none()
-                && self.raw_active_ability_lock(spec, seat).is_some())
-                || in_effect.is_some_and(|lock| self.lock_covers(spec, seat, lock, slot))
+            (slot == active_slot(seat) && resolved[seat as usize].is_none() && raw_own.is_some())
+                || resolved[seat as usize].is_some_and(|lock| {
+                    let other = seat.opponent();
+                    // An identical opposing lock source is exempt from this lock.
+                    let exempt = slot == active_slot(other)
+                        && self.raw_active_ability_lock(spec, other) == Some(lock);
+                    !exempt && self.lock_covers(spec, seat, lock, slot)
+                })
         })
     }
 
@@ -1152,6 +1162,51 @@ impl MatchState {
         self.board[slot].damage = self.board[slot].damage.saturating_sub(amount);
         if self.board[slot].is_occupied() && self.board[slot].damage < self.effective_hp(spec, slot) {
             self.board[slot].flags &= !SLOT_KO_BY_ATTACK_DAMAGE;
+        }
+    }
+
+    /// Add `amount` non-attack damage (counters, Checkup, effects) to `slot`. If the host is
+    /// below lethal before the increase, any earlier attack-damage KO marker is stale: this
+    /// increase, not the attack, is the cause of the next lethal crossing.
+    pub(crate) fn add_slot_damage(&mut self, spec: &MatchSpec, slot: usize, amount: u16) {
+        if self.board[slot].is_occupied() && self.board[slot].damage < self.effective_hp(spec, slot) {
+            self.board[slot].flags &= !SLOT_KO_BY_ATTACK_DAMAGE;
+        }
+        self.board[slot].damage = self.board[slot].damage.saturating_add(amount);
+    }
+
+    /// Clear attack-damage KO markers of hosts back below lethal because their effective HP
+    /// rose (Stadium left, Tool attached, evolution) after the attack crossed lethal.
+    pub(crate) fn clear_stale_ko_markers(&mut self, spec: &MatchSpec) {
+        for slot in 0..self.board.len() {
+            if self.board[slot].flags & SLOT_KO_BY_ATTACK_DAMAGE != 0
+                && (!self.board[slot].is_occupied()
+                    || self.board[slot].damage < self.effective_hp(spec, slot))
+            {
+                self.board[slot].flags &= !SLOT_KO_BY_ATTACK_DAMAGE;
+            }
+        }
+    }
+
+    /// Whether `seat` has searched its own deck in a VM pick, so it knows the deck's
+    /// multiset exactly (and hence its Prizes' multiset). Nothing hidden from a seat ever
+    /// enters that seat's deck and Prizes only leave to hand, so the knowledge persists;
+    /// it is reset when Prizes are dealt.
+    pub(crate) fn deck_multiset_known(&self, seat: Seat) -> bool {
+        self.scratch[DECK_MULTISET_KNOWN] & (1 << seat as u8) != 0
+    }
+
+    pub(crate) fn mark_deck_multiset_known(&mut self, seat: Seat) {
+        self.scratch[DECK_MULTISET_KNOWN] |= 1 << seat as u8;
+    }
+
+    /// A searched deck is shuffled afterwards, so public (and opponent) knowledge of its
+    /// card positions is void from the moment the search opens: keep only the owner's.
+    pub(crate) fn conceal_searched_deck_positions(&mut self, owner: Seat) {
+        let mut cur = self.piles[deck_pile(owner)].head;
+        while cur != NONE_U8 {
+            self.cards[cur as usize].reveal_mask &= reveal_bit_for(owner);
+            cur = self.cards[cur as usize].next;
         }
     }
 
@@ -1264,21 +1319,22 @@ impl MatchState {
     /// End-of-turn sweep (before the between-turns Checkup): discard every attached copy of an
     /// `EnergyProvision::EvolutionTripleColorlessEndOfTurnDiscard` Energy. Copies are only
     /// ever attached during the current turn, because each turn end removes all of them.
-    /// Sweep the `ending` player's attached end-of-turn-discard Energy to their discard.
-    /// The opponent's copies stay until the end of the opponent's own turn.
+    /// Sweep end-of-turn-discard Energy attached anywhere on the `ending` player's board to
+    /// each card's owner's discard. Copies on the opponent's board stay until the end of
+    /// the opponent's own turn, whoever owns them.
     pub(crate) fn discard_end_of_turn_energy(&mut self, spec: &MatchSpec, ending: Seat) {
-        for slot in 0..self.board.len() {
+        for slot in seat_slot_range(ending) {
             let mut cur = self.board[slot].attach_head;
             while cur != NONE_U8 {
                 let next = self.cards[cur as usize].next;
                 if self.cards[cur as usize].zone == Zone::AttachedEnergy as u8
-                    && self.cards[cur as usize].owner == ending as u8
                     && spec.def_of(CardId(cur)).energy_provision
                         == EnergyProvision::EvolutionTripleColorlessEndOfTurnDiscard
                 {
                     self.detach_card_from_slot(slot, CardId(cur));
+                    let owner = Seat::from_u8(self.cards[cur as usize].owner);
                     self.push_pile_back(
-                        discard_pile(ending),
+                        discard_pile(owner),
                         CardId(cur),
                         Zone::Discard,
                         REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1,
@@ -1872,6 +1928,10 @@ impl MatchState {
         if self.scratch[BENCH_DISCARD_PRIORITY] != 0 {
             h.write_u8(self.scratch[BENCH_DISCARD_PRIORITY]);
         }
+        if self.scratch[DECK_MULTISET_KNOWN] != 0 {
+            h.write_u8(0xD5);
+            h.write_u8(self.scratch[DECK_MULTISET_KNOWN]);
+        }
         let deferred_len = self.scratch[0] as usize;
         if deferred_len > 0 {
             h.write_u8(deferred_len as u8);
@@ -1901,7 +1961,7 @@ impl MatchState {
         let viewer_searching_own_deck =
             search_owner == Some(viewer)
                 || self.is_vm_deck_split_attach_slot(spec, viewer)
-                || self.is_vm_ordered_top_deck_shuffle(spec, viewer);
+                || self.deck_multiset_known(viewer);
         if viewer_searching_own_deck {
             cloned.permute_hidden_piles(
                 spec,

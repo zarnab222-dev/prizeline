@@ -677,6 +677,9 @@ impl ReferenceOracle {
             own_hand,
             own_deck_len: self.deck[viewer as usize].len() as u8,
             own_deck_known_top: self.deck_known_top(viewer, viewer),
+            // The micro pool has no VM deck searches or ordered top-of-deck picks.
+            own_deck_known_multiset: Vec::new(),
+            own_pending_top: Vec::new(),
             own_prizes_len: self.prizes[viewer as usize].len() as u8,
             own_discard,
             own_lost,

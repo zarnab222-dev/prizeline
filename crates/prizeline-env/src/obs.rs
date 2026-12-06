@@ -408,6 +408,8 @@ struct OptionRows<'a> {
     cards: Vec<CardRow>,
     /// `(zone, owner, count)` of the five anonymous hidden-zone buckets.
     hidden: [(i32, i32, u8); 5],
+    /// Viewer-known top-of-deck cards, named and excluded from the deck buckets.
+    known_top: Vec<KnownTop>,
     code: PromptCode,
     effect_ext: i32,
     f4: Vec<F4Row>,
@@ -489,12 +491,22 @@ fn option_rows<'a>(
     // ---- F1a anonymous hidden-zone counts (cards already emitted elsewhere excluded).
     let opp_hand_anon = vis.opp_hand_len.saturating_sub(vis.opp_revealed_hand.len() as u8);
     let hidden = [
-        (z.deck, 0, vis.own_deck_len),
+        (z.deck, 0, vis.own_deck_len.saturating_sub(vis.own_deck_known_top.len() as u8)),
         (z.prizes, 0, vis.own_prizes_len),
         (z.hand, 1, opp_hand_anon),
-        (z.deck, 1, vis.opp_deck_len),
+        (z.deck, 1, vis.opp_deck_len.saturating_sub(vis.opp_deck_known_top.len() as u8)),
         (z.prizes, 1, vis.opp_prizes_len),
     ];
+    let known_top: Vec<KnownTop> = [(&vis.own_deck_known_top, 0), (&vis.opp_deck_known_top, 1)]
+        .into_iter()
+        .flat_map(|(top, owner)| {
+            top.iter().enumerate().map(move |(i, r)| KnownTop {
+                ext_id: r.ext_id,
+                owner,
+                position: (i + 1).min(usize::from(u8::MAX)) as u8,
+            })
+        })
+        .collect();
     // ---- F4 options.
     let own_act = active_slot(viewer);
     let body_ref = |slot| board_row(&slot_row, slot);
@@ -685,11 +697,20 @@ fn option_rows<'a>(
         bodies,
         cards,
         hidden,
+        known_top,
         code,
         effect_ext,
         f4,
         slot_row,
     }
+}
+
+/// A viewer-known card at `position` (1 = top) of a deck, in viewer-relative `owner` terms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KnownTop {
+    ext_id: i32,
+    owner: i32,
+    position: u8,
 }
 
 /// One emitted F1a row.
@@ -702,6 +723,22 @@ struct HiddenRow {
     /// Native bucket index of an anonymous count row (`None`: a named card).
     bucket: Option<usize>,
     evidence: bool,
+    /// Known deck position (1 = top), `0` when not positioned.
+    deck_pos: u8,
+}
+
+impl HiddenRow {
+    fn known_top(k: &KnownTop, deck_zone: i32) -> Self {
+        Self {
+            zone: deck_zone,
+            owner: k.owner,
+            count: 1,
+            ext_id: k.ext_id,
+            bucket: None,
+            evidence: true,
+            deck_pos: k.position,
+        }
+    }
 }
 
 /// Emitted F1a / F1b rows plus the native-row -> emitted-row maps that every
@@ -732,8 +769,9 @@ impl RowPlan {
         }
     }
 
-    /// Native layout: all five buckets, every card row, identity maps.
-    fn native(hidden: &[(i32, i32, u8); 5], n_cards: usize) -> Self {
+    /// Native layout: all five buckets, then the named known deck tops in order, every
+    /// card row, identity maps.
+    fn native(hidden: &[(i32, i32, u8); 5], known: &[KnownTop], deck_zone: i32, n_cards: usize) -> Self {
         Self {
             hidden: hidden
                 .iter()
@@ -745,7 +783,9 @@ impl RowPlan {
                     ext_id: 0,
                     bucket: Some(i),
                     evidence: false,
+                    deck_pos: 0,
                 })
+                .chain(known.iter().map(|k| HiddenRow::known_top(k, deck_zone)))
                 .collect(),
             seen: (0..n_cards).collect(),
             hidden_at: [0, 1, 2, 3, 4],
@@ -757,7 +797,13 @@ impl RowPlan {
     /// dropped and the survivors become evidence-backed anonymous counts. On a
     /// top-deck look (`to_deck[i]` marks the viewer's own looking rows) those
     /// cards leave F1b and follow the buckets as named own-deck rows.
-    fn snapshot(hidden: &[(i32, i32, u8); 5], card_ext: &[i32], to_deck: &[bool], deck_zone: i32) -> Self {
+    fn snapshot(
+        hidden: &[(i32, i32, u8); 5],
+        known: &[KnownTop],
+        card_ext: &[i32],
+        to_deck: &[bool],
+        deck_zone: i32,
+    ) -> Self {
         let mut plan = Self {
             hidden: Vec::with_capacity(hidden.len() + card_ext.len()),
             seen: Vec::with_capacity(card_ext.len()),
@@ -773,10 +819,12 @@ impl RowPlan {
                     ext_id: 0,
                     bucket: Some(i),
                     evidence: true,
+                    deck_pos: 0,
                 });
             }
             plan.hidden_at[i] = plan.hidden.len() as i64 - 1;
         }
+        plan.hidden.extend(known.iter().map(|k| HiddenRow::known_top(k, deck_zone)));
         for (i, (&ext_id, &named)) in card_ext.iter().zip(to_deck).enumerate() {
             if named {
                 plan.seen_at.push((Family::F1a, plan.hidden.len()));
@@ -787,6 +835,7 @@ impl RowPlan {
                     ext_id,
                     bucket: None,
                     evidence: true,
+                    deck_pos: 0,
                 });
             } else {
                 plan.seen_at.push((Family::F1b, plan.seen.len()));
@@ -808,6 +857,7 @@ fn snapshot_plan(
     code: PromptCode,
     effect_ext: i32,
     hidden: &[(i32, i32, u8); 5],
+    known: &[KnownTop],
     cards: &[CardRow],
     f4: &mut [F4Row],
 ) -> RowPlan {
@@ -828,7 +878,7 @@ fn snapshot_plan(
     }
     let card_ext: Vec<i32> = cards.iter().map(|c| c.r.ext_id).collect();
     let to_deck: Vec<bool> = cards.iter().map(|c| top_look && own_looking(c)).collect();
-    RowPlan::snapshot(hidden, &card_ext, &to_deck, d.zone_codes.deck)
+    RowPlan::snapshot(hidden, known, &card_ext, &to_deck, d.zone_codes.deck)
 }
 
 /// One adapter column in public area-relative coordinates.
@@ -927,6 +977,7 @@ pub(crate) fn encode_decision(
         bodies,
         cards,
         hidden,
+        known_top,
         code,
         effect_ext,
         mut f4,
@@ -939,9 +990,9 @@ pub(crate) fn encode_decision(
     let body_ref = |slot| board_row(&slot_row, slot);
 
     let plan = if masked.is_some_and(|m| m.snapshot_belief) {
-        snapshot_plan(d, code, effect_ext, &hidden, &cards, &mut f4)
+        snapshot_plan(d, code, effect_ext, &hidden, &known_top, &cards, &mut f4)
     } else {
-        RowPlan::native(&hidden, cards.len())
+        RowPlan::native(&hidden, &known_top, d.zone_codes.deck, cards.len())
     };
 
     // ---- F3 body attacks.
@@ -1083,7 +1134,7 @@ pub(crate) fn encode_decision(
         w.set(i, S::F1aOwner, f64::from(h.owner));
         w.set(i, S::F1aMultiplicity, f64::from(h.count));
         w.set(i, S::F1aEvidenceBacked, b(h.evidence));
-        w.set(i, S::F1aDeckPosition, 0.0);
+        w.set(i, S::F1aDeckPosition, f64::from(h.deck_pos));
         // Segment fields describe the native bucket; a named card has none.
         if let Some(bucket) = h.bucket {
             w.set(i, S::F1aSegmentPos, bucket as f64);
@@ -1316,7 +1367,8 @@ pub(crate) fn encode_decision(
 
     EncodedObs {
         counts,
-        native_seq_rows: (f5_tokens.len() + bodies.len() + hidden.len() + cards.len() + f4.len()) as u32,
+        native_seq_rows: (f5_tokens.len() + bodies.len() + hidden.len() + known_top.len() + cards.len() + f4.len())
+            as u32,
         cells: w.cells,
     }
 }
@@ -2128,7 +2180,7 @@ mod tests {
             select_type: 4,
             context,
         };
-        let plan = snapshot_plan(desc, code, effect_ext, &hidden, cards, &mut f4);
+        let plan = snapshot_plan(desc, code, effect_ext, &hidden, &[], cards, &mut f4);
         assert!(plan.hidden.iter().all(|h| h.evidence), "snapshot rows are evidence-backed");
         let n_f1a = plan.hidden.len() as i64;
         let n_f1b = plan.seen.len() as i64;
@@ -2247,8 +2299,33 @@ mod tests {
     }
 
     #[test]
+    fn known_deck_tops_become_positioned_named_rows_after_the_buckets() {
+        let known = [
+            KnownTop { ext_id: 901, owner: 0, position: 1 },
+            KnownTop { ext_id: 902, owner: 0, position: 2 },
+            KnownTop { ext_id: 777, owner: 1, position: 1 },
+        ];
+        let buckets = [(2, 0, 38), (4, 0, 6), (1, 1, 5), (2, 1, 0), (4, 1, 6)];
+        let rows = |plan: &RowPlan| -> Vec<(i32, i32, i32, u8)> {
+            plan.hidden.iter().filter(|h| h.bucket.is_none()).map(|h| (h.ext_id, h.zone, h.owner, h.deck_pos)).collect()
+        };
+        let expect = [(901, 2, 0, 1), (902, 2, 0, 2), (777, 2, 1, 1)];
+        let native = RowPlan::native(&buckets, &known, 2, 3);
+        assert_eq!(native.hidden.len(), 8);
+        assert_eq!(rows(&native), expect);
+        assert!(native.hidden[5..].iter().all(|h| h.evidence && h.count == 1));
+        assert_eq!(native.hidden_at, [0, 1, 2, 3, 4], "bucket references are unchanged");
+        assert!(native.hidden[..5].iter().all(|h| h.deck_pos == 0));
+        // Snapshot: empty buckets drop, named deck tops follow the kept buckets in order.
+        let snap = RowPlan::snapshot(&buckets, &known, &[], &[], 2);
+        assert_eq!(snap.hidden.len(), 7);
+        assert_eq!(rows(&snap), expect);
+        assert_eq!(snap.hidden_at, [0, 1, 2, 2, 3]);
+    }
+
+    #[test]
     fn native_row_plan_is_the_identity() {
-        let plan = RowPlan::native(&[(2, 0, 40), (4, 0, 0), (1, 1, 5), (2, 1, 0), (4, 1, 6)], 3);
+        let plan = RowPlan::native(&[(2, 0, 40), (4, 0, 0), (1, 1, 5), (2, 1, 0), (4, 1, 6)], &[], 2, 3);
         assert_eq!(plan.hidden.len(), 5, "native keeps empty buckets");
         assert!(plan.hidden.iter().all(|h| !h.evidence && h.ext_id == 0));
         assert_eq!(plan.seen, [0, 1, 2]);

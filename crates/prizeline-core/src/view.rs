@@ -195,6 +195,12 @@ pub struct PlayerView {
     /// Viewer-known cards at the top of the viewer's deck, top first (e.g. cards the viewer
     /// placed there in a chosen order). Stops at the first card unknown to the viewer.
     pub own_deck_known_top: Vec<CardDefId>,
+    /// Viewer's whole deck, sorted, once the viewer has searched it (it then knows the
+    /// deck's multiset, hence its Prizes'); empty otherwise.
+    pub own_deck_known_multiset: Vec<CardDefId>,
+    /// Cards the viewer has picked to put on top of its deck in order, top first, while
+    /// that placement is still pending (multi-pick prompt or the shuffle before it).
+    pub own_pending_top: Vec<CardDefId>,
     pub own_prizes_len: u8,
     pub own_discard: Vec<CardDefId>,
     pub own_lost: Vec<CardDefId>,
@@ -307,10 +313,16 @@ impl PlayerView {
                 }
             }
         }
-        // Ordered known deck tops; omitted when both are empty so prior hashes are unchanged.
-        if !self.own_deck_known_top.is_empty() || !self.opp_deck_known_top.is_empty() {
-            h.write_u8(0xA7);
-            for top in [&self.own_deck_known_top, &self.opp_deck_known_top] {
+        // Deck knowledge sections; each omitted when empty so prior hashes are unchanged.
+        for (tag, section) in [
+            (0xA7, [&self.own_deck_known_top, &self.opp_deck_known_top]),
+            (0xA8, [&self.own_deck_known_multiset, &self.own_pending_top]),
+        ] {
+            if section.iter().all(|v| v.is_empty()) {
+                continue;
+            }
+            h.write_u8(tag);
+            for top in section {
                 h.write_u8(top.len() as u8);
                 for &d in top {
                     h.write_u16(d.0);
@@ -465,6 +477,12 @@ impl MatchState {
             own_hand,
             own_deck_len: self.piles[deck_pile(viewer)].len,
             own_deck_known_top: self.known_deck_top(viewer, viewer).map(|c| spec.def_id_of(c)).collect(),
+            own_deck_known_multiset: if self.deck_multiset_known(viewer) {
+                self.pile_defs_sorted(spec, deck_pile(viewer))
+            } else {
+                Vec::new()
+            },
+            own_pending_top: self.pending_top(spec, viewer).map(|c| spec.def_id_of(c)).collect(),
             own_prizes_len: self.piles[prize_pile(viewer)].len,
             own_discard,
             own_lost,
@@ -480,6 +498,23 @@ impl MatchState {
             public_events,
             legal_actions,
         }
+    }
+
+    /// Held cards of `viewer`'s pending ordered top-of-deck placement, top first.
+    fn pending_top(&self, spec: &MatchSpec, viewer: Seat) -> impl Iterator<Item = CardId> + '_ {
+        let mut cur = if self.pending_ordered_top_actor(spec) == Some(viewer) {
+            self.piles[reveal_pile(viewer)].head
+        } else {
+            NONE_U8
+        };
+        std::iter::from_fn(move || {
+            if cur == NONE_U8 {
+                return None;
+            }
+            let card = CardId(cur);
+            cur = self.cards[cur as usize].next;
+            Some(card)
+        })
     }
 
     /// Maximal prefix of `owner`'s deck known to `viewer`, top first, in deck order.
@@ -565,6 +600,10 @@ pub struct VisibleCardRefs {
     /// Viewer-known deck tops in deck order, top first (as in `PlayerView`).
     pub own_deck_known_top: Vec<VisibleCardRef>,
     pub opp_deck_known_top: Vec<VisibleCardRef>,
+    /// Pending ordered top-of-deck picks, top first (as in `PlayerView`).
+    pub own_pending_top: Vec<VisibleCardRef>,
+    /// Whole own deck once searched, sorted (as in `PlayerView`).
+    pub own_deck_known_multiset: Vec<VisibleCardRef>,
 }
 
 impl MatchState {
@@ -690,6 +729,12 @@ impl MatchState {
             opp_prizes_len: self.piles[prize_pile(opp)].len,
             own_deck_known_top: self.known_deck_top(viewer, viewer).map(|c| card_ref(c.0)).collect(),
             opp_deck_known_top: self.known_deck_top(opp, viewer).map(|c| card_ref(c.0)).collect(),
+            own_pending_top: self.pending_top(spec, viewer).map(|c| card_ref(c.0)).collect(),
+            own_deck_known_multiset: if self.deck_multiset_known(viewer) {
+                pile_refs(deck_pile(viewer), false)
+            } else {
+                Vec::new()
+            },
         }
     }
 }

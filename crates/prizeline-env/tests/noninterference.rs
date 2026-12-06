@@ -66,6 +66,10 @@ fn visible_card_refs_and_both_obs_modes_are_noninterfering() {
                 assert_eq!(defs(&a.opp_discard), pv.opp_discard);
                 assert_eq!(defs(&a.opp_revealed_hand), pv.opp_revealed_hand);
                 assert_eq!(a.opp_hand_len, pv.opp_hand_len);
+                assert_eq!(defs(&a.own_deck_known_top), pv.own_deck_known_top);
+                assert_eq!(defs(&a.opp_deck_known_top), pv.opp_deck_known_top);
+                assert_eq!(defs(&a.own_pending_top), pv.own_pending_top);
+                assert_eq!(defs(&a.own_deck_known_multiset), pv.own_deck_known_multiset);
             }
             let perm = game
                 .st
@@ -96,10 +100,17 @@ fn visible_card_refs_and_both_obs_modes_are_noninterfering() {
                 );
                 assert_eq!(ma, mb, "option map leak g{g} s{step}");
                 assert_eq!(oa, ob, "observation leak g{g} s{step}");
-                assert!(
-                    f1a_card_ids(&oa, f1a_col, f1a_w).iter().all(|&id| id == 0),
-                    "F1a must carry anonymous rows only"
-                );
+                // F1a names only cards the chooser knows at the top of a deck, in order.
+                let vis = game.st.visible_card_refs(&game.spec, chooser, &game.ext);
+                let known: Vec<i32> = vis
+                    .own_deck_known_top
+                    .iter()
+                    .chain(&vis.opp_deck_known_top)
+                    .map(|r| r.ext_id)
+                    .collect();
+                let named: Vec<i32> =
+                    f1a_card_ids(&oa, f1a_col, f1a_w).into_iter().filter(|&id| id != 0).collect();
+                assert_eq!(named, known, "F1a carries anonymous rows plus known deck tops only");
                 f1b_rows_seen += oa.counts[3];
                 checks += 1;
             }

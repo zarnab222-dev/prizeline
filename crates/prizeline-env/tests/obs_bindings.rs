@@ -442,6 +442,7 @@ fn f1a_counts_exclude_emitted_cards_and_looking_rows_carry_owner() {
     let pool = synthetic_card_pool();
     let d = SchemaDescriptor::reference_v4();
     let mut revealed_hand_seen = 0usize;
+    let mut known_top_seen = 0usize;
     for mode in [
         ObsMode::NativePlayerView,
         ObsMode::ServedLiveMasked(LiveMaskConfig::default()),
@@ -458,10 +459,12 @@ fn f1a_counts_exclude_emitted_cards_and_looking_rows_carry_owner() {
                 // Anonymous count of a hidden bucket. The served mask drops empty
                 // buckets, so rows are found by zone and owner, never by position.
                 let n1a = o.counts[Family::F1a as usize] as usize;
+                let named = |r: usize| cell(&p, &o, S::F1aCardId, r) != 0.0;
                 let bucket = |zone: i32, owner: f64| {
                     let rows: Vec<usize> = (0..n1a)
                         .filter(|&r| {
-                            cell(&p, &o, S::F1aZone, r) == f64::from(zone)
+                            !named(r)
+                                && cell(&p, &o, S::F1aZone, r) == f64::from(zone)
                                 && cell(&p, &o, S::F1aOwner, r) == owner
                         })
                         .collect();
@@ -472,8 +475,29 @@ fn f1a_counts_exclude_emitted_cards_and_looking_rows_carry_owner() {
                     for r in 0..n1a {
                         assert!(cell(&p, &o, S::F1aMultiplicity, r) > 0.0, "empty bucket emitted");
                     }
-                } else {
-                    assert_eq!(n1a, 5, "native keeps all five buckets");
+                }
+                // Known deck tops follow the buckets as named deck rows, top first.
+                let known: Vec<(f64, f64)> = [(&vis.own_deck_known_top, 0.0), (&vis.opp_deck_known_top, 1.0)]
+                    .into_iter()
+                    .flat_map(|(top, owner)| top.iter().map(move |r| (f64::from(r.ext_id), owner)))
+                    .collect();
+                let named_rows: Vec<usize> = (0..n1a).filter(|&r| named(r)).collect();
+                assert_eq!(
+                    named_rows.iter().map(|&r| (cell(&p, &o, S::F1aCardId, r), cell(&p, &o, S::F1aOwner, r))).collect::<Vec<_>>(),
+                    known
+                );
+                for &r in &named_rows {
+                    assert_eq!(cell(&p, &o, S::F1aZone, r), f64::from(d.zone_codes.deck));
+                }
+                if matches!(mode, ObsMode::NativePlayerView) {
+                    assert_eq!(n1a, 5 + known.len(), "native keeps all five buckets plus known tops");
+                    let positions: Vec<f64> = named_rows.iter().map(|&r| cell(&p, &o, S::F1aDeckPosition, r)).collect();
+                    let expect: Vec<f64> = [vis.own_deck_known_top.len(), vis.opp_deck_known_top.len()]
+                        .into_iter()
+                        .flat_map(|n| (1..=n).map(|i| i as f64))
+                        .collect();
+                    assert_eq!(positions, expect, "known deck positions, top first");
+                    known_top_seen += usize::from(!known.is_empty());
                 }
                 let anon = bucket(d.zone_codes.hand, 1.0);
                 let n1b = o.counts[Family::F1b as usize] as usize;
@@ -497,9 +521,16 @@ fn f1a_counts_exclude_emitted_cards_and_looking_rows_carry_owner() {
                         assert_eq!(cell(&p, &o, S::F1bOwner, r), want_owner);
                     }
                 }
-                // Deck counts are the same in both modes, own deck searches included.
-                assert_eq!(bucket(d.zone_codes.deck, 0.0), vis.own_deck_len as usize);
-                assert_eq!(bucket(d.zone_codes.deck, 1.0), vis.opp_deck_len as usize);
+                // Deck counts are the same in both modes, own deck searches included;
+                // named known tops are excluded from the anonymous count.
+                assert_eq!(
+                    bucket(d.zone_codes.deck, 0.0) + vis.own_deck_known_top.len(),
+                    vis.own_deck_len as usize
+                );
+                assert_eq!(
+                    bucket(d.zone_codes.deck, 1.0) + vis.opp_deck_known_top.len(),
+                    vis.opp_deck_len as usize
+                );
                 game.random_step();
             }
         }
@@ -508,4 +539,5 @@ fn f1a_counts_exclude_emitted_cards_and_looking_rows_carry_owner() {
         revealed_hand_seen > 0,
         "no publicly revealed opponent hand card exercised"
     );
+    assert!(known_top_seen > 0, "no known top-of-deck card exercised");
 }
