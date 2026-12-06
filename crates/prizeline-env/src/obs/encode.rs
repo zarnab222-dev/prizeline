@@ -228,7 +228,17 @@ fn option_rows<'a>(
     push_all(&vis.own_hand, CardSrc::OwnHand, z.hand, 0, None);
     let look_owner = vis.revealed_deck_owner.map_or(0, rel);
     push_all(&vis.own_revealed, CardSrc::OwnLooking, z.looking, look_owner, None);
-    if let Some(card) = vis.own_selected_search_card {
+    push_all(
+        &vis.group_selection,
+        CardSrc::HeldSearchChoice,
+        z.looking,
+        rel(st.chooser()),
+        None,
+    );
+    for card in [vis.own_selected_search_card, vis.own_guess_card]
+        .into_iter()
+        .flatten()
+    {
         push_all(&[card], CardSrc::HeldSearchChoice, z.looking, 0, None);
     }
     for seat in [viewer, viewer.opponent()] {
@@ -381,13 +391,16 @@ fn option_rows<'a>(
                     ..F4Row::default()
                 },
                 Action::Attack { attack_idx } => {
-                    let attack_id = vis.board[own_act]
-                        .as_ref()
-                        .and_then(|body| match attack_idx / 2 {
-                            0 => body.root,
-                            depth => body.under_evolutions.get(usize::from(depth - 1)).copied(),
-                        })
-                        .map_or(0, |r| vocab.attack_id(r.ext_id, r.def_id, usize::from(attack_idx % 2)));
+                    let attack_id = st
+                        .attack_sources(dv.spec, own_act)
+                        .nth(usize::from(attack_idx / 2))
+                        .map_or(0, |card| {
+                            vocab.attack_id(
+                                dv.ext[card.0 as usize],
+                                dv.spec.def_id_of(card),
+                                usize::from(attack_idx % 2),
+                            )
+                        });
                     F4Row {
                         ty: t.attack,
                         area: a.active,
@@ -398,6 +411,46 @@ fn option_rows<'a>(
                 }
                 Action::EndTurn => F4Row {
                     ty: t.end,
+                    ..F4Row::default()
+                },
+                Action::ResolveTrigger {
+                    slot,
+                    def_id,
+                    subject_slot,
+                } => F4Row {
+                    ty: t.card,
+                    src: card_ref(&|c| {
+                        c.r.def_id == def_id
+                            && matches!(
+                                c.src,
+                                CardSrc::Energy(s) | CardSrc::Tool(s) if s == usize::from(slot)
+                            )
+                    })
+                    .or_else(|| body_ref(usize::from(slot))),
+                    tgt: (subject_slot != u8::MAX)
+                        .then(|| body_ref(usize::from(subject_slot)))
+                        .flatten(),
+                    ..F4Row::default()
+                },
+                Action::ResolveEndEffect {
+                    slot,
+                    def_id,
+                    discard,
+                } => F4Row {
+                    ty: if discard { t.energy_card } else { t.card },
+                    tgt: body_ref(slot as usize),
+                    src: card_ref(&|c| {
+                        c.r.def_id == def_id
+                            && matches!(
+                                c.src,
+                                CardSrc::Energy(s) | CardSrc::Tool(s) if s == usize::from(slot)
+                            )
+                    })
+                    .or_else(|| body_ref(slot as usize)),
+                    ..F4Row::default()
+                },
+                Action::Mulligan => F4Row {
+                    ty: t.no,
                     ..F4Row::default()
                 },
                 Action::Done => F4Row {
@@ -460,6 +513,11 @@ fn option_rows<'a>(
                 }
                 Action::ChooseCount { count } if prompt == PromptKind::VmConfirmTrigger => F4Row {
                     ty: if count == 0 { t.no } else { t.yes },
+                    ..F4Row::default()
+                },
+                Action::GuessHp { hp } => F4Row {
+                    ty: t.number,
+                    number: Some(i32::from(hp)),
                     ..F4Row::default()
                 },
                 Action::ChooseCount { count } => F4Row {
@@ -628,17 +686,25 @@ pub(crate) fn encode_decision(
     let mut f3: Vec<AtkRow> = Vec::new();
     if !masked.is_some_and(|m| m.drop_f3) {
         for (i, &(slot, body)) in bodies.iter().enumerate() {
-            let Some(root) = body.root else { continue };
+            if body.root.is_none() {
+                continue;
+            }
             let pool = st.attached_energy_pool(spec, slot);
-            let sources = std::iter::once(root).chain(body.under_evolutions.iter().copied());
-            for (depth, (_, source)) in st.attack_sources(spec, slot).zip(sources).enumerate() {
-                for (idx, atk) in spec.def(source.def_id).attacks.iter().enumerate() {
+            for (depth, source) in st.attack_sources(spec, slot).enumerate() {
+                let def_id = spec.def_id_of(source);
+                for (idx, atk) in spec.def(def_id).attacks.iter().enumerate() {
                     if let Some(atk) = atk {
                         f3.push(AtkRow {
                             body: i,
                             ordinal: 2 * depth + idx,
-                            id: vocab.attack_id(source.ext_id, source.def_id, idx),
-                            cost_met: st.effective_attack_cost(spec, slot, atk.cost).is_satisfied_by_pool(&pool),
+                            id: vocab.attack_id(dv.ext[source.0 as usize], def_id, idx),
+                            cost_met: st.attack_cost_met(
+                                spec,
+                                slot,
+                                2 * depth + idx,
+                                atk.cost,
+                                &pool,
+                            ),
                         });
                     }
                 }
@@ -806,7 +872,7 @@ pub(crate) fn encode_decision(
         let selected = allocation.and_then(|(counts, _)| {
             let src = r.src.filter(|src| src.fam == Family::F2)?;
             let slot = bodies[src.idx].0;
-            let local = slot.checked_sub(active_slot(viewer.opponent()))?;
+            let local = slot.checked_sub(active_slot(st.allocation_owner(spec)?))?;
             counts.get(local).copied()
         });
         w.set(i, S::F4MaskCount, b(selected.is_some()));
@@ -931,6 +997,17 @@ pub(crate) fn encode_decision(
     let r = 8;
     if let Some(units) = st.prompt_remaining_energy_units(spec) {
         w.set(r, S::PromptRemainingEnergyUnits, f64::from(units));
+    }
+    if let Some((kind, src, dst)) = st.pending_hit(spec) {
+        w.set(r, S::PromptHitCoin, f64::from(kind as u8));
+        w.set(r, S::PromptSrcSlot, abs(body_ref(usize::from(src))));
+        w.set(r, S::PromptDstSlot, abs(body_ref(usize::from(dst))));
+    }
+    if let Some(rounds) = vis.group_rounds_left {
+        w.set(r, S::PromptSealedRounds, f64::from(rounds));
+    }
+    if let Some(species) = st.announced_species(spec) {
+        w.set(r, S::PromptAnnouncedSpecies, f64::from(species));
     }
     if let Some(cards) = st.prompt_remaining_energy_cards(spec) {
         w.set(r, S::PromptRemainingEnergyCards, f64::from(cards));

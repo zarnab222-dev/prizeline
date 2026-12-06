@@ -32,6 +32,7 @@ pub(super) fn compile_shards(shards: &[CardShard]) -> Result<CompiledCardPool, W
     let entries = shards
         .iter()
         .flat_map(|s| s.entries.iter().map(move |entry| (s, entry)));
+    let mut predicates = prizeline_core::predicates::Predicates::default();
     let mut registry = ProgramRegistry::new();
     let card_count = shards.iter().map(|s| s.entries.len()).sum();
     let mut card_defs = Vec::with_capacity(card_count);
@@ -39,7 +40,7 @@ pub(super) fn compile_shards(shards: &[CardShard]) -> Result<CompiledCardPool, W
 
     for (idx, (shard, entry)) in entries.enumerate() {
         let card = entry.canonical_name;
-        let draft = authored_card(shard, entry)?;
+        let draft = authored_card(shard, entry, &mut predicates)?;
 
         let evolves_from_species = match draft.evolves_from {
             None => None,
@@ -99,6 +100,7 @@ pub(super) fn compile_shards(shards: &[CardShard]) -> Result<CompiledCardPool, W
         let mut attacks = [None, None];
         for (slot, atk) in attacks.iter_mut().zip(draft.attacks.iter()) {
             *slot = Some(AttackDef {
+                usable_turn_one_going_first: atk.usable_turn_one_going_first,
                 cost: atk.cost,
                 base_damage: atk.base_damage,
                 effect: AttackEffect::None,
@@ -142,7 +144,12 @@ pub(super) fn compile_shards(shards: &[CardShard]) -> Result<CompiledCardPool, W
             trainer_effect: None,
             trainer_program,
             trigger,
+            passive_when: draft.passive_when,
+            second_passive: draft.second_passive,
             passive: draft.passive,
+            setup_place_active: draft.setup_place_active,
+            enter_only_via_effect: draft.enter_only_via_effect,
+            evolution_alias: draft.evolution_alias,
             allow_turn_one_first_supporter: draft.allow_turn_one_first_supporter,
             is_combined_stadium: draft.is_combined_stadium,
         };
@@ -152,6 +159,7 @@ pub(super) fn compile_shards(shards: &[CardShard]) -> Result<CompiledCardPool, W
 
     let op_saturation = registry.op_saturation_report();
     Ok(CompiledCardPool {
+        predicates,
         card_defs,
         programs: registry.into_programs(),
         card_text,
@@ -162,11 +170,17 @@ pub(super) fn compile_shards(shards: &[CardShard]) -> Result<CompiledCardPool, W
 fn authored_card(
     shard: &CardShard,
     entry: &crate::StandardCardEntry,
+    predicates: &mut prizeline_core::predicates::Predicates,
 ) -> Result<CardDraft, Worlds2026Error> {
     let card = entry.canonical_name;
-    (shard.author_card)(entry)
+    let draft = (shard.author_card)(entry)
         .ok_or(Worlds2026Error::UnauthoredCard { card })?
-        .map_err(|err| Worlds2026Error::Build { card, err })
+        .map_err(|err| Worlds2026Error::Build { card, err })?;
+    if let Some(compile) = draft.with_predicates {
+        compile(draft, predicates).map_err(|err| Worlds2026Error::Build { card, err })
+    } else {
+        Ok(draft)
+    }
 }
 
 pub(crate) struct AbilityDraft {
@@ -177,6 +191,7 @@ pub(crate) struct AbilityDraft {
 }
 
 pub(crate) struct AttackDraft {
+    pub(crate) usable_turn_one_going_first: bool,
     pub(crate) cost: EnergyCost,
     pub(crate) base_damage: u16,
     pub(crate) program: CompiledProgram,
@@ -189,7 +204,11 @@ pub(crate) struct TriggerDraft {
     pub(crate) program: CompiledProgram,
 }
 
+type PredicateAuthor =
+    fn(CardDraft, &mut prizeline_core::predicates::Predicates) -> Result<CardDraft, BuildError>;
+
 pub struct CardDraft {
+    pub(crate) with_predicates: Option<PredicateAuthor>,
     pub(crate) weakness: Option<Element>,
     pub(crate) resistance: Option<Element>,
     pub(crate) retreat: u8,
@@ -202,8 +221,26 @@ pub struct CardDraft {
     pub(crate) trainer: Option<CompiledProgram>,
     pub(crate) trigger: Option<TriggerDraft>,
     pub(crate) passive: PassiveEffect,
+    pub(crate) passive_when: Option<Condition>,
+    pub(crate) second_passive: Option<prizeline_core::spec::GatedPassive>,
+    pub(crate) setup_place_active: bool,
+    pub(crate) enter_only_via_effect: bool,
+    pub(crate) evolution_alias: Option<(u16, prizeline_core::CardFilter)>,
     pub(crate) allow_turn_one_first_supporter: bool,
     pub(crate) is_combined_stadium: bool,
+}
+
+impl CardDraft {
+    pub fn gated_passive(mut self, when: Option<Condition>, effect: PassiveEffect) -> Self {
+        self.passive_when = when;
+        self.passive = effect;
+        self
+    }
+
+    pub fn passive2(mut self, when: Option<Condition>, effect: PassiveEffect) -> Self {
+        self.second_passive = Some(prizeline_core::spec::GatedPassive { when, effect });
+        self
+    }
 }
 
 impl Default for CardDraft {
@@ -220,7 +257,13 @@ impl Default for CardDraft {
             attacks: Vec::new(),
             trainer: None,
             trigger: None,
+            passive_when: None,
+            second_passive: None,
             passive: PassiveEffect::None,
+            with_predicates: None,
+            setup_place_active: false,
+            enter_only_via_effect: false,
+            evolution_alias: None,
             allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
         }
@@ -239,6 +282,7 @@ pub(crate) fn attack(
     f: impl FnOnce(&mut ProgramBuilder),
 ) -> Result<AttackDraft, BuildError> {
     Ok(AttackDraft {
+        usable_turn_one_going_first: false,
         cost,
         base_damage,
         program: prog(f)?,

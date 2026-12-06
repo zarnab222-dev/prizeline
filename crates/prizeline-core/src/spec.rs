@@ -70,6 +70,7 @@ impl Element {
 /// Filter predicate used by reusable deck/discard/hand search building blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CardFilter {
+    Pred(u16),
     Any,
     AnyCreature,
     BasicCreature {
@@ -287,6 +288,7 @@ pub(crate) fn energy_lane_mask(lane: usize) -> u16 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AttackDef {
+    pub usable_turn_one_going_first: bool,
     pub cost: EnergyCost,
     pub base_damage: u16,
     pub effect: AttackEffect,
@@ -323,6 +325,18 @@ pub enum SimpleEffect {
     CoinFlipDiscardOppEnergy,
     /// Heal `amount` damage (multiple of 10) from own Active creature.
     HealActive { amount: u16 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GatedPassive {
+    pub when: Option<Condition>,
+    pub effect: PassiveEffect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CostScope {
+    Host,
+    Stadium(BoardFilter),
 }
 
 /// Static continuous passive rules attached to a card in play.
@@ -493,6 +507,40 @@ pub enum PassiveEffect {
         min: u8,
     },
     PreventDamageFromOppBoardFilter(BoardFilter),
+    MaxHpModifierStadium {
+        filter: BoardFilter,
+        delta: i16,
+    },
+    PreventBenchDamageAndEffectsToSelf,
+    IncreaseOppActiveRetreatWhileInPlay {
+        amount: u8,
+    },
+    CanUseOwnBenchAttacks,
+    AttackCostModifier {
+        scope: CostScope,
+        colorless_delta: i8,
+        any_type_reduction: u8,
+        ignore_colorless: bool,
+    },
+    AttackCostOverride {
+        attack_slot: u8,
+        cost: EnergyCost,
+    },
+    ReducePrizeTakenForFilter {
+        victim: BoardFilter,
+        attacker: BoardFilter,
+        non_stacking: bool,
+    },
+    CoinFlipPreventAttackDamage,
+    CoinFlipSurviveKo {
+        hp_left: u16,
+    },
+    EvolveIgnoringTimingWhileActive,
+    RequireRelativeBoardCountToAttack {
+        seat: RelSeat,
+        filter: BoardFilter,
+        min: u8,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -579,12 +627,18 @@ pub struct CardDef {
     /// Optional reactive trigger hook (on-bench, on-evolve, on-attach, stadium, tool).
     pub trigger: Option<TriggerDef>,
     pub passive: PassiveEffect,
+    pub passive_when: Option<Condition>,
+    pub second_passive: Option<GatedPassive>,
     /// Stage 1 / Stage 2 creatures only: while this public `Condition` holds for the actor, a copy in
     /// hand may be put directly onto the actor's Bench during the Main phase
     /// (`Action::PlayBasicToBench`). It is not evolving and fires `OnBenchFromHand`.
     pub hand_bench_condition: Option<Condition>,
     /// Combined 2-card Stadium half: must be played together with a second distinct `CardDefId`
     /// sharing the same `species_id` from hand. Both cards occupy `Zone::Stadium` and discard together.
+    pub setup_place_active: bool,
+    pub enter_only_via_effect: bool,
+    /// Alternative species accepted only for matching evolutions played from hand.
+    pub evolution_alias: Option<(u16, CardFilter)>,
     pub allow_turn_one_first_supporter: bool,
     pub is_combined_stadium: bool,
 }
@@ -631,11 +685,52 @@ impl CardDef {
             trainer_effect: None,
             trainer_program: None,
             trigger: None,
+            passive_when: None,
+            second_passive: None,
             passive: PassiveEffect::None,
             hand_bench_condition: None,
+            setup_place_active: false,
+            enter_only_via_effect: false,
+            evolution_alias: None,
             allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
         }
+    }
+
+    pub fn passives(&self) -> impl Iterator<Item = GatedPassive> {
+        std::iter::once(GatedPassive {
+            when: self.passive_when,
+            effect: self.passive,
+        })
+        .chain(self.second_passive)
+        .filter(|p| p.effect != PassiveEffect::None)
+    }
+
+    pub fn has_printed_ability(&self) -> bool {
+        self.supertype == Supertype::Creature
+            && (self.ability.is_some()
+                || self.passives().next().is_some()
+                || self.trigger.is_some()
+                || self.hand_bench_condition.is_some()
+                || self.setup_place_active
+                || self.evolution_alias.is_some()
+                || self.enter_only_via_effect)
+    }
+
+    pub fn matches_in(&self, spec: &MatchSpec, filter: CardFilter, source: Option<u16>) -> bool {
+        if let CardFilter::Pred(id) = filter {
+            spec.predicates
+                .card_pred(id)
+                .is_some_and(|p| p.matches(self))
+        } else {
+            self.matches_filter_from(filter, source)
+        }
+    }
+
+    pub fn can_start_active(&self) -> bool {
+        self.supertype == Supertype::Creature
+            && !self.enter_only_via_effect
+            && (self.is_basic_creature() || self.setup_place_active)
     }
 
     pub fn is_basic_creature(&self) -> bool {
@@ -648,6 +743,7 @@ impl CardDef {
 
     pub fn matches_filter_from(&self, filter: CardFilter, source_species: Option<u16>) -> bool {
         match filter {
+            CardFilter::Pred(_) => false, // Registry-backed predicates require matches_in.
             CardFilter::Any => true,
             CardFilter::AnyCreature => self.supertype == Supertype::Creature,
             CardFilter::BasicCreature { max_hp } => {
@@ -788,6 +884,8 @@ impl FormatConfig {
 /// Immutable match specification shared across states, workers, and replays.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchSpec {
+    pub predicates: crate::predicates::Predicates,
+    pub(crate) tracked_attacks: Vec<(CardDefId,u8)>,
     pub format: FormatConfig,
     pub card_defs: Vec<CardDef>,
     /// Compiled flat bytecode programs referenced by `ProgramId`.
@@ -817,6 +915,24 @@ impl MatchSpec {
         p0_deck: &[CardDefId],
         p1_deck: &[CardDefId],
     ) -> Result<Self, &'static str> {
+        Self::with_predicates(
+            format,
+            card_defs,
+            programs,
+            crate::predicates::Predicates::default(),
+            p0_deck,
+            p1_deck,
+        )
+    }
+
+    pub fn with_predicates(
+        format: FormatConfig,
+        card_defs: Vec<CardDef>,
+        programs: Vec<CompiledProgram>,
+        predicates: crate::predicates::Predicates,
+        p0_deck: &[CardDefId],
+        p1_deck: &[CardDefId],
+    ) -> Result<Self, &'static str> {
         let expected = format.deck_size_per_seat as usize;
         if expected == 0 || p0_deck.len() != expected || p1_deck.len() != expected {
             return Err("deck length does not match FormatConfig::deck_size_per_seat");
@@ -835,11 +951,13 @@ impl MatchSpec {
         }
 
         for program in &programs {
+            predicates.program(program)?;
             validate_program(program)?;
         }
 
         // Validate every admitted CardDef upfront.
         for (idx, def) in card_defs.iter().enumerate() {
+            predicates.definition(def)?;
             if def.id.0 as usize != idx {
                 return Err("CardDef::id must equal its dense index in card_defs");
             }
@@ -870,16 +988,104 @@ impl MatchSpec {
                 }
                 validate_simple_effect(ab.effect)?;
             }
-            if let PassiveEffect::ActiveDamageBoostWhileCondition { cond, .. } = def.passive {
-                validate_condition(cond)?;
+            for passive in def.passives() {
+                if let PassiveEffect::ActiveDamageBoostWhileCondition { cond, .. } = passive.effect
+                {
+                    validate_condition(cond)?;
+                    if matches!(
+                        cond,
+                        Condition::HasZoneMatching {
+                            zone: PickZone::Deck | PickZone::Hand,
+                            ..
+                        } | Condition::CanEvolutionSkip
+                    ) {
+                        return Err("continuous damage modifiers require public information");
+                    }
+                }
+                if matches!(passive.effect, PassiveEffect::ExpandedBenchIfTeraInPlay { limit } if limit > 8)
+                {
+                    return Err("expanded bench exceeds available slots");
+                }
                 if matches!(
-                    cond,
-                    Condition::HasZoneMatching {
-                        zone: PickZone::Deck | PickZone::Hand,
+                    passive.effect,
+                    PassiveEffect::LockAbilitiesByFilter {
+                        filter: BoardFilter::DamagedActiveWithMinEnergy(_)
+                    } | PassiveEffect::LockAbilitiesWhileActive {
+                        filter: BoardFilter::DamagedActiveWithMinEnergy(_),
                         ..
-                    } | Condition::CanEvolutionSkip
+                    }
                 ) {
-                    return Err("continuous damage modifiers require public information");
+                    return Err("ability lock filter cannot depend on energy count");
+                }
+
+                if let Some(cond) = passive.when {
+                    validate_condition(cond)?;
+                    if matches!(
+                        cond,
+                        Condition::HasZoneMatching {
+                            zone: PickZone::Deck | PickZone::Hand,
+                            ..
+                        } | Condition::CanEvolutionSkip
+                            | Condition::LastCountPositive
+                            | Condition::LastCountAtLeast(_)
+                            | Condition::HostExtraEnergyAtLeast(_)
+                    ) {
+                        return Err("passive gate requires an independent public condition");
+                    }
+                    if matches!(
+                        passive.effect,
+                        PassiveEffect::DisableAllToolsStadium
+                            | PassiveEffect::MaxHpModifierStadium { .. }
+                            | PassiveEffect::Stage2HpModifierStadium { .. }
+                            | PassiveEffect::MaxHpBonus { .. }
+                            | PassiveEffect::MaxHpBonusIfTrait { .. }
+                            | PassiveEffect::MaxHpBonusIfElement { .. }
+                    ) && matches!(cond, Condition::HostRemainingHpAtMost(_))
+                    {
+                        return Err("cyclic maximum HP gate");
+                    }
+                    if matches!(
+                        passive.effect,
+                        PassiveEffect::DisableAllToolsStadium
+                            | PassiveEffect::LockAbilitiesByFilter { .. }
+                            | PassiveEffect::LockAbilitiesWhileActive { .. }
+                            | PassiveEffect::BasicEnergyProvidesDouble(_)
+                    ) && !matches!(
+                        cond,
+                        Condition::HostIsActive
+                            | Condition::HostMovedToActiveThisTurn
+                            | Condition::HostHasElement(_)
+                            | Condition::HostHasSpecialCondition
+                            | Condition::HostHasCondition(_)
+                            | Condition::HostDamaged
+                            | Condition::HostDamageCountersAtLeast(_)
+                            | Condition::SupporterPlayedThisTurn { .. }
+                            | Condition::HandSize { .. }
+                            | Condition::HandSizesEqual
+                            | Condition::HandNonEmpty(_)
+                            | Condition::HandSizeBelow(_)
+                            | Condition::FirstTurnOnly
+                            | Condition::MorePrizesThanOpp
+                            | Condition::OppPrizesEqual(_)
+                            | Condition::OwnPrizesEqual(_)
+                            | Condition::OppPrizesAtMost(_)
+                            | Condition::StadiumInPlay
+                            | Condition::OppKoLastTurn
+                            | Condition::OppAttackDamageKoLastTurn
+                            | Condition::OppActiveHasSpecialCondition
+                            | Condition::OppActiveHasRuleBox
+                            | Condition::DeckNonEmpty(_)
+                    ) {
+                        return Err(
+                            "gated ability locks and energy providers require independent source resolution",
+                        );
+                    }
+                }
+                if matches!(
+                    passive.effect,
+                    PassiveEffect::CoinFlipSurviveKo { hp_left: 0 }
+                ) {
+                    return Err("survival HP must be positive");
                 }
             }
             if let Some(cond) = def.hand_bench_condition {
@@ -900,21 +1106,6 @@ impl MatchSpec {
                 ) {
                     return Err("hand_bench_condition must be a public predicate");
                 }
-            }
-            if matches!(def.passive, PassiveEffect::ExpandedBenchIfTeraInPlay { limit } if limit > 8)
-            {
-                return Err("expanded bench exceeds available slots");
-            }
-            if matches!(
-                def.passive,
-                PassiveEffect::LockAbilitiesByFilter {
-                    filter: BoardFilter::DamagedActiveWithMinEnergy(_)
-                } | PassiveEffect::LockAbilitiesWhileActive {
-                    filter: BoardFilter::DamagedActiveWithMinEnergy(_),
-                    ..
-                }
-            ) {
-                return Err("ability lock filter cannot depend on energy count");
             }
             if def.is_combined_stadium && def.trainer_kind != Some(TrainerKind::Stadium) {
                 return Err("is_combined_stadium requires TrainerKind::Stadium");
@@ -969,7 +1160,7 @@ impl MatchSpec {
             let def = card_defs
                 .get(def_id.0 as usize)
                 .ok_or("p0 deck references unknown CardDefId")?;
-            if def.is_basic_creature() {
+            if def.is_basic_creature() && !def.enter_only_via_effect {
                 p0_has_basic = true;
             }
             card_to_def[i] = def_id;
@@ -978,7 +1169,7 @@ impl MatchSpec {
             let def = card_defs
                 .get(def_id.0 as usize)
                 .ok_or("p1 deck references unknown CardDefId")?;
-            if def.is_basic_creature() {
+            if def.is_basic_creature() && !def.enter_only_via_effect {
                 p1_has_basic = true;
             }
             card_to_def[expected + i] = def_id;
@@ -986,7 +1177,57 @@ impl MatchSpec {
         if !p0_has_basic || !p1_has_basic {
             return Err("each deck must contain at least one Basic creature");
         }
+        let mut tracked_attacks = Vec::new();
+        let mut track = |cond| -> Result<(), &'static str> {
+            if let Condition::AttackUsedLastOwnTurn { def, slot }
+            | Condition::AttackUnusedLastOwnTurn { def, slot } = cond
+            {
+                if usize::from(slot) >= 2
+                    || card_defs
+                        .get(usize::from(def.0))
+                        .and_then(|d| d.attacks[usize::from(slot)])
+                        .is_none()
+                {
+                    return Err("unknown attack history reference");
+                }
+                tracked_attacks.push((def, slot));
+            }
+            Ok(())
+        };
+        for p in &programs {
+            for &c in p.preconditions.iter().chain(&p.any_preconditions) {
+                track(c)?;
+            }
+            for &ins in &p.instrs {
+                match ins {
+                    Instr::JumpIf { cond, .. } => track(cond)?,
+                    Instr::ChooseMode { mode_conds, .. } => {
+                        for c in mode_conds.into_iter().flatten() {
+                            track(c)?;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for d in &card_defs {
+            if let Some(c) = d.hand_bench_condition {
+                track(c)?;
+            }
+            for p in d.passives() {
+                if let Some(c) = p.when {
+                    track(c)?;
+                }
+                if let PassiveEffect::ActiveDamageBoostWhileCondition { cond, .. } = p.effect {
+                    track(cond)?;
+                }
+            }
+        }
+        tracked_attacks.sort_unstable();
+        tracked_attacks.dedup();
         Ok(Self {
+            tracked_attacks,
+            predicates,
             format,
             card_defs,
             programs,
@@ -1138,7 +1379,7 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                     PickDest::AttachToHost | PickDest::AttachToChosenActorSlots => {
                         if !matches!(
                             filter,
-                            CardFilter::AnyEnergy
+                            CardFilter::Pred(_) | CardFilter::AnyEnergy
                                 | CardFilter::BasicEnergy
                                 | CardFilter::BasicEnergyOfElement(_)
                                 | CardFilter::SpecialEnergy
@@ -1159,6 +1400,8 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                 scale: DamageScale::ZoneCount(RelSeat::Opponent, PickZone::Deck | PickZone::Hand, _),
                 ..
             }
+            | Instr::DrawUntilScaledHandSize {scale: DamageScale::ZoneCount(RelSeat::Opponent, PickZone::Deck | PickZone::Hand, _), ..}
+            | Instr::TargetedHits(crate::bytecode::TargetedHits {scale: DamageScale::ZoneCount(RelSeat::Opponent, PickZone::Deck | PickZone::Hand, _), ..})
             | Instr::DealScaledDamageOpts {
                 scale: DamageScale::ZoneCount(RelSeat::Opponent, PickZone::Deck | PickZone::Hand, _),
                 ..
@@ -1192,6 +1435,9 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                 if max == 0 || min > max {
                     return Err("invalid pick bounds");
                 }
+                if matches!(dest, PickDest::RevealInHand) && (zone_owner != RelSeat::Actor || src != PickZone::Hand)
+                    || matches!(dest, PickDest::AttachAllToOneChosenSlot(_)) && (zone_owner != RelSeat::Actor || src != PickZone::Deck)
+                { return Err("invalid source for joint selection"); }
                 if dest == PickDest::ActorTopDeckOrdered
                     && !reveal_public
                     && (filter != CardFilter::Any || distinct_elements || src == PickZone::Discard)
@@ -1217,10 +1463,14 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                     return Err("top-of-deck destination requires actor-owned source");
                 }
                 match dest {
-                    PickDest::ActorBench
+                    PickDest::ActorBenchAnyStage if !matches!(filter, CardFilter::Pred(_) | CardFilter::AnyCreature | CardFilter::StageCreature { .. }
+                        | CardFilter::EvolutionCreature | CardFilter::HasSpecies(_) | CardFilter::SameSpeciesAsSource) => {
+                        return Err("any-stage bench destination requires a creature filter");
+                    }
+                    PickDest::ActorBench | PickDest::ZoneOwnerBench
                         if !matches!(
                             filter,
-                            CardFilter::BasicCreature { .. }
+                            CardFilter::Pred(_) | CardFilter::BasicCreature { .. }
                                 | CardFilter::BasicCreatureOfElement { .. }
                                 | CardFilter::BasicCreatureWithTrait(_)
                                 | CardFilter::BasicCreatureMaxHpOfElement { .. }
@@ -1232,14 +1482,14 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                     {
                         return Err("bench destination requires a basic creature filter");
                     }
-                    PickDest::AttachToMatchingActorSlots(_)
+                    PickDest::AttachAllToOneChosenSlot(_) | PickDest::AttachToMatchingActorSlots(_)
                     | PickDest::AttachToChosenActorSlots
                     | PickDest::AttachToSelectedSlot
                     | PickDest::AttachToHost
                     | PickDest::SplitHandAndAttach
                         if !matches!(
                             filter,
-                            CardFilter::AnyEnergy
+                            CardFilter::Pred(_) | CardFilter::AnyEnergy
                                 | CardFilter::BasicEnergy
                                 | CardFilter::BasicEnergyOfElement(_)
                         ) =>
@@ -1252,14 +1502,14 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
             Instr::DiscardTools { min, max, .. } if min > max => {
                 return Err("invalid pick bounds");
             }
-            Instr::CopyBenchAttack { .. } | Instr::CopyOppActiveAttackIfTera if (states & OPEN) != 0 => {
+            Instr::CopyLastDiscardedAttack { .. } | Instr::CopyOppAttack { .. } | Instr::CopyBenchAttack { .. } | Instr::CopyOppActiveAttackIfTera if (states & OPEN) != 0 => {
                 return Err("CopyBenchAttack cannot run while opponent hand reveal is open");
             }
             Instr::DiscardOwnBoardEnergyFiltered { filter, min, max, .. } => {
                 if max == 0 || min > max {
                     return Err("invalid board energy discard bounds");
                 }
-                if !matches!(filter, CardFilter::AnyEnergy | CardFilter::BasicEnergy |
+                if !matches!(filter, CardFilter::Pred(_) | CardFilter::AnyEnergy | CardFilter::BasicEnergy |
                     CardFilter::BasicEnergyOfElement(_) | CardFilter::SpecialEnergy | CardFilter::EnergyProviding(_)) {
                     return Err("board energy discard requires an energy filter");
                 }
@@ -1276,7 +1526,7 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                 }
                 if !matches!(
                     filter,
-                    CardFilter::AnyEnergy
+                    CardFilter::Pred(_) | CardFilter::AnyEnergy
                         | CardFilter::BasicEnergy
                         | CardFilter::BasicEnergyOfElement(_)
                         | CardFilter::SpecialEnergy
@@ -1303,7 +1553,7 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                 }
                 if !matches!(
                     card_filter,
-                    CardFilter::AnyEnergy
+                    CardFilter::Pred(_) | CardFilter::AnyEnergy
                         | CardFilter::BasicEnergy
                         | CardFilter::BasicEnergyOfElement(_)
                         | CardFilter::SpecialEnergy
@@ -1314,6 +1564,7 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
             }
             Instr::BenchSnipeFiltered { max_targets: 0, .. }
             | Instr::BenchSnipeFiltered { damage: 0, .. }
+            | Instr::TargetedHits(crate::bytecode::TargetedHits { picks: 0, all_matching: false, .. })
             | Instr::AllocateOppDamage { picks: 0, .. }
             | Instr::AllocateOppDamage { damage_per_pick: 0, .. } => {
                 return Err("targeted damage requires positive damage and picks");
@@ -1349,6 +1600,10 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
             | Instr::DiscardOwnBoardEnergy { max: 0, .. }
             | Instr::MoveOppDamageCounters { max_counters: 0 }
             | Instr::DiscardTopDeck { count: 0, .. }
+            | Instr::DiscardTopDeckCountMatching { count: 0, .. }
+            | Instr::MoveEnergyBetween { max: 0, .. }
+            | Instr::BounceSlots { count: 0, .. }
+            | Instr::DiscardHandExactly { count: 0, .. }
             | Instr::DiscardRandomHand { count: 0, .. } => {
                 return Err("instruction count must be positive");
             }

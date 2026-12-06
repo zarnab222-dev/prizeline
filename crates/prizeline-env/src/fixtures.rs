@@ -26,6 +26,7 @@ pub const FX_SUPPORTER_GUST: CardDefId = CardDefId(13);
 
 const fn atk(cost: EnergyCost, base_damage: u16, effect: AttackEffect) -> Option<AttackDef> {
     Some(AttackDef {
+        usable_turn_one_going_first: false,
         cost,
         base_damage,
         effect,
@@ -47,6 +48,9 @@ const fn creature(
 ) -> CardDef {
     CardDef {
         hand_bench_condition: None,
+        setup_place_active: false,
+        enter_only_via_effect: false,
+        evolution_alias: None,
         allow_turn_one_first_supporter: false,
         is_combined_stadium: false,
         id,
@@ -75,6 +79,8 @@ const fn creature(
         trainer_effect: None,
         trainer_program: None,
         trigger: None,
+        passive_when: None,
+        second_passive: None,
         passive: PassiveEffect::None,
     }
 }
@@ -87,6 +93,9 @@ const fn trainer(
 ) -> CardDef {
     CardDef {
         hand_bench_condition: None,
+        setup_place_active: false,
+        enter_only_via_effect: false,
+        evolution_alias: None,
         allow_turn_one_first_supporter: false,
         is_combined_stadium: false,
         id,
@@ -115,6 +124,8 @@ const fn trainer(
         trainer_effect: effect,
         trainer_program: None,
         trigger: None,
+        passive_when: None,
+        second_passive: None,
         passive,
     }
 }
@@ -251,6 +262,7 @@ pub fn synthetic_card_defs() -> Vec<CardDef> {
 /// Standard-format synthetic pool.
 pub fn synthetic_card_pool() -> CardPool {
     CardPool {
+        predicates:Default::default(),
         format: FormatConfig::STANDARD_2026_02,
         card_defs: synthetic_card_defs(),
         programs: Vec::new(),

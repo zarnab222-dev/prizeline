@@ -1065,6 +1065,73 @@ impl ProgramBuilder {
         self.emit(Instr::HealBoard { seat, amount })
     }
 
+    pub fn draw_until_scaled_hand_size(&mut self, base: u8, scale: DamageScale) -> &mut Self {
+        self.emit(Instr::DrawUntilScaledHandSize { base, scale })
+    }
+    pub fn reveal_top_to_bench(
+        &mut self,
+        seat: RelSeat,
+        look: u8,
+        max: u8,
+        filter: CardFilter,
+    ) -> &mut Self {
+        self.emit(Instr::RevealTopToBench {
+            seat,
+            look,
+            max,
+            filter,
+        })
+    }
+    pub fn reveal_in_hand(&mut self, filter: CardFilter, min: u8, max: u8) -> &mut Self {
+        self.pick_from_zone(
+            RelSeat::Actor,
+            PickZone::Hand,
+            filter,
+            min,
+            max,
+            false,
+            PickDest::RevealInHand,
+            true,
+        )
+    }
+    pub fn attach_all_to_one_chosen_slot(
+        &mut self,
+        card: CardFilter,
+        max: u8,
+        host: BoardFilter,
+    ) -> &mut Self {
+        self.pick_from_zone(
+            RelSeat::Actor,
+            PickZone::Deck,
+            card,
+            0,
+            max,
+            false,
+            PickDest::AttachAllToOneChosenSlot(host),
+            true,
+        )
+    }
+    pub fn draw_until_board_count(&mut self, seat: RelSeat, filter: BoardFilter) -> &mut Self {
+        self.emit(Instr::DrawUntilBoardCount { seat, filter })
+    }
+
+    pub fn discard_top_deck_count_matching(
+        &mut self,
+        seat: RelSeat,
+        count: u8,
+        filter: CardFilter,
+    ) -> &mut Self {
+        self.emit(Instr::DiscardTopDeckCountMatching {
+            seat,
+            count,
+            filter,
+        })
+    }
+
+    pub fn discard_hand_exactly(&mut self, seat: RelSeat, count: u8) -> &mut Self {
+        self.emit(Instr::DiscardHandExactly { seat, count })
+    }
+
     pub fn discard_hand_down_to(&mut self, seat: RelSeat, target_size: u8) -> &mut Self {
         self.emit(Instr::DiscardHandDownTo { seat, target_size })
     }
@@ -1129,6 +1196,105 @@ impl ProgramBuilder {
             max_hosts,
             active_condition,
         })
+    }
+
+    pub fn swap_host_with_deck_card(&mut self, filter: CardFilter) -> &mut Self {
+        self.emit(Instr::SwapHostWithDeckCard { filter })
+    }
+
+    pub fn act_on_attacker(
+        &mut self,
+        action: prizeline_core::bytecode::AttackerAction,
+    ) -> &mut Self {
+        self.emit(Instr::ActOnAttacker { action })
+    }
+
+    pub fn slot_op(
+        &mut self,
+        target: prizeline_core::bytecode::SlotTarget,
+        action: prizeline_core::bytecode::SlotAction,
+    ) -> &mut Self {
+        self.emit(Instr::SlotOp { target, action })
+    }
+
+    pub fn bounce_slots(
+        &mut self,
+        seat: RelSeat,
+        filter: BoardFilter,
+        count: u8,
+        all_except_chosen: bool,
+        to_deck: bool,
+    ) -> &mut Self {
+        self.emit(Instr::BounceSlots {
+            seat,
+            filter,
+            count,
+            all_except_chosen,
+            to_deck,
+        })
+    }
+
+    pub fn search_evolution(
+        &mut self,
+        target: BoardFilter,
+        card: CardFilter,
+        ignore_timing: bool,
+        chain_stage2: bool,
+    ) -> &mut Self {
+        self.emit(Instr::SearchEvolution {
+            target,
+            card,
+            ignore_timing,
+            chain_stage2,
+        })
+    }
+
+    pub fn move_energy_between(
+        &mut self,
+        src: BoardFilter,
+        dst: BoardFilter,
+        energy: CardFilter,
+        max: u8,
+    ) -> &mut Self {
+        self.emit(Instr::MoveEnergyBetween {
+            src,
+            dst,
+            energy,
+            max,
+        })
+    }
+
+    pub fn targeted_hits(&mut self, hits: prizeline_core::bytecode::TargetedHits) -> &mut Self {
+        self.emit(Instr::TargetedHits(hits))
+    }
+
+    pub fn apply_slot_lock(
+        &mut self,
+        target: prizeline_core::bytecode::SlotTarget,
+        kind: HostLockKind,
+        turns_ahead: u8,
+    ) -> &mut Self {
+        self.emit(Instr::ApplySlotLock {
+            target,
+            kind,
+            turns_ahead,
+        })
+    }
+
+    pub fn copy_opp_attack(&mut self, filter: BoardFilter) -> &mut Self {
+        self.emit(Instr::CopyOppAttack { filter })
+    }
+
+    pub fn copy_last_discarded_attack(&mut self, filter: CardFilter) -> &mut Self {
+        self.emit(Instr::CopyLastDiscardedAttack { filter })
+    }
+
+    pub fn guess_hidden_stat(&mut self) -> &mut Self {
+        self.emit(Instr::GuessHiddenStat)
+    }
+
+    pub fn search_deck_triple_to_hand(&mut self, filters: [CardFilter; 3]) -> &mut Self {
+        self.emit(Instr::SearchDeckTripleToHand { filters })
     }
 
     pub fn search_deck_pair_to_hand(&mut self, first: CardFilter, second: CardFilter) -> &mut Self {
@@ -1378,6 +1544,15 @@ impl ProgramBuilder {
         let prog = self.build_unverified()?;
         verify_program(&prog)?;
         Ok(prog)
+    }
+
+    pub fn build_with_predicates(
+        &mut self,
+        predicates: &prizeline_core::predicates::Predicates,
+    ) -> Result<CompiledProgram, BuildError> {
+        let p = self.build_unverified()?;
+        crate::verify_program_with_predicates(&p, predicates)?;
+        Ok(p)
     }
 
     fn record_error(&mut self, err: BuildError) {

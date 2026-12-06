@@ -73,6 +73,7 @@ impl std::error::Error for Worlds2026Error {}
 /// Fully compiled, verified Worlds 2026 card pool.
 #[derive(Debug, Clone)]
 pub struct CompiledCardPool {
+    pub predicates: prizeline_core::predicates::Predicates,
     /// Dense `CardDef`s; `card_defs[i].id == CardDefId(i)` mirrors `V01_WORLDS_2026_CARDS[i]`.
     pub card_defs: Vec<CardDef>,
     /// Verified bytecode programs referenced by `ProgramId`.
@@ -118,10 +119,11 @@ pub fn try_build_worlds_2026_match_spec() -> Result<(MatchSpec, OpSaturationRepo
         .map_err(Worlds2026Error::Decklist)?;
     let p0 = resolved_deck_def_ids(&hedrick);
     let p1 = resolved_deck_def_ids(&cassiraga);
-    let spec = MatchSpec::with_programs(
+    let spec = MatchSpec::with_predicates(
         FormatConfig::STANDARD_2026_02,
         pool.card_defs,
         pool.programs,
+        pool.predicates,
         &p0,
         &p1,
     )
@@ -760,6 +762,17 @@ fn render_cost(cost: &EnergyCost) -> String {
 
 fn render_passive(p: PassiveEffect) -> Option<String> {
     match p {
+        PassiveEffect::AttackCostModifier { colorless_delta, any_type_reduction, .. } => return Some(format!("Modify attack costs by {colorless_delta} Colorless and reduce them by {any_type_reduction} Energy.")),
+        PassiveEffect::AttackCostOverride { attack_slot, .. } => return Some(format!("Replace the cost of attack {}.",attack_slot+1)),
+        PassiveEffect::ReducePrizeTakenForFilter { .. } => return Some("Reduce the award for a matching knockout.".into()),
+        PassiveEffect::CoinFlipPreventAttackDamage => return Some("Flip a coin to prevent incoming attack damage.".into()),
+        PassiveEffect::CoinFlipSurviveKo { hp_left } => return Some(format!("Flip a coin to survive lethal attack damage with {hp_left} HP.")),
+        PassiveEffect::MaxHpModifierStadium { filter, delta } => return Some(format!("Modify maximum HP of {} by {delta}.", prizeline_dsl::render_board_filter(filter))),
+        PassiveEffect::PreventBenchDamageAndEffectsToSelf => Some("Protect this creature from opposing attack damage and effects while Benched."),
+        PassiveEffect::IncreaseOppActiveRetreatWhileInPlay { amount } => return Some(format!("Increase the opposing Active's retreat cost by {amount}.")),
+        PassiveEffect::CanUseOwnBenchAttacks => Some("This creature can use attacks printed on your Benched creatures."),
+        PassiveEffect::EvolveIgnoringTimingWhileActive => Some("This creature may evolve immediately while Active."),
+        PassiveEffect::RequireRelativeBoardCountToAttack { seat, filter, min } => return Some(format!("Attacking requires at least {min} matching {} on the {seat:?} board.", prizeline_dsl::render_board_filter(filter))),
         PassiveEffect::ZeroRetreatIfNoEnergy => Some("This host retreats for free while it has no attached Energy."),
         PassiveEffect::DamageReductionFromAttacks { amount } => return Some(format!("Reduce attack damage to this host by {amount}.")),
         PassiveEffect::DamageBoostForBoardFilter { filter, amount, non_stacking, both_players } => return Some(format!("{} matching {} deal {amount} extra damage to the opposing Active.{}",
@@ -838,6 +851,10 @@ const fn render_trigger_kind(kind: TriggerKind) -> &'static str {
         TriggerKind::OnBasicNonDarknessBenchedDuringTurn => {
             "whenever a player puts a non-Darkness Basic creature onto their Bench during their turn, targeting it"
         }
+        TriggerKind::OnMoveActiveToBench => "when moved from Active to your Bench during your turn",
+        TriggerKind::OnOwnerEndOfTurn => "at the end of your turn",
+        TriggerKind::OnHostKnockedOutByOppAttack => "when the host is knocked out by damage from an opposing attack",
+        TriggerKind::OnOwnerAttachEnergyFromHand => "when you attach Energy from your hand",
         TriggerKind::OnMoveBenchToActive => "when moved from your Bench to Active during your turn",
         TriggerKind::OnActiveDamagedByOppAttack => {
             "when the Active host is damaged by an opponent's attack"
@@ -981,8 +998,13 @@ pub fn render_card_text(
             program_text(programs, Some(tr.program))
         ));
     }
-    if let Some(p) = render_passive(def.passive) {
-        lines.push(p);
+    for passive in def.passives() {
+        if let Some(text) = render_passive(passive.effect) {
+            lines.push(match passive.when {
+                Some(cond) => format!("When {}. {text}", prizeline_dsl::render_condition(cond)),
+                None => text,
+            });
+        }
     }
     // Structural cross-check: stats in text come from `def`, which mirrors `entry`.
     debug_assert_eq!(entry.hp, def.hp);

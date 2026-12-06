@@ -357,6 +357,9 @@ semantic_fields! {
     SelectContextCard => F5Id, F5IdValid;
     PromptRemainingEnergyUnits => F5Num, F5NumValid;
     PromptRemainingEnergyCards => F5Num, F5NumValid;
+    PromptAnnouncedSpecies => F5Num, F5NumValid;
+    PromptHitCoin => F5Num, F5NumValid;
+    PromptSealedRounds => F5Num, F5NumValid;
 }
 
 /// `zone` column codes for `f1a/f1b/f2` rows.
@@ -453,7 +456,7 @@ pub struct PromptCode {
 }
 
 /// Number of `PromptKind` discriminants (`0..=19`).
-pub const PROMPT_KIND_COUNT: usize = 20;
+pub const PROMPT_KIND_COUNT: usize = PromptKind::ChooseTrigger as usize + 1;
 
 /// Per-`Element` energy-provision bit columns (bit `e` of `CardObsMeta::energy_provides`).
 pub const ENERGY_PROVIDES_FIELDS: [SemanticField; prizeline_core::Element::COUNT] = [
@@ -533,6 +536,9 @@ impl SchemaDescriptor {
             let col = match field {
                 SemanticField::PromptRemainingEnergyUnits => 0,
                 SemanticField::PromptRemainingEnergyCards => 1,
+                SemanticField::PromptAnnouncedSpecies => 2,
+                SemanticField::PromptHitCoin => 3,
+                SemanticField::PromptSealedRounds => 4,
                 _ => {
                     let col = next_col[arr as usize];
                     next_col[arr as usize] += 1;
@@ -598,6 +604,13 @@ impl SchemaDescriptor {
         set(PromptKind::VmChooseCardDef, 4, selection_contexts.attach_card);
         set(PromptKind::VmChooseCount, 9, selection_contexts.damage_counter.1);
         set(PromptKind::VmConfirmTrigger, 7, 18);
+        set(PromptKind::DiscardExcessBench, 3, selection_contexts.switch);
+        set(
+            PromptKind::ChooseEndEffect,
+            4,
+            selection_contexts.attach_card,
+        );
+        set(PromptKind::ChooseTrigger, 4, selection_contexts.attach_card);
 
         let col = |f: SemanticField| {
             field_slots

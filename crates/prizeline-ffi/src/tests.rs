@@ -517,6 +517,21 @@ fn synchronous_pool_search_and_live_root() {
             prizeline_search_begin_live_main_with_history(search, 9, &snap, &history, &mut node),
             0
         );
+        let supporter_snap = PrizelineLiveMainSnapshotC {
+            supporter_played: 1,
+            ..snap
+        };
+        assert_eq!(
+            prizeline_search_begin_live_main_with_turn_history(
+                search,
+                9,
+                &supporter_snap,
+                &history,
+                1 << 29,
+                &mut node
+            ),
+            0
+        );
         SEARCH
             .with(search, |s| {
                 use prizeline_core::{Seat, SettledMainHistory};
@@ -524,6 +539,7 @@ fn synchronous_pool_search_and_live_root() {
                 assert_eq!(
                     state.settled_main_history(),
                     SettledMainHistory {
+                        played_supporter_traits: 1 << 29,
                         ko_traits: [3, 1 << 31],
                         ko_attack_traits: [1, 0],
                         ko_by_attack: [true, false],
@@ -536,7 +552,8 @@ fn synchronous_pool_search_and_live_root() {
                 assert_eq!(state.slot_ability_used_mask(18), None);
                 assert_eq!(
                     state.seat_flags(Seat::P0),
-                    prizeline_core::state::SEAT_FLAG_KO_DURING_OPP_LAST_TURN
+                    prizeline_core::state::SEAT_FLAG_SUPPORTER_PLAYED
+                        | prizeline_core::state::SEAT_FLAG_KO_DURING_OPP_LAST_TURN
                         | prizeline_core::state::PRIZE_REDUCTION_USED
                 );
                 assert_eq!(

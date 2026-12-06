@@ -146,6 +146,7 @@ struct Body {
     damage: u16,
     entered: u16,
     used: u8,
+    moved_to_active_this_turn: bool,
     cant_evolve_this_turn: bool,
 }
 #[derive(Default)]
@@ -172,8 +173,10 @@ fn live_main(
     ctx: u32,
     snap: PrizelineLiveMainSnapshotC,
     extra: PrizelineLiveMainHistoryC,
+    played_supporter_traits: u32,
 ) -> Result<i64> {
     let history = SettledMainHistory {
+        played_supporter_traits,
         ko_traits: extra.ko_traits,
         ko_attack_traits: extra.ko_attack_traits,
         ko_by_attack: [
@@ -249,10 +252,11 @@ fn live_main(
             b.damage = damages[i]
                 .try_into()
                 .map_err(|_| invalid("invalid damage"))?;
-            if !(0..=3).contains(&appear[i]) {
+            if !(0..=7).contains(&appear[i]) {
                 return Err(invalid("invalid appear flag"));
             }
             b.entered = if (appear[i] & 1) != 0 { turn } else { turn - 1 };
+            b.moved_to_active_this_turn = (appear[i] & 4) != 0;
             b.cant_evolve_this_turn = (appear[i] & 2) != 0;
             b.used = u8::try_from(used[i])
                 .ok()
@@ -298,6 +302,7 @@ fn live_main(
             special_conditions: 0,
             turn_entered: b.entered,
             ability_used_mask: b.used,
+            moved_to_active_this_turn: b.moved_to_active_this_turn,
             cant_evolve_this_turn: b.cant_evolve_this_turn,
         }
     });
@@ -402,7 +407,7 @@ pub unsafe extern "C" fn prizeline_search_begin_live_main(
     snap: *const PrizelineLiveMainSnapshotC,
     out: *mut i64,
 ) -> i32 {
-    unsafe { begin_live_root(search, ctx, snap, None, out) }
+    unsafe { begin_live_root(search, ctx, snap, None, 0, out) }
 }
 
 /// Import a live position with the public KO history and named ability usage for both seats.
@@ -416,7 +421,31 @@ pub unsafe extern "C" fn prizeline_search_begin_live_main_with_history(
     history: *const PrizelineLiveMainHistoryC,
     out: *mut i64,
 ) -> i32 {
-    unsafe { begin_live_root(search, ctx, snap, Some(history), out) }
+    unsafe { begin_live_root(search, ctx, snap, Some(history), 0, out) }
+}
+
+/// Import a settled position including the public traits of the supporter played this turn.
+/// # Safety
+/// All buffers must satisfy the crate-level allocation and access contract.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prizeline_search_begin_live_main_with_turn_history(
+    search: *mut c_void,
+    ctx: u32,
+    snap: *const PrizelineLiveMainSnapshotC,
+    history: *const PrizelineLiveMainHistoryC,
+    played_supporter_traits: u32,
+    out: *mut i64,
+) -> i32 {
+    unsafe {
+        begin_live_root(
+            search,
+            ctx,
+            snap,
+            Some(history),
+            played_supporter_traits,
+            out,
+        )
+    }
 }
 
 unsafe fn begin_live_root(
@@ -424,6 +453,7 @@ unsafe fn begin_live_root(
     ctx: u32,
     snap: *const PrizelineLiveMainSnapshotC,
     history: Option<*const PrizelineLiveMainHistoryC>,
+    played_supporter_traits: u32,
     out: *mut i64,
 ) -> i32 {
     unsafe {
@@ -432,7 +462,7 @@ unsafe fn begin_live_root(
                 let out = g.output(out, 1)?;
                 let snap = g.one(snap)?;
                 let extra = history.map(|p| g.one(p)).transpose()?.unwrap_or_default();
-                out.set(live_main(g, s, ctx, snap, extra)?)
+                out.set(live_main(g, s, ctx, snap, extra,played_supporter_traits)?)
             })
         })
     }

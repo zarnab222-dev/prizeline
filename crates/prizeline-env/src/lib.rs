@@ -72,6 +72,7 @@ impl std::error::Error for EnvError {}
 /// Admitted card definitions + programs + format shared by every match.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardPool {
+    pub predicates: prizeline_core::predicates::Predicates,
     pub format: FormatConfig,
     pub card_defs: Vec<CardDef>,
     pub programs: Vec<CompiledProgram>,
@@ -96,10 +97,11 @@ impl CardPool {
             return Err(EnvError::UnsupportedCard { def_id: bad });
         }
         let ids: Vec<CardDefId> = decks_def.iter().map(|&d| CardDefId(d)).collect();
-        MatchSpec::with_programs(
+        MatchSpec::with_predicates(
             self.format,
             self.card_defs.clone(),
             self.programs.clone(),
+            self.predicates.clone(),
             &ids[..per_seat],
             &ids[per_seat..],
         )

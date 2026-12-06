@@ -449,6 +449,7 @@ fn f4_confirm_trigger_uses_yes_no_types_and_reports_effect_source() {
 fn remaining_damage_counters_come_from_engine_prompt_state() {
     let mut pool = synthetic_card_pool();
     pool.card_defs[FX_BASIC_FIRE.0 as usize].attacks[1] = Some(prizeline_core::AttackDef {
+        usable_turn_one_going_first: false,
         cost: prizeline_core::EnergyCost::colorless(0),
         base_damage: 0,
         effect: AttackEffect::DistributeBenchCounters { counters: 3 },
@@ -675,5 +676,60 @@ fn final_r6_env_obs_distinguishes_pending_ordered_top_picks_in_both_modes() {
             ids(&ob),
             "actor F1a card order must distinguish [A, B] vs [B, A] in {mode:?}"
         );
+    }
+}
+
+#[test]
+fn guess_rows_include_intentional_miss_and_only_announce_species() {
+    let mut pool = synthetic_card_pool();
+    for def in &mut pool.card_defs {
+        if def.supertype == prizeline_core::Supertype::Creature {
+            def.hp = 100;
+        }
+    }
+    pool.card_defs[usize::from(FX_ITEM_COIN_DISCARD.0)].trainer_program = Some(ProgramId(0));
+    pool.programs.push(CompiledProgram::from_instrs(
+        vec![],
+        vec![Instr::GuessHiddenStat, Instr::Halt],
+    ));
+    let layout = Layout {
+        slots: vec![
+            (0, FX_BASIC_FIRE, vec![], vec![], 0),
+            (9, FX_BASIC_WATER, vec![], vec![], 0),
+        ],
+        stadium: None,
+        hand0: vec![FX_ITEM_COIN_DISCARD, FX_BASIC_FIRE],
+    };
+    let (spec, mut st, ext) = world(&pool, &layout);
+    st.apply_action(
+        &spec,
+        Action::PlayTrainer {
+            def_id: FX_ITEM_COIN_DISCARD,
+        },
+    )
+    .unwrap();
+    st.apply_action(
+        &spec,
+        Action::ChooseCardDef {
+            def_id: FX_BASIC_FIRE,
+        },
+    )
+    .unwrap();
+    let p = packer(&pool, ObsMode::NativePlayerView);
+    let obs = encode(&p, &spec, &st, &ext);
+    assert_eq!(obs.counts[Family::F4 as usize], 2);
+    assert_eq!([0, 1].map(|i| cell(&p, &obs, S::F4Number, i)), [0., 100.]);
+    assert_eq!(
+        cell(&p, &obs, S::PromptAnnouncedSpecies, 8),
+        f64::from(spec.def(FX_BASIC_FIRE).species_id)
+    );
+    assert!(
+        st.visible_card_refs(&spec, Seat::P1, &ext)
+            .own_guess_card
+            .is_none()
+    );
+    for seed in 0..8 {
+        let sampled = st.clone_with_permuted_hidden(&spec, Seat::P1, seed);
+        assert_eq!(obs, encode(&p, &spec, &sampled, &ext));
     }
 }

@@ -39,6 +39,7 @@ struct OracleSlot {
     lethal_attack_damage: bool,
     special_conditions: u8,
     turn_entered: u16,
+    moved_to_active_this_turn: bool,
     ability_used: bool,
 }
 
@@ -652,7 +653,8 @@ impl ReferenceOracle {
                         turn_entered: 0,
                         ability_used_mask: 0,
                         pending_effect_ko: false,
-                        cant_evolve_this_turn: false,
+                        moved_to_active_this_turn: false,
+                    cant_evolve_this_turn: false,
                     });
                     continue;
                 }
@@ -672,6 +674,7 @@ impl ReferenceOracle {
                     turn_entered: s.turn_entered,
                     ability_used_mask: u8::from(s.ability_used),
                     pending_effect_ko: false,
+                    moved_to_active_this_turn: s.moved_to_active_this_turn,
                     cant_evolve_this_turn: false,
                 });
             }
@@ -735,7 +738,11 @@ impl ReferenceOracle {
             own_pending_top: Vec::new(),
             own_deck_known_bottom_groups: self.deck_known_bottom_groups(viewer, viewer),
             own_pending_bottom: Vec::new(),
+            pending_hit:None, pending_end_effects:vec![],slot_locks_and_attack_history:vec![],
             own_selected_search_card: None,
+            group_selection: vec![], group_rounds_left: None,
+            announced_species: None,
+            own_guess_card: None,
             known_prizes: Default::default(),
             mixed_prize_groups: Default::default(),
             known_prize_groups: Default::default(),
@@ -949,6 +956,7 @@ impl ReferenceOracle {
                     } => {
                         if let Action::ChooseSlot { slot } = action {
                             self.board.swap(active_slot(c), slot as usize);
+                            self.board[active_slot(c)].as_mut().unwrap().moved_to_active_this_turn = true;
                             mask &= !(1 << (c as u8));
                             self.resume_promotions(spec, mask, first, resume);
                         }
@@ -961,6 +969,7 @@ impl ReferenceOracle {
                                 a.special_conditions = 0;
                             }
                             self.board.swap(opp_act, slot as usize);
+                            self.board[opp_act].as_mut().unwrap().moved_to_active_this_turn = true;
                         }
                         self.enter_main();
                     }
@@ -971,6 +980,7 @@ impl ReferenceOracle {
                                 a.special_conditions = 0;
                             }
                             self.board.swap(act, slot as usize);
+                            self.board[act].as_mut().unwrap().moved_to_active_this_turn = true;
                         }
                         self.finish_attack(spec);
                     }
@@ -1241,6 +1251,7 @@ impl ReferenceOracle {
         }
         self.board[act].as_mut().unwrap().special_conditions = 0;
         self.board.swap(act, bench_slot as usize);
+        self.board[act].as_mut().unwrap().moved_to_active_this_turn = true;
         self.flags[seat as usize] |= SEAT_FLAG_RETREATED;
         self.enter_main();
     }
@@ -1721,6 +1732,9 @@ impl ReferenceOracle {
             self.prompt_kind = PromptKind::None;
             return;
         }
+        for body in self.board.iter_mut().flatten() {
+            body.moved_to_active_this_turn = false;
+        }
         self.turn += 1;
         self.active_seat = next;
         self.chooser = next;
@@ -1866,6 +1880,7 @@ impl OracleSlot {
             lethal_attack_damage: false,
             special_conditions: 0,
             turn_entered,
+            moved_to_active_this_turn: false,
             ability_used: false,
         }
     }

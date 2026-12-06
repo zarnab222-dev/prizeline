@@ -43,6 +43,9 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
     vec![
         CardDef {
             hand_bench_condition: None,
+            setup_place_active: false,
+            enter_only_via_effect: false,
+            evolution_alias: None,
             allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: SPARKLING,
@@ -68,6 +71,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             energy_amount: 0,
             attacks: [
                 Some(AttackDef {
+                    usable_turn_one_going_first: false,
                     cost: EnergyCost::single(Element::Lightning, 1, 0),
                     base_damage: 20,
                     effect: AttackEffect::CoinFlipBonusDamage { bonus_damage: 20 },
@@ -79,10 +83,15 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             trainer_effect: None,
             trainer_program: None,
             trigger: None,
+            passive_when: None,
+            second_passive: None,
             passive: PassiveEffect::None,
         },
         CardDef {
             hand_bench_condition: None,
+            setup_place_active: false,
+            enter_only_via_effect: false,
+            evolution_alias: None,
             allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: VOLTCREST,
@@ -108,6 +117,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             energy_amount: 0,
             attacks: [
                 Some(AttackDef {
+                    usable_turn_one_going_first: false,
                     cost: EnergyCost::single(Element::Lightning, 1, 1),
                     base_damage: 60,
                     effect: AttackEffect::DistributeBenchCounters { counters: 2 },
@@ -126,10 +136,15 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             trainer_effect: None,
             trainer_program: None,
             trigger: None,
+            passive_when: None,
+            second_passive: None,
             passive: PassiveEffect::None,
         },
         CardDef {
             hand_bench_condition: None,
+            setup_place_active: false,
+            enter_only_via_effect: false,
+            evolution_alias: None,
             allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: TIDECUB,
@@ -155,12 +170,14 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             energy_amount: 0,
             attacks: [
                 Some(AttackDef {
+                    usable_turn_one_going_first: false,
                     cost: EnergyCost::single(Element::Water, 1, 0),
                     base_damage: 0,
                     effect: AttackEffect::BenchSnipe { damage: 30 },
                     program: None,
                 }),
                 Some(AttackDef {
+                    usable_turn_one_going_first: false,
                     cost: EnergyCost::single(Element::Water, 1, 1),
                     base_damage: 50,
                     effect: AttackEffect::ConfuseOpponentActive,
@@ -171,10 +188,15 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             trainer_effect: None,
             trainer_program: None,
             trigger: None,
+            passive_when: None,
+            second_passive: None,
             passive: PassiveEffect::None,
         },
         CardDef {
             hand_bench_condition: None,
+            setup_place_active: false,
+            enter_only_via_effect: false,
+            evolution_alias: None,
             allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: GALEWING,
@@ -200,6 +222,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             energy_amount: 0,
             attacks: [
                 Some(AttackDef {
+                    usable_turn_one_going_first: false,
                     cost: EnergyCost::FREE,
                     base_damage: 10,
                     effect: AttackEffect::LockOpponentItemsNextTurn,
@@ -211,10 +234,15 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             trainer_effect: None,
             trainer_program: None,
             trigger: None,
+            passive_when: None,
+            second_passive: None,
             passive: PassiveEffect::None,
         },
         CardDef {
             hand_bench_condition: None,
+            setup_place_active: false,
+            enter_only_via_effect: false,
+            evolution_alias: None,
             allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: IRONVEIL,
@@ -240,6 +268,7 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             energy_amount: 0,
             attacks: [
                 Some(AttackDef {
+                    usable_turn_one_going_first: false,
                     cost: EnergyCost::colorless(1),
                     base_damage: 20,
                     effect: AttackEffect::SwitchSelfWithBench,
@@ -251,10 +280,15 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             trainer_effect: None,
             trainer_program: None,
             trigger: None,
+            passive_when: None,
+            second_passive: None,
             passive: PassiveEffect::PreventBenchAttackDamageNonRuleBox,
         },
         CardDef {
             hand_bench_condition: None,
+            setup_place_active: false,
+            enter_only_via_effect: false,
+            evolution_alias: None,
             allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: FIELD_PULSE,
@@ -283,10 +317,15 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             trainer_effect: Some(SimpleEffect::Draw { count: 2 }),
             trainer_program: None,
             trigger: None,
+            passive_when: None,
+            second_passive: None,
             passive: PassiveEffect::None,
         },
         CardDef {
             hand_bench_condition: None,
+            setup_place_active: false,
+            enter_only_via_effect: false,
+            evolution_alias: None,
             allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: QUICK_SCOUT,
@@ -320,10 +359,15 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             }),
             trainer_program: None,
             trigger: None,
+            passive_when: None,
+            second_passive: None,
             passive: PassiveEffect::None,
         },
         CardDef {
             hand_bench_condition: None,
+            setup_place_active: false,
+            enter_only_via_effect: false,
+            evolution_alias: None,
             allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: GUST_COMMAND,
@@ -352,10 +396,15 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             trainer_effect: Some(SimpleEffect::SwitchOpponentActive),
             trainer_program: None,
             trigger: None,
+            passive_when: None,
+            second_passive: None,
             passive: PassiveEffect::None,
         },
         CardDef {
             hand_bench_condition: None,
+            setup_place_active: false,
+            enter_only_via_effect: false,
+            evolution_alias: None,
             allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: CRUSHER_FLIP,
@@ -384,10 +433,15 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             trainer_effect: Some(SimpleEffect::CoinFlipDiscardOppEnergy),
             trainer_program: None,
             trigger: None,
+            passive_when: None,
+            second_passive: None,
             passive: PassiveEffect::None,
         },
         CardDef {
             hand_bench_condition: None,
+            setup_place_active: false,
+            enter_only_via_effect: false,
+            evolution_alias: None,
             allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: FEATHER_STRAP,
@@ -416,10 +470,15 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             trainer_effect: None,
             trainer_program: None,
             trigger: None,
+            passive_when: None,
+            second_passive: None,
             passive: PassiveEffect::RetreatCostReduction { amount: 1 },
         },
         CardDef {
             hand_bench_condition: None,
+            setup_place_active: false,
+            enter_only_via_effect: false,
+            evolution_alias: None,
             allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: WARD_SANCTUM,
@@ -448,6 +507,8 @@ pub fn tier_0a_card_defs() -> Vec<CardDef> {
             trainer_effect: None,
             trainer_program: None,
             trigger: None,
+            passive_when: None,
+            second_passive: None,
             passive: PassiveEffect::PreventBenchCountersStadium,
         },
         CardDef::basic_energy(VOLT_ENERGY, 12, Element::Lightning),
@@ -729,6 +790,9 @@ mod tests {
         let defs = vec![
             CardDef {
                 hand_bench_condition: None,
+                setup_place_active: false,
+                enter_only_via_effect: false,
+                evolution_alias: None,
                 allow_turn_one_first_supporter: false,
                 is_combined_stadium: false,
                 id: CardDefId(0),
@@ -757,11 +821,16 @@ mod tests {
                 trainer_effect: None,
                 trainer_program: None,
             trigger: None,
+            passive_when: None,
+            second_passive: None,
             passive: PassiveEffect::None,
             },
             CardDef::basic_energy(CardDefId(1), 2, Element::Fire),
             CardDef {
                 hand_bench_condition: None,
+                setup_place_active: false,
+                enter_only_via_effect: false,
+                evolution_alias: None,
                 allow_turn_one_first_supporter: false,
                 is_combined_stadium: false,
                 id: CardDefId(2),
@@ -790,6 +859,8 @@ mod tests {
                 trainer_effect: Some(SimpleEffect::Draw { count: 25 }),
                 trainer_program: None,
             trigger: None,
+            passive_when: None,
+            second_passive: None,
             passive: PassiveEffect::None,
             },
         ];
@@ -840,6 +911,9 @@ mod tests {
         let defs = vec![
             CardDef {
                 hand_bench_condition: None,
+                setup_place_active: false,
+                enter_only_via_effect: false,
+                evolution_alias: None,
                 allow_turn_one_first_supporter: false,
                 is_combined_stadium: false,
                 id: CardDefId(0),
@@ -868,11 +942,16 @@ mod tests {
                 trainer_effect: None,
                 trainer_program: None,
             trigger: None,
+            passive_when: None,
+            second_passive: None,
             passive: PassiveEffect::None,
             },
             // CardDefId(1): Double Colorless Energy (provides 2 units)
             CardDef {
                 hand_bench_condition: None,
+                setup_place_active: false,
+                enter_only_via_effect: false,
+                evolution_alias: None,
                 allow_turn_one_first_supporter: false,
                 is_combined_stadium: false,
                 id: CardDefId(1),
@@ -901,6 +980,8 @@ mod tests {
                 trainer_effect: None,
                 trainer_program: None,
             trigger: None,
+            passive_when: None,
+            second_passive: None,
             passive: PassiveEffect::None,
             },
             CardDef::basic_energy(CardDefId(2), 3, Element::Fire),
@@ -1034,6 +1115,9 @@ mod tests {
         let defs = vec![
             CardDef {
                 hand_bench_condition: None,
+                setup_place_active: false,
+                enter_only_via_effect: false,
+                evolution_alias: None,
                 allow_turn_one_first_supporter: false,
                 is_combined_stadium: false,
                 id: CardDefId(0),
@@ -1059,6 +1143,7 @@ mod tests {
                 energy_amount: 0,
                 attacks: [
                     Some(AttackDef {
+                        usable_turn_one_going_first: false,
                         cost: EnergyCost::FREE,
                         base_damage: 60,
                         effect: AttackEffect::None,
@@ -1070,11 +1155,16 @@ mod tests {
                 trainer_effect: None,
                 trainer_program: None,
             trigger: None,
+            passive_when: None,
+            second_passive: None,
             passive: PassiveEffect::None,
             },
             // Stage 1 with LOWER HP (50) than damaged Basic (60 damage)!
             CardDef {
                 hand_bench_condition: None,
+                setup_place_active: false,
+                enter_only_via_effect: false,
+                evolution_alias: None,
                 allow_turn_one_first_supporter: false,
                 is_combined_stadium: false,
                 id: CardDefId(1),
@@ -1103,6 +1193,8 @@ mod tests {
                 trainer_effect: None,
                 trainer_program: None,
             trigger: None,
+            passive_when: None,
+            second_passive: None,
             passive: PassiveEffect::None,
             },
         ];
@@ -1180,6 +1272,9 @@ mod tests {
         let any_search_id = CardDefId(defs.len() as u16);
         defs.push(CardDef {
             hand_bench_condition: None,
+            setup_place_active: false,
+            enter_only_via_effect: false,
+            evolution_alias: None,
             allow_turn_one_first_supporter: false,
             is_combined_stadium: false,
             id: any_search_id,
@@ -1213,6 +1308,8 @@ mod tests {
             }),
             trainer_program: None,
             trigger: None,
+            passive_when: None,
+            second_passive: None,
             passive: PassiveEffect::None,
         });
         let deck = [
@@ -1334,6 +1431,9 @@ mod tests {
             // CardDefId(0): 30-HP Confuse-attacker + KO-gated draw ability
             CardDef {
                 hand_bench_condition: None,
+                setup_place_active: false,
+                enter_only_via_effect: false,
+                evolution_alias: None,
                 allow_turn_one_first_supporter: false,
                 is_combined_stadium: false,
                 id: CardDefId(0),
@@ -1359,6 +1459,7 @@ mod tests {
                 energy_amount: 0,
                 attacks: [
                     Some(AttackDef {
+                        usable_turn_one_going_first: false,
                         cost: EnergyCost::FREE,
                         base_damage: 0,
                         effect: AttackEffect::ConfuseOpponentActive,
@@ -1377,6 +1478,8 @@ mod tests {
                 trainer_effect: None,
                 trainer_program: None,
             trigger: None,
+            passive_when: None,
+            second_passive: None,
             passive: PassiveEffect::None,
             },
         ];
