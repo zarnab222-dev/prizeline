@@ -93,6 +93,7 @@ impl Population {
 #[derive(Clone, Copy)]
 pub(super) struct GroupKnowledge {
     pub(super) owns: bool,
+    ignore_mixed: bool,
     owner_partial: u64,
 }
 
@@ -101,6 +102,7 @@ impl GroupKnowledge {
         let owns = piles
             .iter()
             .any(|&(p, _)| p == deck_pile(viewer) || p == prize_pile(viewer));
+        let ignore_mixed = owns && state.deck_multiset_known(viewer);
         let mut owner_partial = 0;
         if owns {
             for &(p, zone) in piles {
@@ -119,6 +121,7 @@ impl GroupKnowledge {
         }
         Self {
             owns,
+            ignore_mixed,
             owner_partial,
         }
     }
@@ -131,7 +134,16 @@ impl GroupKnowledge {
                 flags & BOTTOM_GROUP_PUBLIC != 0
             }
     }
+    pub(super) fn full_with_mask(self, mask: u8, flags: u8) -> bool {
+        if self.ignore_mixed && (mask & REVEAL_MIXED_GROUP) != 0 {
+            return false;
+        }
+        self.full(flags)
+    }
     pub(super) fn member(self, mask: u8, flags: u8) -> bool {
+        if self.ignore_mixed && (mask & REVEAL_MIXED_GROUP) != 0 {
+            return false;
+        }
         group_member_known(self.owns, mask, flags)
     }
 }

@@ -718,7 +718,11 @@ impl MatchState {
                 cur = row.next;
             }
         }
+        let shuffled_deck = self.mixed_deck_shuffled(owner);
         groups.into_iter().filter(|(_, group)| !group.members.is_empty()).map(|(_, mut group)| {
+            if shuffled_deck && group.deck.1 > 0 {
+                group.deck.0 = u8::MAX;
+            }
             group.members.sort_unstable();
             group
         }).collect()

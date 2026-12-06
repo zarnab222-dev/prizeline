@@ -904,7 +904,7 @@ impl MatchState {
                     self.shuffle_pile(deck_pile(seat), Zone::Deck, RngDomain::DeckShuffle);
                     if ResumeTag::from_u8(frame.resume_tag) == ResumeTag::ShuffleThenDraw {
                         let count = frame.flags[0] as usize;
-                        self.draw_cards(seat, count);
+                        self.draw_cards_with_spec(Some(spec), seat, count);
                     }
                     if self.deferred_trigger_len() > 0 {
                         self.finish_vm_or_triggers(spec, VmContext::Main);
@@ -1047,7 +1047,7 @@ impl MatchState {
         self.header.phase = Phase::TurnStartDraw as u8;
     }
 
-    fn start_turn_and_draw(&mut self, _spec: &MatchSpec) {
+    fn start_turn_and_draw(&mut self, spec: &MatchSpec) {
         let seat = self.active_seat();
         let turn = self.header.turn;
         self.expire_effects(turn, Phase::TurnStartDraw);
@@ -1063,7 +1063,7 @@ impl MatchState {
 
         if let Some(cid) = self.pop_pile_front(deck_pile(seat)) {
             let keep_pub = self.deterministic_deck_pop_public(seat, cid);
-            self.on_private_deck_pop(seat, cid);
+            self.on_private_deck_pop_with_spec(Some(spec), seat, cid);
             self.push_pile_back(
                 hand_pile(seat),
                 cid,
@@ -1078,12 +1078,22 @@ impl MatchState {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn draw_cards(&mut self, seat: Seat, count: usize) -> usize {
+        self.draw_cards_with_spec(None, seat, count)
+    }
+
+    pub(crate) fn draw_cards_with_spec(
+        &mut self,
+        spec: Option<&MatchSpec>,
+        seat: Seat,
+        count: usize,
+    ) -> usize {
         let mut drawn = 0usize;
         for _ in 0..count {
             if let Some(cid) = self.pop_pile_front(deck_pile(seat)) {
                 let keep_pub = self.deterministic_deck_pop_public(seat, cid);
-                self.on_private_deck_pop(seat, cid);
+                self.on_private_deck_pop_with_spec(spec, seat, cid);
                 self.push_pile_back(
                     hand_pile(seat),
                     cid,
@@ -1357,7 +1367,7 @@ impl MatchState {
     ) {
         match effect {
             SimpleEffect::Draw { count } => {
-                self.draw_cards(seat, count as usize);
+                self.draw_cards_with_spec(Some(spec), seat, count as usize);
             }
             SimpleEffect::ShuffleHandAndDraw { count } => {
                 while let Some(cid) = self.pop_pile_front(hand_pile(seat)) {
@@ -1429,7 +1439,7 @@ impl MatchState {
                 for _ in 0..look {
                     if let Some(cid) = self.pop_pile_front(deck_pile(seat)) {
                         let keep_pub = self.deterministic_deck_pop_public(seat, cid);
-                        self.on_private_deck_pop(seat, cid);
+                        self.on_private_deck_pop_with_spec(Some(spec), seat, cid);
                         self.push_pile_back(
                             reveal_pile(seat),
                             cid,
@@ -1609,7 +1619,7 @@ impl MatchState {
             }
             AttackEffect::DrawAfterAttack { count } => {
                 self.apply_active_attack_damage(spec, seat, atk.base_damage);
-                self.draw_cards(seat, count as usize);
+                self.draw_cards_with_spec(Some(spec), seat, count as usize);
                 self.finish_attack_phase(spec);
             }
         }
@@ -1968,7 +1978,7 @@ impl MatchState {
             PromptKind::ChooseMulliganDrawCount => {
                 self.header.mulligan_draws_pending = 0;
                 if let Action::ChooseCount { count } = action {
-                    let drawn = self.draw_cards(chooser, count as usize);
+                    let drawn = self.draw_cards_with_spec(Some(spec), chooser, count as usize);
                     // Official mulligan rule: if beneficiary drew bonus cards and has
                     // open bench + Basic in hand, allow optional face-down benching.
                     let has_basic_in_hand = {
@@ -2329,7 +2339,7 @@ impl MatchState {
             let opp = ko_owners[i].opponent();
             for _ in 0..ko_prizes[i].min(self.piles[prize_pile(opp)].len) {
                 if let Some(p_cid) = self.pop_pile_front(prize_pile(opp)) {
-                    self.on_private_group_pop(prize_pile(opp), p_cid);
+                    self.on_private_group_pop_with_spec(Some(spec), prize_pile(opp), p_cid);
                     let visibility = self.cards[p_cid.0 as usize].reveal_mask | reveal_bit_for(opp);
                     self.push_pile_back(hand_pile(opp), p_cid, Zone::Hand, visibility);
                 }

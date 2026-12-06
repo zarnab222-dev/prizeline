@@ -1239,7 +1239,7 @@ impl MatchState {
                 }
                 Instr::Draw { seat, count } => {
                     let target = resolve_seat(actor, seat);
-                    let drawn = self.draw_cards(target, count as usize) as u8;
+                    let drawn = self.draw_cards_with_spec(Some(spec), target, count as usize) as u8;
                     let top = self.top_frame_mut().expect("vm frame");
                     top.flags[2] = drawn;
                     self.advance_vm_pc();
@@ -1306,7 +1306,7 @@ impl MatchState {
                     for _ in 0..look {
                         if let Some(cid) = self.pop_pile_front(deck_pile(actor)) {
                             let keep_pub = self.deterministic_deck_pop_public(actor, cid);
-                            self.on_private_deck_pop(actor, cid);
+                            self.on_private_deck_pop_with_spec(Some(spec), actor, cid);
                             self.push_pile_back(
                                 reveal_pile(actor),
                                 cid,
@@ -1538,7 +1538,7 @@ impl MatchState {
                     self.advance_vm_pc();
                 }
                 Instr::DrawPerLastCount { per_card } => {
-                    self.draw_cards(actor, usize::from(per_card) * usize::from(last_count));
+                    self.draw_cards_with_spec(Some(spec), actor, usize::from(per_card) * usize::from(last_count));
                     self.advance_vm_pc();
                 }
                 Instr::HealActivePerLastCount { per_card } => {
@@ -1807,7 +1807,7 @@ impl MatchState {
                         0u8
                     };
                     for (i, &(card, _, _)) in popped_buf[..n_popped].iter().enumerate() {
-                        self.on_private_deck_pop(actor, card);
+                        self.on_private_deck_pop_with_spec(Some(spec), actor, card);
                         let (mask, cflags) = if split_mode == 1 {
                             (
                                 reveal_bit_for(actor) | crate::state::REVEAL_KNOWN_NOT_PRIZE,
@@ -1815,14 +1815,16 @@ impl MatchState {
                             )
                         } else if split_mode == 2 {
                             if was_pub[i] {
-                                // Keep REVEAL_PUBLIC in reveal_pile BEFORE the first pick so
-                                // pre-choice opponent resampling pins guaranteed public members;
-                                // stripped on the first private pick into hand.
+                                // Keep public membership encoded only in `flags` (without REVEAL_PUBLIC)
+                                // so opponent resampling keeps it in the looked set without pinning its
+                                // physical position in `reveal_pile` before the first choice.
                                 (
-                                    reveal_bit_for(actor)
-                                        | REVEAL_PUBLIC
-                                        | crate::state::REVEAL_KNOWN_NOT_PRIZE,
-                                    crate::state::SPLIT_PARTIAL_PUBLIC,
+                                    reveal_bit_for(actor) | crate::state::REVEAL_KNOWN_NOT_PRIZE,
+                                    if in_full_group[i] {
+                                        crate::state::SPLIT_PARTIAL_PUBLIC_GROUP
+                                    } else {
+                                        crate::state::SPLIT_PARTIAL_PUBLIC
+                                    },
                                 )
                             } else if in_full_group[i] {
                                 (
@@ -1834,8 +1836,8 @@ impl MatchState {
                             }
                         } else {
                             let cur_pub = if was_pub[i] { REVEAL_PUBLIC } else { 0 };
-                            let f = if was_pub[i] && from_unordered_group {
-                                crate::state::SPLIT_PARTIAL_PUBLIC
+                            let f = if was_pub[i] && in_full_group[i] {
+                                crate::state::SPLIT_PARTIAL_PUBLIC_GROUP
                             } else if in_full_group[i] {
                                 crate::state::SPLIT_PARTIAL_HIDDEN_GROUP
                             } else {
@@ -2105,7 +2107,9 @@ impl MatchState {
                     top.flags[2] = 0;
                     top.flags[1] = NONE_U8;
                     if can_search {
-                        self.conceal_opp_deck_positions_preserving_non_prize(actor);
+                        if !matches!(ins, Instr::SearchDeckPairToHand { .. }) {
+                            self.conceal_opp_deck_positions_preserving_non_prize(actor);
+                        }
                         self.mark_deck_multiset_known(actor);
                         self.prompt_vm(actor, PromptKind::VmChooseCardDef, 1);
                         return;
@@ -2189,7 +2193,7 @@ impl MatchState {
                 Instr::DrawUntilHandSize { count } => {
                     let cur = self.piles[hand_pile(actor)].len;
                     let need = usize::from(count.saturating_sub(cur));
-                    let drawn = self.draw_cards(actor, need) as u8;
+                    let drawn = self.draw_cards_with_spec(Some(spec), actor, need) as u8;
                     self.top_frame_mut().expect("vm frame").flags[2] = drawn;
                     self.advance_vm_pc();
                 }
@@ -4677,7 +4681,9 @@ impl MatchState {
                 let d = spec.def_id_of(CardId(cur));
                 disc_defs[n_disc] = d;
                 n_disc += 1;
-                if self.cards[cur as usize].flags == crate::state::SPLIT_PARTIAL_PUBLIC {
+                if self.cards[cur as usize].flags == crate::state::SPLIT_PARTIAL_PUBLIC
+                    || self.cards[cur as usize].flags == crate::state::SPLIT_PARTIAL_PUBLIC_GROUP
+                {
                     reveal_pub_defs[n_reveal_pub] = d;
                     n_reveal_pub += 1;
                 }
@@ -4695,23 +4701,27 @@ impl MatchState {
             if split_mode == 2 && rest_dest == TopDeckRest::Discard && remaining > 0 {
                 let mut cur = self.piles[hand_pile(actor)].head;
                 while cur != NONE_U8 {
-                    if self.cards[cur as usize].flags == crate::state::SPLIT_PARTIAL_PUBLIC {
+                    let f = self.cards[cur as usize].flags;
+                    if f == crate::state::SPLIT_PARTIAL_PUBLIC
+                        || f == crate::state::SPLIT_PARTIAL_PUBLIC_GROUP
+                    {
                         hand_pub_defs[n_hand_pub] = spec.def_id_of(CardId(cur));
                         n_hand_pub += 1;
                     }
                     cur = self.cards[cur as usize].next;
                 }
             }
-            let pub_flag = if split_mode == 1 {
-                1u8 | crate::state::BOTTOM_GROUP_PUBLIC
-            } else {
-                crate::state::SPLIT_PARTIAL_PUBLIC
-            };
             let mut cur = self.piles[hand_pile(actor)].head;
             while cur != NONE_U8 {
                 let card_def = spec.def_id_of(CardId(cur));
                 let row = &mut self.cards[cur as usize];
-                if row.flags == pub_flag {
+                let is_hand_pub = if split_mode == 1 {
+                    row.flags == (1u8 | crate::state::BOTTOM_GROUP_PUBLIC)
+                } else {
+                    row.flags == crate::state::SPLIT_PARTIAL_PUBLIC
+                        || row.flags == crate::state::SPLIT_PARTIAL_PUBLIC_GROUP
+                };
+                if is_hand_pub {
                     row.flags = 0;
                     let deduced_pigeonhole = if split_mode == 2
                         && rest_dest == TopDeckRest::Discard
@@ -4759,7 +4769,7 @@ impl MatchState {
             while cur != NONE_U8 {
                 let f = self.cards[cur as usize].flags;
                 if f == (1u8 | crate::state::BOTTOM_GROUP_PUBLIC)
-                    || f == crate::state::SPLIT_PARTIAL_PUBLIC
+                    || f == crate::state::SPLIT_PARTIAL_PUBLIC_GROUP
                 {
                     n_group_rest += 1;
                     n_pub_group_rest += 1;
@@ -4786,10 +4796,12 @@ impl MatchState {
             let old_mask = self.cards[card.0 as usize].reveal_mask;
             self.cards[card.0 as usize].flags = 0;
             let is_pub_group_member = old_flags == (1u8 | crate::state::BOTTOM_GROUP_PUBLIC)
-                || old_flags == crate::state::SPLIT_PARTIAL_PUBLIC;
+                || old_flags == crate::state::SPLIT_PARTIAL_PUBLIC_GROUP;
             let is_hid_group_member = old_flags == crate::state::SPLIT_PARTIAL_HIDDEN_GROUP;
             let is_group_member = is_pub_group_member || is_hid_group_member;
-            let was_pub_rest = (old_mask & REVEAL_PUBLIC) != 0 || is_pub_group_member;
+            let was_pub_rest = (old_mask & REVEAL_PUBLIC) != 0
+                || old_flags == crate::state::SPLIT_PARTIAL_PUBLIC
+                || is_pub_group_member;
             match rest_dest {
                 TopDeckRest::Discard => {
                     self.push_pile_back(
@@ -5103,7 +5115,7 @@ impl MatchState {
     /// A public search reveals the definition, never the copy's position within
     /// the deck. Consume a known copy first so a hidden duplicate in prizes
     /// cannot change the opponent's remaining non-prize constraints.
-    fn deck_search_copy(&self, spec: &MatchSpec, actor: Seat, def_id: CardDefId) -> CardId {
+    pub(crate) fn deck_search_copy(&self, spec: &MatchSpec, actor: Seat, def_id: CardDefId) -> CardId {
         let mut cur = self.piles[deck_pile(actor)].head;
         let mut selected = None;
         while cur != NONE_U8 {
@@ -14914,6 +14926,415 @@ mod tests {
             s.apply_action(&sp, Action::Done).unwrap();
             s.verify_invariants().unwrap();
             assert_eq!(s.player_view(&sp, V).mixed_prize_groups, before);
+        }
+
+
+        #[test]
+        fn v12_shuffle_prize_candidates() {
+            let sp = expansion_spec(vec![Instr::ShuffleDeck {
+                seat: RelSeat::Actor,
+            }]);
+            let mut s = cross(&sp, false, false);
+            let mut forbidden = Vec::new();
+            for step in 0..=2 {
+                for seed in 0..128 {
+                    let w = s.clone_with_permuted_hidden(&sp, V, seed);
+                    w.verify_invariants().unwrap();
+                    let id = sp.def_id_of(CardId(w.piles[prize_pile(A)].tail)).0;
+                    if ![2, 5].contains(&id) {
+                        forbidden.push((step, seed, id));
+                        break;
+                    }
+                }
+                if step < 2 {
+                    run_main_program(&mut s, &sp);
+                    s.apply_chance(&sp, 0).unwrap();
+                }
+            }
+            assert!(
+                forbidden.is_empty(),
+                "impossible (shuffle,seed,prize def) {forbidden:?}"
+            );
+        }
+
+        #[test]
+        fn v12_singleton_shuffle() {
+            let sp = expansion_spec(vec![Instr::ShuffleDeck {
+                seat: RelSeat::Actor,
+            }]);
+            let mut states = [false, true].map(|swap| {
+                let mut s = cross(&sp, swap, false);
+                let mut cs = [CardId(0); MAX_CARDS];
+                let n = s.collect_pile(deck_pile(A), &mut cs);
+                for &c in &cs[..n] {
+                    if s.cards[c.0 as usize].reveal_mask & crate::state::REVEAL_MIXED_GROUP == 0 {
+                        s.remove_from_pile(deck_pile(A), c);
+                        s.push_pile_back(discard_pile(A), c, Zone::Discard, REVEAL_PUBLIC);
+                    }
+                }
+                s
+            });
+            assert_eq!(states[0].player_view(&sp, V), states[1].player_view(&sp, V));
+            for s in &mut states {
+                run_main_program(s, &sp);
+                s.apply_chance(&sp, 0).unwrap();
+                s.verify_invariants().unwrap();
+            }
+            assert_eq!(states[0].player_view(&sp, V), states[1].player_view(&sp, V));
+            let observations = states.map(|s| {
+                let mut defs = std::collections::BTreeSet::new();
+                for seed in 0..128 {
+                    let w = s.clone_with_permuted_hidden(&sp, V, seed);
+                    w.verify_invariants().unwrap();
+                    defs.insert(sp.def_id_of(CardId(w.piles[deck_pile(A)].head)).0);
+                }
+                defs
+            });
+            assert_eq!(observations[0], observations[1], "{observations:?}");
+        }
+
+        #[test]
+        fn v12_public_pop_after_shuffle() {
+            let sp = expansion_spec(vec![Instr::DiscardTopDeck {
+                seat: RelSeat::Actor,
+                count: 1,
+            }]);
+            let mut s = cross(&sp, true, false); // ordinary 2 + mixed 2 in deck, mixed prize 5
+            let mut cs = [CardId(0); MAX_CARDS];
+            let n = s.collect_pile(deck_pile(A), &mut cs);
+            let dups = cs[..n]
+                .iter()
+                .copied()
+                .filter(|&c| sp.def_id_of(c).0 == 2)
+                .collect::<Vec<_>>();
+            assert_eq!(dups.len(), 2);
+            for &c in &dups {
+                if s.cards[c.0 as usize].flags == 0 {
+                    s.cards[c.0 as usize].reveal_mask |= REVEAL_PUBLIC;
+                }
+            }
+            s.shuffle_pile(deck_pile(A), Zone::Deck, RngDomain::DeckShuffle);
+            let [mut a, mut b] = [0, 1].map(|idx| {
+                let mut w = s.snapshot();
+                let c = dups[idx];
+                let r = w.cards[c.0 as usize];
+                w.remove_from_pile(deck_pile(A), c);
+                w.push_pile_front(deck_pile(A), c, Zone::Deck, r.reveal_mask);
+                w
+            });
+            assert_eq!(a.player_view(&sp, V), b.player_view(&sp, V));
+            for w in [&mut a, &mut b] {
+                run_main_program(w, &sp);
+                w.verify_invariants().unwrap();
+            }
+            assert_eq!(a.player_view(&sp, V), b.player_view(&sp, V));
+            let hits = [a, b].map(|s| {
+                (0..128)
+                    .filter(|&seed| {
+                        let w = s.clone_with_permuted_hidden(&sp, V, seed);
+                        sp.def_id_of(CardId(w.piles[prize_pile(A)].tail)).0 == 2
+                    })
+                    .count()
+            });
+            assert_eq!(hits[0], hits[1], "{hits:?}");
+        }
+
+        #[test]
+        fn v12_pair_stage_one() {
+            let sp = expansion_spec(vec![Instr::SearchDeckPairToHand {
+                first: CardFilter::Any,
+                second: CardFilter::Any,
+            }]);
+            let mut s = ready_main_state(&sp, 3);
+            run_main_program(&mut s, &sp);
+            assert!(s.player_view(&sp, A).own_selected_search_card.is_none());
+            for seed in 0..16 {
+                let w = s.clone_with_permuted_hidden(&sp, V, seed);
+                assert!(
+                    w.player_view(&sp, A).own_selected_search_card.is_none(),
+                    "stage 1 seed {seed} selected {:?}",
+                    w.player_view(&sp, A).own_selected_search_card
+                );
+            }
+        }
+
+        #[test]
+        fn v12_pair_keeps_prize_support() {
+            let sp = expansion_spec(vec![Instr::SearchDeckPairToHand {
+                first: CardFilter::Any,
+                second: CardFilter::Any,
+            }]);
+            let mut s = cross(&sp, false, false);
+            run_main_program(&mut s, &sp);
+            for seed in 0..128 {
+                let w = s.clone_with_permuted_hidden(&sp, V, seed);
+                let id = sp.def_id_of(CardId(w.piles[prize_pile(A)].tail)).0;
+                assert!([2, 5].contains(&id), "stage 1 seed {seed} prize def {id}");
+            }
+        }
+
+        #[test]
+        fn v12_partial_filter_star() {
+            let sp = expansion_spec(vec![private_top(CardFilter::Stadium)]);
+            let mut s = partial_state(&sp, 5, 3);
+            let star = s
+                .find_first_in_pile_by_def(&sp, deck_pile(A), CardDefId(4))
+                .unwrap();
+            s.cards[star.0 as usize].reveal_mask |= crate::state::REVEAL_KNOWN_NOT_PRIZE;
+            run_main_program(&mut s, &sp);
+            choose(&mut s, &sp, 3);
+            for seed in 0..10000 {
+                let _ = std::panic::catch_unwind(|| s.clone_with_permuted_hidden(&sp, V, seed))
+                    .unwrap_or_else(|_| panic!("partial filter+star seed {seed}"));
+            }
+        }
+
+        #[test]
+        fn v12_private_draw_owner_duplicate() {
+            let sp = expansion_spec(vec![Instr::Draw {
+                seat: RelSeat::Actor,
+                count: 1,
+            }]);
+            let mut states = [false, true].map(|swap| {
+                let mut s = ready_main_state(&sp, 3);
+                let cs = [2, 2].map(|d| take_from_deck(&mut s, &sp, A, d));
+                for i in if swap { [0, 1] } else { [1, 0] } {
+                    s.push_pile_front(
+                        deck_pile(A),
+                        cs[i],
+                        Zone::Deck,
+                        if i == 0 {
+                            0
+                        } else {
+                            crate::state::REVEAL_OWNER_GROUP_UNKNOWN
+                        },
+                    );
+                    s.cards[cs[i].0 as usize].flags = 1;
+                }
+                let top = take_from_deck(&mut s, &sp, A, 3);
+                s.push_pile_front(deck_pile(A), top, Zone::Deck, REVEAL_PUBLIC);
+                s.replace_prizes_from_deck(A);
+                s
+            });
+            assert_eq!(states[0].player_view(&sp, A), states[1].player_view(&sp, A));
+            for s in &mut states {
+                run_main_program(s, &sp);
+                s.verify_invariants().unwrap();
+            }
+            let obs = states.map(|s| s.player_view(&sp, A));
+            assert_eq!(obs[0].own_hand, obs[1].own_hand);
+            assert_eq!(obs[0].known_prize_groups, obs[1].known_prize_groups);
+        }
+
+        #[test]
+        fn v12_partial_prechoice_order() {
+            let sp = expansion_spec(vec![Instr::BottomDeckPick {
+                look: 2,
+                min: 0,
+                max: 1,
+                filter: CardFilter::Any,
+                rest_dest: TopDeckRest::Bottom,
+                reveal_public: false,
+            }]);
+            let mut states = [false, true].map(|swap| {
+                let mut s = ready_main_state(&sp, 3);
+                let cs = [5, 6].map(|d| take_from_deck(&mut s, &sp, A, d));
+                for i in if swap { [0, 1] } else { [1, 0] } {
+                    s.push_pile_back(deck_pile(A), cs[i], Zone::Deck, 0);
+                    s.cards[cs[i].0 as usize].flags = 1 | if i == 0 {
+                        crate::state::BOTTOM_GROUP_MEMBER_PUBLIC
+                    } else {
+                        0
+                    };
+                }
+                s
+            });
+            assert_eq!(states[0].player_view(&sp, V), states[1].player_view(&sp, V));
+            for s in &mut states {
+                run_main_program(s, &sp);
+                s.verify_invariants().unwrap();
+            }
+            assert_eq!(states[0].player_view(&sp, V), states[1].player_view(&sp, V));
+            let counts = states.map(|s| {
+                (0..128)
+                    .filter(|&seed| {
+                        let w = s.clone_with_permuted_hidden(&sp, V, seed);
+                        sp.def_id_of(CardId(w.piles[reveal_pile(A)].head)).0 == 5
+                    })
+                    .count()
+            });
+            assert_eq!(counts[0], counts[1], "{counts:?}");
+        }
+
+        #[test]
+        fn v12_merge_independent_groups_on_decline() {
+            let sp = expansion_spec(vec![Instr::BottomDeckPick {
+                look: 3,
+                min: 0,
+                max: 1,
+                filter: CardFilter::Any,
+                rest_dest: TopDeckRest::Bottom,
+                reveal_public: false,
+            }]);
+            let mut s = ready_main_state(&sp, 3);
+            for (id, f, m) in [
+                (3, 0, REVEAL_PUBLIC),
+                (5, 1 | crate::state::BOTTOM_GROUP_MEMBER_PUBLIC, 0),
+                (6, 1, 0),
+            ] {
+                let c = take_from_deck(&mut s, &sp, A, id);
+                s.push_pile_back(deck_pile(A), c, Zone::Deck, m);
+                s.cards[c.0 as usize].flags = f;
+            }
+            let before = s.player_view(&sp, V).opp_deck_known_bottom_groups;
+            run_main_program(&mut s, &sp);
+            s.apply_action(&sp, Action::Done).unwrap();
+            let after = s.player_view(&sp, V).opp_deck_known_bottom_groups;
+            assert_eq!(before, after);
+        }
+
+        #[test]
+        fn v12_owner_search_partial_mixed() {
+            let sp = expansion_spec(vec![Instr::PickFromZone {
+                zone_owner: RelSeat::Actor,
+                src: PickZone::Deck,
+                filter: CardFilter::Any,
+                min: 0,
+                max: 1,
+                dest: PickDest::ActorHand,
+                reveal_public: false,
+                distinct_elements: false,
+            }]);
+            // Opposite assignments of named vs unnamed member of the same def; deck/prize defs unchanged.
+            let mut states = [false, true].map(|swap| {
+                let mut s = ready_main_state(&sp, 3);
+                let cs = [2, 2].map(|d| take_from_deck(&mut s, &sp, A, d));
+                for i in if swap { [0, 1] } else { [1, 0] } {
+                    s.push_pile_front(
+                        deck_pile(A),
+                        cs[i],
+                        Zone::Deck,
+                        if i == 0 {
+                            0
+                        } else {
+                            crate::state::REVEAL_OWNER_GROUP_UNKNOWN
+                        },
+                    );
+                    s.cards[cs[i].0 as usize].flags = 1;
+                }
+                let other = take_from_deck(&mut s, &sp, A, 3);
+                s.push_pile_front(deck_pile(A), other, Zone::Deck, 0);
+                s.replace_prizes_from_deck(A);
+                s
+            });
+            assert_eq!(states[0].player_view(&sp, A), states[1].player_view(&sp, A));
+            for s in &mut states {
+                run_main_program(s, &sp);
+                s.apply_action(&sp, Action::Done).unwrap();
+                s.verify_invariants().unwrap();
+                assert!(s.deck_multiset_known(A));
+            }
+            assert_eq!(states[0].player_view(&sp, A), states[1].player_view(&sp, A));
+            let counts = states.map(|s| {
+                (0..128)
+                    .filter(|&seed| {
+                        let w = s.clone_with_permuted_hidden(&sp, A, seed);
+                        sp.def_id_of(CardId(w.piles[prize_pile(A)].tail)).0 == 2
+                    })
+                    .count()
+            });
+            assert_eq!(counts[0], counts[1], "{counts:?}");
+        }
+
+        #[test]
+        fn v12_attach_mixed_duplicate() {
+            let sp = expansion_spec(vec![Instr::AttachToDistinctTargets {
+                src: PickZone::Deck,
+                card_filter: CardFilter::BasicEnergy,
+                board_filter: BoardFilter::Any,
+                min_targets: 1,
+                max_targets: 1,
+                counters_on_attached: 0,
+                poison_if_active: false,
+                heal_amount: 0,
+            }]);
+            let mut states = [false, true].map(|swap| cross(&sp, swap, false));
+            assert_eq!(states[0].player_view(&sp, V), states[1].player_view(&sp, V));
+            for s in &mut states {
+                run_main_program(s, &sp);
+                s.apply_action(&sp, Action::ChooseSlot { slot: 0 }).unwrap();
+            }
+            assert_eq!(states[0].player_view(&sp, V), states[1].player_view(&sp, V));
+            for s in &mut states {
+                choose(s, &sp, 2);
+                s.apply_chance(&sp, 0).unwrap();
+                s.verify_invariants().unwrap();
+            }
+            assert_eq!(
+                states[0].player_view(&sp, V).known_prize_groups,
+                states[1].player_view(&sp, V).known_prize_groups
+            );
+        }
+
+        #[test]
+        fn v12_pair_stage_two_canonical_copy() {
+            let sp = expansion_spec(vec![Instr::SearchDeckPairToHand {
+                first: CardFilter::BasicEnergy,
+                second: CardFilter::BasicEnergy,
+            }]);
+            let mut s = ready_main_state(&sp, 3);
+            let first = s
+                .find_first_in_pile_by_def(&sp, deck_pile(A), CardDefId(2))
+                .unwrap();
+            s.cards[first.0 as usize].reveal_mask |= crate::state::REVEAL_KNOWN_NOT_PRIZE;
+            run_main_program(&mut s, &sp);
+            choose(&mut s, &sp, 2);
+            for seed in 0..128 {
+                let w = s.clone_with_permuted_hidden(&sp, V, seed);
+                let hold = w.top_frame().unwrap().flags[1];
+                if hold != NONE_U8 {
+                    let expected = w.deck_search_copy(&sp, A, sp.def_id_of(CardId(hold)));
+                    assert_eq!(
+                        hold, expected.0,
+                        "seed {seed} sampled noncanonical copy (starred target {first:?})"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn v12_control_pair_empty_overlap() {
+            for f in [
+                CardFilter::Supporter,
+                CardFilter::Stadium,
+                CardFilter::BasicEnergy,
+            ] {
+                let sp = expansion_spec(vec![Instr::SearchDeckPairToHand {
+                    first: f,
+                    second: f,
+                }]);
+                let mut orig = ready_main_state(&sp, 3);
+                run_main_program(&mut orig, &sp);
+                let actions = orig.legal_actions(&sp);
+                for &action in actions.as_slice() {
+                    let mut s = orig.snapshot();
+                    s.apply_action(&sp, action).unwrap();
+                    for seed in 0..32 {
+                        let w = s.clone_with_permuted_hidden(&sp, V, seed);
+                        assert_eq!(w.player_view(&sp, V), s.player_view(&sp, V));
+                        let hold = w.top_frame().unwrap().flags[1];
+                        let acts = w.legal_actions(&sp);
+                        for &a in acts.as_slice() {
+                            let mut u = w.snapshot();
+                            u.apply_action(&sp, a).unwrap();
+                            u.apply_chance(&sp, 0).unwrap();
+                            u.verify_invariants().unwrap();
+                            let n = usize::from(hold != NONE_U8) + usize::from(a != Action::Done);
+                            assert_eq!(u.player_view(&sp, V).opp_revealed_hand.len(), n);
+                        }
+                    }
+                }
+            }
         }
     }
 }
