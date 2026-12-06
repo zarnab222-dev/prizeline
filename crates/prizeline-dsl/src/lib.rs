@@ -356,7 +356,7 @@ mod tests {
         .self_ko_host()
         .place_counters_on_chosen_opp_slot(3)
         .place_counters_on_seat_active(RelSeat::Actor, 1)
-        .top_deck_pick(5, 0, 2, CardFilter::Tool, TopDeckRest::Discard)
+        .top_deck_pick_revealed(5, 0, 2, CardFilter::Tool, TopDeckRest::Discard)
         .move_opp_active_energy_to_bench()
         .move_attached_energy(true)
         .discard_stadium()
@@ -1607,7 +1607,7 @@ mod tests {
                 look: 4,
                 min: 0,
                 max: 1,
-                filter: CardFilter::Supporter,
+                filter: CardFilter::Any,
                 rest_dest: TopDeckRest::Bottom,
             },
             EffectStmt::PickFromZone {
@@ -1658,7 +1658,7 @@ mod tests {
         let mut fluent = ProgramBuilder::new();
         fluent.precondition(Condition::HostIsActive);
         fluent
-            .bottom_deck_pick(4, 0, 1, CardFilter::Supporter, TopDeckRest::Bottom)
+            .bottom_deck_pick(4, 0, 1, CardFilter::Any, TopDeckRest::Bottom)
             .pick_from_zone(
                 RelSeat::Actor,
                 PickZone::Deck,

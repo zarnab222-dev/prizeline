@@ -203,7 +203,8 @@ impl MatchState {
                 }
                 let mixed = grouped
                     && row.reveal_mask & REVEAL_MIXED_GROUP != 0
-                    && row.flags & BOTTOM_GROUP_ID_MASK == group;
+                    && !(knowledge.owns && row.reveal_mask & REVEAL_OWNER_KNOWN_NOT_PRIZE != 0)
+                    && (self.mixed_deck_shuffled(owner) || row.flags & BOTTOM_GROUP_ID_MASK == group);
                 let marked = grouped && knowledge.member(row.reveal_mask, row.flags);
                 if marked && !mixed {
                     continue;

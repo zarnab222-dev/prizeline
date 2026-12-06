@@ -5419,8 +5419,13 @@ impl MatchState {
                             if is_opp_known || (cur_mask & REVEAL_PUBLIC) != 0 {
                                 out_mask |= REVEAL_PUBLIC;
                             }
+                            cur_flags
+                        } else {
+                            gid | (cur_flags
+                                & (crate::state::BOTTOM_GROUP_PUBLIC
+                                    | crate::state::BOTTOM_GROUP_MEMBER_PUBLIC
+                                    | crate::state::FLAG_SHUFFLED_MIXED_POOL))
                         }
-                        cur_flags
                     } else if buf_len == 1 {
                         out_mask |= reveal_bit_for(target);
                         if is_opp_known || (cur_mask & REVEAL_PUBLIC) != 0 {
@@ -7734,7 +7739,7 @@ mod tests {
                     look: 3,
                     min: 1,
                     max: 2,
-                    filter: CardFilter::BasicEnergy,
+                    filter: CardFilter::Any,
                     rest_dest: dest,
                     reveal_public: false,
                     dest: PickDest::ActorHand,
@@ -12541,7 +12546,7 @@ mod tests {
             max: 1,
             filter: CardFilter::BasicEnergy,
             rest_dest: TopDeckRest::Bottom,
-            reveal_public: false,
+            reveal_public: true,
         }]);
         let actor = Seat::P0;
         let mut st = ready_main_state(&spec, 3);
@@ -13141,7 +13146,7 @@ mod tests {
             max: 1,
             distinct_elements: false,
             dest: PickDest::ActorHand,
-            reveal_public: false,
+            reveal_public: true,
         }]);
         let actor = Seat::P0;
         let with_match = ready_main_state(&spec, 3);
@@ -15174,7 +15179,7 @@ mod tests {
             look: 2,
             min: 0,
             max: 1,
-            filter: CardFilter::BasicEnergy,
+            filter: CardFilter::Any,
             dest: PickDest::ActorHand,
             rest_dest: TopDeckRest::ShuffleToBottom,
             reveal_public: false,
@@ -15304,7 +15309,7 @@ mod tests {
             look: 1,
             min: 0,
             max: 1,
-            filter: CardFilter::BasicEnergy,
+            filter: CardFilter::Any,
             reveal_public: false,
             rest_dest: TopDeckRest::ShuffleToBottom,
             dest: PickDest::ActorHand,
@@ -15973,19 +15978,9 @@ mod tests {
             );
         }
 
-        // 2. P1-2: hidden card eligibility never leaks mid-prompt.
+        // 2. P1-2: private filtered top/bottom deck picks into hand are rejected at admission.
         for bottom in [false, true] {
-            let spec = expansion_spec(vec![pick_ins(bottom, 2, CardFilter::AnyCreature)]);
-            let mut a = prep(&spec, bottom, (6, true), (0, false));
-            let mut b = prep(&spec, bottom, (6, true), (5, false));
-            run_main_program(&mut a, &spec);
-            run_main_program(&mut b, &spec);
-            a.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(6) })
-                .unwrap();
-            b.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(6) })
-                .unwrap();
-            eq_view(&a, &b, &spec, Seat::P1);
-            assert!(a.player_view(&spec, Seat::P1).opp_revealed_hand.is_empty());
+            assert!(try_expansion_spec(vec![pick_ins(bottom, 2, CardFilter::AnyCreature)]).is_err());
         }
 
         // 3. P1-3: public discard of duplicate in partial bottom group preserves prize support.
@@ -16517,18 +16512,9 @@ mod tests {
             assert_eq!(a.phase(), Phase::AwaitPrompt);
         }
 
-        // P2-1: filtered split resampling never places non-matching card in hand slot.
+        // P2-1: private filtered top/bottom deck picks into hand are rejected at admission.
         for bottom in [false, true] {
-            let spec = expansion_spec(vec![pick_ins(bottom, 1, CardFilter::AnyCreature)]);
-            let mut a = prep(&spec, bottom, (6, true), (5, true));
-            run_main_program(&mut a, &spec);
-            a.apply_action(&spec, Action::ChooseCardDef { def_id: CardDefId(6) })
-                .unwrap();
-            for seed in 0..32 {
-                let mut s = a.clone_with_permuted_hidden(&spec, Seat::P1, seed);
-                s.apply_action(&spec, Action::Done).unwrap();
-                assert_eq!(s.player_view(&spec, Seat::P1).opp_discard, vec![CardDefId(5)]);
-            }
+            assert!(try_expansion_spec(vec![pick_ins(bottom, 1, CardFilter::AnyCreature)]).is_err());
         }
 
         // P2-2 & P2-3: partial-public look pins public card pre-pick and deduces survivor post-discard.
@@ -16817,18 +16803,8 @@ mod tests {
             eq_view(&a, &b, &spec, Seat::P1);
         }
 
-        // 6. witness10_partial_filtered_hand: filtered partial-public split never puts non-matching card in hand.
-        {
-            let spec = expansion_spec(vec![pick_ins(false, 1, CardFilter::AnyCreature)]);
-            let mut s = prep(&spec, false, (6, true), (5, false));
-            run_main_program(&mut s, &spec);
-            choose(&mut s, &spec, 6);
-            for seed in 0..32 {
-                let w = s.clone_with_permuted_hidden(&spec, Seat::P1, seed);
-                let v = w.player_view(&spec, Seat::P0);
-                assert!(spec.def(v.own_hand[0]).matches_filter(CardFilter::AnyCreature));
-            }
-        }
+        // 6. witness10_partial_filtered_hand: private filtered top-deck picks into hand are rejected at admission.
+        assert!(try_expansion_spec(vec![pick_ins(false, 1, CardFilter::AnyCreature)]).is_err());
 
         // 7. witness10_legacy_search: legacy SearchDeckToHand conceals known deck top before shuffle.
         {
@@ -17253,20 +17229,7 @@ mod tests {
         }
         #[test]
         fn partial_filter() {
-            let sp = expansion_spec(vec![private_top(CardFilter::AnyCreature)]);
-            let mut s = partial_state(&sp, 5, 6);
-            run_main_program(&mut s, &sp);
-            choose(&mut s, &sp, 6);
-            s.verify_invariants().unwrap();
-            for seed in 0..32 {
-                let w = std::panic::catch_unwind(|| s.clone_with_permuted_hidden(&sp, V, seed))
-                    .unwrap_or_else(|_| panic!("failed on seed {seed}"));
-                assert!(
-                    sp.def(w.player_view(&sp, A).own_hand[0])
-                        .matches_filter(CardFilter::AnyCreature),
-                    "seed {seed}"
-                );
-            }
+            assert!(try_expansion_spec(vec![private_top(CardFilter::AnyCreature)]).is_err());
         }
         #[test]
         fn partial_star() {
@@ -17458,6 +17421,10 @@ mod tests {
         mod audit14 {
             use super::*;
 
+            mod independent {
+                include!("audit_independent.rs");
+            }
+
             mod audit15 {
                 use super::*;
 
@@ -17514,22 +17481,7 @@ mod tests {
                             dest: PickDest::ActorHand,
                         }
                     };
-                    let sp = expansion_spec(vec![op]);
-                    let mut s = audit14_world(&sp, false, bottom, 1);
-                    run_main_program(&mut s, &sp);
-                    choose(&mut s, &sp, 1);
-                    assert_eq!(s.prompt_kind(), PromptKind::VmChooseCardDef);
-                    assert_eq!(s.piles[hand_pile(A)].len, 1);
-                    for seed in 0..32 {
-                        let w = s.clone_with_permuted_hidden(&sp, V, seed);
-                        w.verify_invariants().unwrap();
-                        let c = CardId(w.piles[hand_pile(A)].head);
-                        assert!(
-                            sp.def_of(c).matches_filter_from(filter, None),
-                            "seed {seed}, sampled hand {:?}",
-                            sp.def_id_of(c)
-                        );
-                    }
+                    assert!(try_expansion_spec(vec![op]).is_err());
                 }
                 #[test]
                 fn v15_filtered_top_pick() {
@@ -18568,18 +18520,7 @@ mod tests {
 
         #[test]
         fn v12_partial_filter_star() {
-            let sp = expansion_spec(vec![private_top(CardFilter::Stadium)]);
-            let mut s = partial_state(&sp, 5, 3);
-            let star = s
-                .find_first_in_pile_by_def(&sp, deck_pile(A), CardDefId(4))
-                .unwrap();
-            s.cards[star.0 as usize].reveal_mask |= crate::state::REVEAL_KNOWN_NOT_PRIZE;
-            run_main_program(&mut s, &sp);
-            choose(&mut s, &sp, 3);
-            for seed in 0..10000 {
-                let _ = std::panic::catch_unwind(|| s.clone_with_permuted_hidden(&sp, V, seed))
-                    .unwrap_or_else(|_| panic!("partial filter+star seed {seed}"));
-            }
+            assert!(try_expansion_spec(vec![private_top(CardFilter::Stadium)]).is_err());
         }
 
         #[test]

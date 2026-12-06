@@ -1369,13 +1369,18 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                 max,
                 filter,
                 dest,
+                reveal_public,
                 ..
             } => {
                 if max == 0 || min > max || max > look {
                     return Err("invalid top deck bounds");
                 }
                 match dest {
-                    PickDest::ActorHand => {}
+                    PickDest::ActorHand => {
+                        if !reveal_public && filter != CardFilter::Any {
+                            return Err("private filtered top-deck pick into hand must reveal publicly");
+                        }
+                    }
                     PickDest::AttachToHost | PickDest::AttachToChosenActorSlots => {
                         if !matches!(
                             filter,
@@ -1391,10 +1396,20 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                     _ => return Err("unsupported top deck pick destination"),
                 }
             }
-            Instr::BottomDeckPick { look, min, max, .. }
-                if max == 0 || min > max || max > look =>
-            {
-                return Err("invalid top deck bounds");
+            Instr::BottomDeckPick {
+                look,
+                min,
+                max,
+                filter,
+                reveal_public,
+                ..
+            } => {
+                if max == 0 || min > max || max > look {
+                    return Err("invalid top deck bounds");
+                }
+                if !reveal_public && filter != CardFilter::Any {
+                    return Err("private filtered bottom-deck pick into hand must reveal publicly");
+                }
             }
             Instr::DealScaledDamage {
                 scale: DamageScale::ZoneCount(RelSeat::Opponent, PickZone::Deck | PickZone::Hand, _),
@@ -1445,6 +1460,13 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                     // Privately held cards are resampled freely by the opponent, so a hidden
                     // ordered pick must not carry public selection constraints.
                     return Err("private top-of-deck pick must be unconstrained");
+                }
+                if src == PickZone::Deck
+                    && dest == PickDest::ActorHand
+                    && !reveal_public
+                    && (filter != CardFilter::Any || distinct_elements)
+                {
+                    return Err("private filtered deck search into hand must reveal publicly");
                 }
                 if zone_owner == RelSeat::Opponent
                     && (src == PickZone::Deck || (src == PickZone::Hand && states != OPEN))

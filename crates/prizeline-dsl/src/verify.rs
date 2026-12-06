@@ -370,13 +370,18 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                 max,
                 filter,
                 dest,
+                reveal_public,
                 ..
             } => {
                 if max == 0 || min > max || max > look {
                     return Err(VerifyError::InvalidPickBounds { pc, min, max });
                 }
                 match dest {
-                    PickDest::ActorHand => {}
+                    PickDest::ActorHand => {
+                        if !reveal_public && filter != CardFilter::Any {
+                            return Err(VerifyError::ConstrainedPrivateTopDeck { pc });
+                        }
+                    }
                     PickDest::AttachToHost | PickDest::AttachToChosenActorSlots => {
                         if !matches!(
                             filter,
@@ -493,10 +498,20 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                     op: "MultiplyOppCounters",
                 });
             }
-            Instr::BottomDeckPick { look, min, max, .. }
-                if max == 0 || min > max || max > look =>
-            {
-                return Err(VerifyError::InvalidPickBounds { pc, min, max });
+            Instr::BottomDeckPick {
+                look,
+                min,
+                max,
+                filter,
+                reveal_public,
+                ..
+            } => {
+                if max == 0 || min > max || max > look {
+                    return Err(VerifyError::InvalidPickBounds { pc, min, max });
+                }
+                if !reveal_public && filter != CardFilter::Any {
+                    return Err(VerifyError::ConstrainedPrivateTopDeck { pc });
+                }
             }
             Instr::DiscardTools { max: 0, .. } => {
                 return Err(VerifyError::NonPositiveCount { pc, op: "DiscardTools" });
@@ -563,6 +578,13 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                 if dest == PickDest::ActorTopDeckOrdered
                     && !reveal_public
                     && (filter != CardFilter::Any || distinct_elements || src == PickZone::Discard)
+                {
+                    return Err(VerifyError::ConstrainedPrivateTopDeck { pc });
+                }
+                if src == PickZone::Deck
+                    && dest == PickDest::ActorHand
+                    && !reveal_public
+                    && (filter != CardFilter::Any || distinct_elements)
                 {
                     return Err(VerifyError::ConstrainedPrivateTopDeck { pc });
                 }
