@@ -16,6 +16,51 @@ every engineering optimization or algorithmic promotion must clear its pre-regis
 
 - **verdict:** only 2 of 3 launches completed. the formal three-launch gate is incomplete. snapshots remain the interim choice.
 
+### pure-Rust vectorized pool throughput (`bench-env`, 2026-12-06 — **measurement**)
+- **host & toolchain:** AMD Ryzen 7 5800X (8C/16T), Windows 11 Pro N `10.0.26300` (`x86_64-pc-windows-msvc`), `rustc 1.100.1 (20ddd0171 2026-11-25)`, `--release` (`opt-level=3`, `lto="thin"`, `codegen-units=1`, `panic="unwind"`), commit `c9f07b9`, `RulesetVersion::Standard2026_02`, `seed=202602`, `slots=256`, `threads=12`, `obs_mode=masked` (`ServedLiveMasked`), `ctde_priv=false`, `3.0s` per variant.
+- **workload:** Worlds 2026 Masters Finals (120-card pair, random legal policy). all three configurations produced identical 8-tick trace hash `41fe4e39897de30e`.
+
+| configuration | total dec/s | games/s | mean active batch | elapsed decisions (`3.0s`) | trace hash |
+|---|---:|---:|---:|---:|---|
+| `groups=1`, `api=split` | `187,289` | `899.4` | `254.78` | `562,038` | `41fe4e39897de30e` |
+| `groups=2`, `api=split` | `187,045` | `898.1` | `127.39` | `561,275` | `41fe4e39897de30e` |
+| `groups=2`, `api=fused` | `229,687` (`+22.8%` vs 2g split) | `1,111.5` | `127.38` | `689,145` | `41fe4e39897de30e` |
+
+### external PyTorch RL consumer parity & RTX 3080 end-to-end training ladder (2026-12-06 — **measurement**)
+- **host & toolchain:** AMD Ryzen 7 5800X (8C/16T, all 16 logical threads available), NVIDIA GeForce RTX 3080 `10 GiB` (driver `621.14`), Windows 11 Pro N `10.0.26300`, `prizeline_ffi.dll` built from `1ecf2d2` (SHA-256 `4b858a8b4e10101c764a031e1f799e35d696c4f7d76bb88ea8e000a62eb3fcef`, workspace HEAD `c9f07b9`), `RulesetVersion::Standard2026_02`, `seed=20261206`.
+- **workload & corpus:** 9.67M-param `med` `bf16` fast-model transformer (`body=2.63M`), GPU rollout, asymmetric `target_main` PPO (1 PPO epoch, microbatch 256, grad-accum 4, exact `65,536` retained learner decisions/update) on an 8-deck 2026 Standard pool mapped to the 99-card `prizeline-cards-standard` registry (zero held-out leakage; identical init and frozen-opponent weights).
+- **parity receipts:**
+  - `ObsMode::ServedLiveMasked` vs reference Python live mask: **`0/21` differing 4-slot batches** across all 26 model input tensors (including scalar `seq_len`) on CPU, ordinary CUDA unpack, and fused CUDA unpack; extended multi-matchup audit across 8 deck pairs (`19,133` decisions / `67` games) matched **`0/2,400` differing arrays**.
+  - 64-slot real-DLL PPO input/rollout fingerprint check: **`33/33` exact matches** across repeat, deferred-sync, fused-unpack, and host zero-copy storage variants.
+  - CRN-PIMC Expert Iteration (ExIt) RTX 3080 smoke (`16` games, `8` threads, `W=2`, `K=2`, `steps=4`): passed 1 full round (`25` searched targets, `41` anchors, `267` searches, `5,087` evaluated positions, max probability row-sum error `0.0`, `0` censored games, `0` nonfinite optimizer steps).
+  - rollout-only RTX 3080 student inference bench (`512` games, `8` threads, `6s`, 8-deck pool, both seats): reference C++ backend `10,001` dec/s (`enc=17.6%`, `mask=13.7%`, `inf=61.6%`, `step=7.1%`) -> `prizeline` Python-masked `11,068` dec/s (`+10.7%`, `step=1.8%`) -> `prizeline` `ServedLiveMasked` `13,442–13,719` dec/s (`+34.4%` to `+37.2%`, `enc=16.3%`, `mask=0.3%`, `inf=81.3%`, `step=2.1%`).
+
+#### paired 3-launch confirmation (end-to-end PPO: collection + GPU `bf16` forward/backward + AdamW)
+each track ran 3 independent randomized launch pairs (`seed=20261206`) comparing the winning `prizeline` `1,024`-slot configuration (1 group, compiled learner, eager frozen opponent) against the `256`-slot reference backend baseline. rates count **retained learner decisions per collection-plus-optimization second** (post-warmup launch arithmetic mean; exact 27-resample paired percentile bootstrap 95% CI). Track A (`--cohort-drain`) and Track B (`--no-cohort-drain`) are reported separately because continuous refill alters trajectory completion distribution.
+
+| track | reference baseline (`256` slots) | `prizeline` candidate (`1,024` slots) | per-pair speedup | paired gmean speedup (95% CI) | pooled speedup | mean finished ep len (cand vs base) | censored games |
+|---|---:|---:|---|---:|---:|---|---:|
+| **A · cohort drain** (`t=12`, sync) | `1,502` dec/s | `2,825` dec/s | `1.849×`, `1.896×`, `1.897×` | **`1.881×`** `[1.849, 1.897]` | `1.783×` (`2,677` vs `1,502`) | `125.8` vs `180.0` (`0` unfinished) | `0` / `0` |
+| **B · continuous refill** (`t=16`, defer-sync + host storage) | `1,785` dec/s | `3,694` dec/s | `2.078×`, `2.059×`, `2.071×` | **`2.069×`** `[2.059, 2.078]` | `2.069×` (`3,693` vs `1,785`) | `97.8` vs `177.0` (`1,004` vs `249` unfinished at boundary) | `0` / `0` |
+
+- **caveats & E4 governance:**
+  - on Track A, pooled rate (`1.783×`) is lower than arithmetic launch-mean rate (`1.881×`) because `1,024`-slot updates alternated between 1 and 2 drained cohorts.
+  - on Track B (`E4`), throughput more than doubled (`3,694` dec/s; `col=10.27s`, `opt=7.39s`, total `17.65s`/update), leaving `prizeline` stepping+masking at `<3%` of wall time and GPU compute (`inf + opt`) dominating; however, continuous refill left `~1,004` unfinished trajectories at the update boundary and shorter completed games (`97.8` vs `177.0`). **promotion of continuous refill (`--no-cohort-drain`) remains reserved for owner review.**
+
+#### Amdahl screening ladder & keep/prune verdicts (43 timed PPO launches, 182 updates, 11.93M retained learner decisions)
+
+| experiment | track | learner dec/s (screen) | collect s / opt s | gate verdict |
+|---|---|---:|---:|---|
+| `E1-rm` (`N=256`, `ServedLiveMasked`) | A | `1,422.4` | `36.90` / `9.47` | **prune** as standalone `N=256` win (missed collection gate; needed larger `N` to amortize smaller cohort batches) |
+| `E2a-defer` (`N=256`, deferred CUDA sync) | A | `1,339.4` | `39.85` / `9.29` | **prune** standalone on Track A (retained as component in Track B finalist) |
+| `E2b-defer-unpack` (`N=256`, fused CUDA unpack) | A | `1,408.1` | `37.38` / `9.44` | **prune** on E2 throughput gate (0/21 CUDA parity verified) |
+| `E2-scale-512` / `E2-scale-1024` | A | `1,791.9` / `2,064.0` | `27.57/9.01` / `23.03/8.73` | **keep** (passed speed gate; amortized GPU launch/inference overhead) |
+| `E5-zc` (`N=1024`, host zero-copy storage) | A | `2,450.6` | `19.57` / `8.63` | **prune** on E5 pack/flatten gate (`-52.3%` vs `>=60%` target; retained as optional Track B flag) |
+| `E3-async` (`N=1024`, 2-group double-buffer) | A | `2,081.0` (`+0.8%`) | `24.09` / `9.19` | **prune** for PyTorch GPU trainer (halving active batch hurts GPU inference more than hiding `<0.5s` Rust stepping; retained in pure-Rust `bench-env` where 2g fused gained `+22.8%`) |
+| `E2-compile` (`N=1024`, learner + opponent compiled) | A | `2,906.0` | `15.78` / `8.11` | **prune compiled opponent** on `E6` speed (`0.952×` vs learner-only `3,054.1`) and top-1 parity (`1,533/1,536` top-1 matches, `3` rank flips, `max_kl=0.433`) |
+| `E6-compiled-learner-eager-opponent` (`N=1024`, `g=1`, `t=12`) | A | `3,054.1` | `14.54` / `7.94` | **keep (Track A winner -> `1.881×` paired)** |
+| `E4-N1024-g1-t16-compile-learner` (`N=1024`, `g=1`, `t=16`) | B | `3,665.6` | `10.29` / `7.60` | **Track B finalist (`2.069×` paired; promotion pending owner review)** |
+
 ## 1. correctness gates (non-negotiable, block every release)
 
 | gate | verification method | failure condition |
