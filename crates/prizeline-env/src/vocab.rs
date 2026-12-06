@@ -19,7 +19,7 @@ pub struct CardObsMeta {
     pub rule_box: bool,
     pub tera: bool,
     pub ace_spec: bool,
-    pub energy_provides: u8,
+    pub energy_provides: u16,
     pub energy_amount: u8,
     /// `0..=3` item/supporter/stadium/tool, `255` not a trainer.
     pub trainer_kind: u8,
@@ -38,7 +38,7 @@ impl CardObsMeta {
             tera: def.is_tera,
             ace_spec: def.is_ace_spec,
             energy_provides: if def.supertype == Supertype::Energy {
-                def.energy_provides as u8
+                1 << (def.energy_provides as u8)
             } else {
                 0
             },
