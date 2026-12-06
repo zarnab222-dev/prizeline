@@ -6,16 +6,8 @@
 //! primitive; cards that would need an approximation stay out of the shard.
 //!
 //! Left out of this shard pending missing IR primitives (owner-reported):
-//! - Pokegear 3.0 (SVI/186): `TopDeckPick` has no public-reveal flag for the picked
-//!   Supporter, so the opponent would lose information the printed card gives them.
-//! - Poltchageist, Sinistcha, Shuppet, Banette (PBL/5, 6, 33, 34): their shared Ability
-//!   prevents the effects of opposing attacks *and Abilities*; `PreventOppAttackEffects`
-//!   covers attacks only. Sinistcha also needs counters on each opposing creature.
 //! - Spiritomb (PBL/35): no primitive multiplies existing damage counters.
-//! - Naveen (POR/79), Jirachi ex (30C/102): no draw-until-hand-size primitive; Jirachi ex
-//!   also needs damage that ignores Weakness/Resistance on the Active.
-//! - Teal Mask Ogerpon ex (TWM/25): ability frames carry no host attach target, so the
-//!   Basic Grass Energy cannot be attached to the ability's own host.
+//! - Jirachi ex (30C/102): needs damage that ignores Weakness/Resistance on the Active.
 //! - Wellspring Mask Ogerpon ex (TWM/64): no optional shuffle-3-attached-Energy cost and
 //!   no Bench-only snipe target.
 //! - Iron Leaves ex (TEF/25): no switch-host-into-Active, no repeated energy move onto host.
@@ -25,13 +17,16 @@
 //! - Koraidon ex (ASC/121): `OppKoLastTurn` counts every opponent-turn Knock Out, not
 //!   only Knock Outs by damage from an attack.
 
-use crate::author::{CardDraft, attack, pick};
-use crate::traits::TRAIT_ANCIENT;
+use crate::author::{CardDraft, ability, attack, cost_c, cost_p, pick, plain_attack, prog};
+use crate::traits::{TRAIT_ANCIENT, TRAIT_HIDE_N_SNEAK, TRAIT_TERA};
 use crate::{CardProvenance, CardVerificationStatus, PrintingAlias, StandardCardEntry};
-use prizeline_core::bytecode::DamageScale;
-use prizeline_core::{BoardFilter, CardFilter, Element, EnergyCost, PickDest, PickZone, RelSeat};
+use prizeline_core::bytecode::{DamageScale, TopDeckRest};
+use prizeline_core::{
+    BoardFilter, CardFilter, Condition, Element, EnergyCost, PassiveEffect, PickDest, PickZone,
+    RelSeat,
+};
 use prizeline_dsl::{
-    BuildError, CardSupertype, CreatureStage, EffectCategory, ElementType, RulingRef,
+    BuildError, CardSupertype, CreatureStage, EffectCategory, ElementType, RulingRef, TrainerKind,
 };
 
 /// Provenance checked line-by-line against the cited public printing pages.
@@ -61,8 +56,23 @@ const BASIC_CREATURE: StandardCardEntry = StandardCardEntry {
     provenance: verified("", ""),
 };
 
+const ITEM: StandardCardEntry = StandardCardEntry {
+    supertype: CardSupertype::Trainer,
+    stage: None,
+    trainer_kind: Some(TrainerKind::Item),
+    ..BASIC_CREATURE
+};
+
 /// Bound for "any amount" / "whole hand": exceeds every zone (`MAX_CARDS` is 120).
 const ANY_AMOUNT: u8 = u8::MAX;
+
+/// Hand size Naveen draws up to.
+const NAVEEN_HAND_SIZE: u8 = 5;
+
+/// Single forced discards Naveen unrolls so its draw cannot come up empty. A hand never
+/// exceeds one seat's card count (`MAX_CARDS / 2`), so at most that many minus
+/// `NAVEEN_HAND_SIZE - 1` discards are ever needed to fall below the draw target.
+const NAVEEN_FORCED_DISCARDS: u8 = (prizeline_core::MAX_CARDS / 2) as u8 - (NAVEEN_HAND_SIZE - 1);
 
 pub const ENTRIES: &[StandardCardEntry] = &[
     StandardCardEntry {
@@ -113,6 +123,111 @@ pub const ENTRIES: &[StandardCardEntry] = &[
         ),
         ..BASIC_CREATURE
     },
+    StandardCardEntry {
+        canonical_name: "Pokégear 3.0",
+        canonical_set: "SVI",
+        canonical_number: "186",
+        categories: &[EffectCategory::DeckSearchAndShuffle],
+        provenance: verified(
+            "limitless:SVI/186; limitless:BLK/84; official-rulebook-2026-02",
+            "Item: look at the top 7 cards of your deck; you may reveal a Supporter found there and put it into your hand; shuffle the other cards back into the deck",
+        ),
+        ..ITEM
+    },
+    StandardCardEntry {
+        canonical_name: "Teal Mask Ogerpon ex",
+        canonical_set: "TWM",
+        canonical_number: "25",
+        element: Some(ElementType::Grass),
+        hp: 210,
+        prize_value: 2,
+        trait_mask: TRAIT_TERA,
+        has_rule_box: true,
+        is_tera: true,
+        categories: &[
+            EffectCategory::PreventBenchAttackDamage,
+            EffectCategory::DrawCards,
+            EffectCategory::ActiveAttackDamage,
+        ],
+        provenance: verified(
+            "limitless:TWM/25; limitless:TWM/190; limitless:TWM/211; limitless:TWM/221; limitless:PRE/12; limitless:PRE/145; limitless:PRE/177; limitless:SVP/166; official-rulebook-2026-02",
+            "Basic Grass Tera ex, 210 HP, weak Fire, retreat 1; Teal Dance (once during your turn, per copy) attaches a Basic Grass Energy from hand to itself and, if attached, draws a card; [G][G][G] Myriad Leaf Shower does 30 plus 30 per Energy attached to both Active creatures",
+        ),
+        ..BASIC_CREATURE
+    },
+    StandardCardEntry {
+        canonical_name: "Poltchageist",
+        canonical_set: "PBL",
+        canonical_number: "5",
+        element: Some(ElementType::Grass),
+        hp: 30,
+        trait_mask: TRAIT_HIDE_N_SNEAK,
+        categories: &[EffectCategory::PlaceDamageCounters],
+        provenance: verified(
+            "limitless:PBL/5; official-rulebook-2026-02",
+            "Basic Grass, 30 HP, weak Fire, free retreat; Hide 'n' Sneak prevents all effects of opposing attacks and Abilities done to it (damage is not an effect); [C] places 1 damage counter on the opponent's Active",
+        ),
+        ..BASIC_CREATURE
+    },
+    StandardCardEntry {
+        canonical_name: "Sinistcha",
+        canonical_set: "PBL",
+        canonical_number: "6",
+        stage: Some(CreatureStage::Stage1),
+        element: Some(ElementType::Grass),
+        hp: 60,
+        trait_mask: TRAIT_HIDE_N_SNEAK,
+        categories: &[EffectCategory::PlaceDamageCounters],
+        provenance: verified(
+            "limitless:PBL/6; official-rulebook-2026-02",
+            "Stage 1 Grass (from Poltchageist), 60 HP, weak Fire, retreat 1; Hide 'n' Sneak; [C] places 4 damage counters on each of the opponent's creatures if its owner has 6 or more creatures with Hide 'n' Sneak in the discard pile (threshold, not scaling)",
+        ),
+        ..BASIC_CREATURE
+    },
+    StandardCardEntry {
+        canonical_name: "Shuppet",
+        canonical_set: "PBL",
+        canonical_number: "33",
+        element: Some(ElementType::Psychic),
+        hp: 50,
+        trait_mask: TRAIT_HIDE_N_SNEAK,
+        categories: &[EffectCategory::ActiveAttackDamage],
+        provenance: verified(
+            "limitless:PBL/33; official-rulebook-2026-02",
+            "Basic Psychic, 50 HP, weak Darkness, resist Fighting, retreat 1; Hide 'n' Sneak; [P] does 10",
+        ),
+        ..BASIC_CREATURE
+    },
+    StandardCardEntry {
+        canonical_name: "Banette",
+        canonical_set: "PBL",
+        canonical_number: "34",
+        stage: Some(CreatureStage::Stage1),
+        element: Some(ElementType::Psychic),
+        hp: 80,
+        trait_mask: TRAIT_HIDE_N_SNEAK,
+        categories: &[
+            EffectCategory::ActiveAttackDamage,
+            EffectCategory::DeckSearchAndShuffle,
+        ],
+        provenance: verified(
+            "limitless:PBL/34; official-rulebook-2026-02",
+            "Stage 1 Psychic (from Shuppet), 80 HP, weak Darkness, resist Fighting, retreat 1; Hide 'n' Sneak; [P] does 80, then you may search the deck for any card, put it into hand, and shuffle",
+        ),
+        ..BASIC_CREATURE
+    },
+    StandardCardEntry {
+        canonical_name: "Naveen",
+        canonical_set: "POR",
+        canonical_number: "79",
+        trainer_kind: Some(TrainerKind::Supporter),
+        categories: &[EffectCategory::DrawCards],
+        provenance: verified(
+            "limitless:POR/79; limitless:POR/112; official-rulebook-2026-02",
+            "Supporter: before drawing you may discard any number of hand cards, then draw until you have 5 in hand; unusable if no card could be drawn this way (empty deck), and the discard must leave fewer than 5 so the draw is never empty",
+        ),
+        ..ITEM
+    },
 ];
 
 const fn alias(
@@ -137,11 +252,35 @@ pub const PRINTING_ALIASES: &[PrintingAlias] = &[
     alias("TEF", "218", "TEF", "123"),
     alias("PRE", "166", "TEF", "123"),
     alias("SVP", "145", "TEF", "123"),
+    // Pokégear 3.0 (Scarlet & Violet-era reprint; pre-SV prints are not aliased)
+    alias("BLK", "84", "SVI", "186"),
+    // Teal Mask Ogerpon ex
+    alias("TWM", "190", "TWM", "25"),
+    alias("TWM", "211", "TWM", "25"),
+    alias("TWM", "221", "TWM", "25"),
+    alias("PRE", "12", "TWM", "25"),
+    alias("PRE", "145", "TWM", "25"),
+    alias("PRE", "177", "TWM", "25"),
+    alias("SVP", "166", "TWM", "25"),
+    // Naveen
+    alias("POR", "112", "POR", "79"),
 ];
 
+/// "Prevent all effects of your opponent's Pokémon's attacks and Abilities done to
+/// this Pokémon. (Damage is not an effect.)"
+const HIDE_N_SNEAK: PassiveEffect = PassiveEffect::PreventOppAttackAndAbilityEffects;
+
+/// Creatures with Hide 'n' Sneak in the Sinistcha owner's discard pile.
+const SIX_HIDE_N_SNEAK_IN_DISCARD: Condition = Condition::HasZoneMatching {
+    seat: RelSeat::Actor,
+    zone: PickZone::Discard,
+    filter: CardFilter::HasTrait(TRAIT_HIDE_N_SNEAK),
+    min: 6,
+};
+
 pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildError>> {
-    use Element::{Fighting, Lightning, Psychic};
-    use RelSeat::Actor;
+    use Element::{Darkness, Fighting, Fire, Grass, Lightning, Psychic};
+    use RelSeat::{Actor, Opponent};
 
     let built: Result<Option<CardDraft>, BuildError> = (|| {
         Ok(Some(match (entry.canonical_set, entry.canonical_number) {
@@ -192,6 +331,144 @@ pub fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildE
                         false,
                     );
                 })?],
+                ..CardDraft::default()
+            },
+            ("SVI", "186") => CardDraft {
+                trainer: Some(prog(|b| {
+                    b.precondition(Condition::DeckNonEmpty(Actor))
+                        .top_deck_pick_revealed(
+                            7,
+                            0,
+                            1,
+                            CardFilter::Supporter,
+                            TopDeckRest::ShuffleIntoDeck,
+                        );
+                })?),
+                ..CardDraft::default()
+            },
+            ("TWM", "25") => {
+                let grass = CardFilter::BasicEnergyOfElement(Grass);
+                CardDraft {
+                    weakness: Some(Fire),
+                    retreat: 1,
+                    // "Once during your turn" binds each copy separately: no named group.
+                    ability: Some(ability(None, false, |b| {
+                        b.precondition(Condition::HasZoneMatching {
+                            seat: Actor,
+                            zone: PickZone::Hand,
+                            filter: grass,
+                            min: 1,
+                        });
+                        // The precondition guarantees the attach, so the draw that is
+                        // conditional on attaching always follows (an empty deck draws 0).
+                        pick(
+                            b,
+                            PickZone::Hand,
+                            grass,
+                            1,
+                            1,
+                            PickDest::AttachToHost,
+                            false,
+                        );
+                        b.draw(Actor, 1);
+                    })?),
+                    attacks: vec![attack(EnergyCost::single(Grass, 3, 0), 30, |b| {
+                        b.deal_scaled_damage(30, 30, DamageScale::BothActivesAttachedEnergy, false);
+                    })?],
+                    ..CardDraft::default()
+                }
+            }
+            ("PBL", "5") => CardDraft {
+                weakness: Some(Fire),
+                retreat: 0,
+                passive: HIDE_N_SNEAK,
+                attacks: vec![attack(cost_c(1), 0, |b| {
+                    b.place_counters_on_seat_active(Opponent, 1);
+                })?],
+                ..CardDraft::default()
+            },
+            ("PBL", "6") => CardDraft {
+                weakness: Some(Fire),
+                retreat: 1,
+                evolves_from: Some("Poltchageist"),
+                passive: HIDE_N_SNEAK,
+                attacks: vec![attack(cost_c(1), 0, |b| {
+                    b.when(SIX_HIDE_N_SNEAK_IN_DISCARD, |b| {
+                        b.place_counters_on_each_opp_slot(4);
+                    });
+                })?],
+                ..CardDraft::default()
+            },
+            ("PBL", "33") => CardDraft {
+                weakness: Some(Darkness),
+                resistance: Some(Fighting),
+                retreat: 1,
+                passive: HIDE_N_SNEAK,
+                attacks: vec![plain_attack(cost_p(), 10)?],
+                ..CardDraft::default()
+            },
+            ("PBL", "34") => CardDraft {
+                weakness: Some(Darkness),
+                resistance: Some(Fighting),
+                retreat: 1,
+                evolves_from: Some("Shuppet"),
+                passive: HIDE_N_SNEAK,
+                attacks: vec![attack(cost_p(), 80, |b| {
+                    b.deal_active_damage(80);
+                    b.when(Condition::DeckNonEmpty(Actor), |b| {
+                        let skip = b.declare_label();
+                        let search = b.declare_label();
+                        let done = b.declare_label();
+                        b.choose_mode_to(&[skip, search])
+                            .bind_label(skip)
+                            .jump_to(done)
+                            .bind_label(search);
+                        pick(
+                            b,
+                            PickZone::Deck,
+                            CardFilter::Any,
+                            1,
+                            1,
+                            PickDest::ActorHand,
+                            false,
+                        );
+                        b.shuffle_deck(Actor).bind_label(done);
+                    });
+                })?],
+                ..CardDraft::default()
+            },
+            ("POR", "79") => CardDraft {
+                trainer: Some(prog(|b| {
+                    // Any discard still leaves a draw possible, so only an empty deck
+                    // makes "you can't draw any cards in this way" true at play time.
+                    b.precondition(Condition::DeckNonEmpty(Actor));
+                    pick(
+                        b,
+                        PickZone::Hand,
+                        CardFilter::Any,
+                        0,
+                        ANY_AMOUNT,
+                        PickDest::ActorDiscard,
+                        false,
+                    );
+                    // The card cannot resolve without drawing: while the hand is still at
+                    // or above the target, one more discard is mandatory. Forward-only
+                    // control flow, so the loop is unrolled to the largest possible hand.
+                    for _ in 0..NAVEEN_FORCED_DISCARDS {
+                        b.unless(Condition::HandSizeBelow(NAVEEN_HAND_SIZE), |b| {
+                            pick(
+                                b,
+                                PickZone::Hand,
+                                CardFilter::Any,
+                                1,
+                                1,
+                                PickDest::ActorDiscard,
+                                false,
+                            );
+                        });
+                    }
+                    b.draw_until_hand_size(NAVEEN_HAND_SIZE);
+                })?),
                 ..CardDraft::default()
             },
             _ => return Ok(None),
@@ -434,14 +711,24 @@ mod tests {
     // -----------------------------------------------------------------------
 
     const SHARD_DECKLIST: &str = "\
-Pokémon: 12
+Pokémon: 32
 4 Raging Bolt ex TEF 123
 4 Passimian SSP 111
 4 Tapu Koko ex JTG 51
+4 Teal Mask Ogerpon ex TWM 25
+4 Poltchageist PBL 5
+4 Sinistcha PBL 6
+4 Shuppet PBL 33
+4 Banette PBL 34
 
-Energy: 48
-24 Lightning Energy MEE 12
-24 Fighting Energy MEE 14
+Trainer: 8
+4 Pokégear 3.0 SVI 186
+4 Naveen POR 79
+
+Energy: 20
+7 Lightning Energy MEE 12
+7 Fighting Energy MEE 14
+6 Grass Energy MEE 9
 Total Cards: 60
 ";
 
@@ -496,56 +783,180 @@ Total Cards: 60
                     other.canonical_name
                 );
             }
-            for atk in def.attacks.iter().flatten() {
-                let pid = atk.program.expect("every attack is program-backed");
+            let programs = def
+                .attacks
+                .iter()
+                .flatten()
+                .map(|atk| atk.program.expect("every attack is program-backed"))
+                .chain(def.ability.and_then(|ab| ab.program))
+                .chain(def.trainer_program);
+            for pid in programs {
                 let program = &pool.programs[pid.0 as usize];
-                verify_program(program).expect("attack program re-verifies");
+                verify_program(program).expect("program re-verifies");
                 assert!(!render_program_text(program).trim().is_empty());
             }
-            assert!(def.ability.is_none() && def.trigger.is_none(), "{name}");
-            assert_eq!(def.passive, PassiveEffect::None, "{name}");
+            let printing = (entry.canonical_set, entry.canonical_number);
+            assert_eq!(def.ability.is_some(), printing == ("TWM", "25"), "{name}");
+            assert!(def.trigger.is_none(), "{name}");
+            assert_eq!(
+                def.trainer_program.is_some(),
+                entry.supertype == CardSupertype::Trainer,
+                "{name}"
+            );
+            let passive = if entry.trait_mask & TRAIT_HIDE_N_SNEAK == 0 {
+                PassiveEffect::None
+            } else {
+                PassiveEffect::PreventOppAttackAndAbilityEffects
+            };
+            assert_eq!(def.passive, passive, "{name}");
         }
     }
 
-    type Golden = (
-        (&'static str, &'static str),
-        u16,
-        Element,
-        Option<Element>,
-        u8,
-        u8,
-        bool,
-        u32,
-    );
+    /// One printed creature: (printing, stage, evolves from, hp, element, weakness,
+    /// resistance, retreat, prize value, rule box, trait mask, Tera).
+    struct Printed {
+        printing: (&'static str, &'static str),
+        stage: Stage,
+        evolves_from: Option<&'static str>,
+        hp: u16,
+        element: Element,
+        weakness: Option<Element>,
+        resistance: Option<Element>,
+        retreat: u8,
+        prize: u8,
+        rule_box: bool,
+        traits: u32,
+        tera: bool,
+    }
 
-    /// Printed-stat golden table: (printing, hp, element, weakness, retreat,
-    /// prize_value, rule_box, trait_mask). No card here has a Resistance.
+    const BASIC_PRINTED: Printed = Printed {
+        printing: ("", ""),
+        stage: Stage::Basic,
+        evolves_from: None,
+        hp: 0,
+        element: Element::Colorless,
+        weakness: None,
+        resistance: None,
+        retreat: 0,
+        prize: 1,
+        rule_box: false,
+        traits: 0,
+        tera: false,
+    };
+
+    /// Printed-stat golden table for every creature in the shard.
     #[test]
     fn creature_stats_match_printed_golden_table() {
-        use Element::{Dragon, Fighting, Lightning, Psychic};
-        let golden: &[Golden] = &[
-            (("TEF", "123"), 240, Dragon, None, 3, 2, true, TRAIT_ANCIENT),
-            (("SSP", "111"), 110, Fighting, Some(Psychic), 1, 1, false, 0),
-            (("JTG", "51"), 200, Lightning, Some(Fighting), 0, 2, true, 0),
+        use Element::{Darkness, Dragon, Fighting, Fire, Grass, Lightning, Psychic};
+        let golden = [
+            Printed {
+                printing: ("TEF", "123"),
+                hp: 240,
+                element: Dragon,
+                retreat: 3,
+                prize: 2,
+                rule_box: true,
+                traits: TRAIT_ANCIENT,
+                ..BASIC_PRINTED
+            },
+            Printed {
+                printing: ("SSP", "111"),
+                hp: 110,
+                element: Fighting,
+                weakness: Some(Psychic),
+                retreat: 1,
+                ..BASIC_PRINTED
+            },
+            Printed {
+                printing: ("JTG", "51"),
+                hp: 200,
+                element: Lightning,
+                weakness: Some(Fighting),
+                prize: 2,
+                rule_box: true,
+                ..BASIC_PRINTED
+            },
+            Printed {
+                printing: ("TWM", "25"),
+                hp: 210,
+                element: Grass,
+                weakness: Some(Fire),
+                retreat: 1,
+                prize: 2,
+                rule_box: true,
+                traits: TRAIT_TERA,
+                tera: true,
+                ..BASIC_PRINTED
+            },
+            Printed {
+                printing: ("PBL", "5"),
+                hp: 30,
+                element: Grass,
+                weakness: Some(Fire),
+                traits: TRAIT_HIDE_N_SNEAK,
+                ..BASIC_PRINTED
+            },
+            Printed {
+                printing: ("PBL", "6"),
+                stage: Stage::Stage1,
+                evolves_from: Some("Poltchageist"),
+                hp: 60,
+                element: Grass,
+                weakness: Some(Fire),
+                retreat: 1,
+                traits: TRAIT_HIDE_N_SNEAK,
+                ..BASIC_PRINTED
+            },
+            Printed {
+                printing: ("PBL", "33"),
+                hp: 50,
+                element: Psychic,
+                weakness: Some(Darkness),
+                resistance: Some(Fighting),
+                retreat: 1,
+                traits: TRAIT_HIDE_N_SNEAK,
+                ..BASIC_PRINTED
+            },
+            Printed {
+                printing: ("PBL", "34"),
+                stage: Stage::Stage1,
+                evolves_from: Some("Shuppet"),
+                hp: 80,
+                element: Psychic,
+                weakness: Some(Darkness),
+                resistance: Some(Fighting),
+                retreat: 1,
+                traits: TRAIT_HIDE_N_SNEAK,
+                ..BASIC_PRINTED
+            },
         ];
-        assert_eq!(golden.len(), ENTRIES.len());
+        let creatures = ENTRIES
+            .iter()
+            .filter(|e| e.supertype == CardSupertype::Creature)
+            .count();
+        assert_eq!(golden.len(), creatures);
         let pool = pool();
-        for &((set, number), hp, element, weak, retreat, prize, rule_box, traits) in golden {
+        for g in golden {
+            let (set, number) = g.printing;
             let def = &pool.card_defs[printing_id(set, number).0 as usize];
             let tag = format!("{set} {number}");
             assert_eq!(def.supertype, Supertype::Creature, "{tag}");
-            assert_eq!(def.stage, Some(Stage::Basic), "{tag} stage");
-            assert_eq!(def.evolves_from_species, None, "{tag} evolves_from");
-            assert_eq!(def.hp, hp, "{tag} hp");
-            assert_eq!(def.element, element, "{tag} element");
-            assert_eq!(def.weakness, weak, "{tag} weakness");
-            assert_eq!(def.resistance, None, "{tag} resistance");
-            assert_eq!(def.retreat_cost, retreat, "{tag} retreat");
-            assert_eq!(def.prize_value, prize, "{tag} prize");
-            assert_eq!(def.has_rule_box, rule_box, "{tag} rule box");
-            assert_eq!(def.trait_mask, traits, "{tag} traits");
-            assert_eq!(def.trait_mask & (TRAIT_TERA | TRAIT_FUTURE), 0, "{tag}");
-            assert!(!def.is_tera && !def.is_ace_spec, "{tag} flags");
+            assert_eq!(def.stage, Some(g.stage), "{tag} stage");
+            let base = g
+                .evolves_from
+                .map(|n| pool.card_defs[id(n).0 as usize].species_id);
+            assert_eq!(def.evolves_from_species, base, "{tag} evolves_from");
+            assert_eq!(def.hp, g.hp, "{tag} hp");
+            assert_eq!(def.element, g.element, "{tag} element");
+            assert_eq!(def.weakness, g.weakness, "{tag} weakness");
+            assert_eq!(def.resistance, g.resistance, "{tag} resistance");
+            assert_eq!(def.retreat_cost, g.retreat, "{tag} retreat");
+            assert_eq!(def.prize_value, g.prize, "{tag} prize");
+            assert_eq!(def.has_rule_box, g.rule_box, "{tag} rule box");
+            assert_eq!(def.trait_mask, g.traits, "{tag} traits");
+            assert_eq!(def.trait_mask & TRAIT_FUTURE, 0, "{tag}");
+            assert_eq!(def.is_tera, g.tera, "{tag} tera");
+            assert!(!def.is_ace_spec, "{tag} ace spec");
         }
     }
 
@@ -708,8 +1119,38 @@ Total Cards: 60
         }
         // A fifth copy across canonical + reprint printings is rejected by name.
         let five =
-            SHARD_DECKLIST.replace("24 Lightning", "23 Lightning") + "1 Raging Bolt ex PRE 166\n";
+            SHARD_DECKLIST.replace("7 Lightning", "6 Lightning") + "1 Raging Bolt ex PRE 166\n";
+        assert!(five.contains("6 Lightning"));
         assert!(parse_and_validate_standard_deck(&five).is_err());
+        for (name, printed, reprints) in [
+            ("Pokégear 3.0", "SVI 186", &["BLK 84"][..]),
+            (
+                "Teal Mask Ogerpon ex",
+                "TWM 25",
+                &[
+                    "TWM 190", "TWM 211", "TWM 221", "PRE 12", "PRE 145", "PRE 177", "SVP 166",
+                ],
+            ),
+            ("Naveen", "POR 79", &["POR 112"]),
+        ] {
+            for reprint in reprints {
+                let list = SHARD_DECKLIST
+                    .replace(&format!("{name} {printed}"), &format!("{name} {reprint}"));
+                assert_ne!(list, SHARD_DECKLIST);
+                assert_eq!(
+                    parse_and_validate_standard_deck(&list),
+                    canonical,
+                    "{reprint}"
+                );
+            }
+        }
+        // Pre-Scarlet & Violet Pokégear prints are deliberately not aliased.
+        for (set, number) in [("SSH", "174"), ("UNB", "182"), ("HS", "96")] {
+            assert!(
+                lookup_card(&PrintingId::new(set, number)).is_none(),
+                "{set} {number}"
+            );
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -861,7 +1302,8 @@ Total Cards: 60
         // Empty-hand Burst Roar skips the discard prompt and still draws 6.
         let pool = compile_standard_card_pool().unwrap();
         let energy_slot = [(lightning, 0)];
-        let mut board = [prizeline_core::SettledBoardSlot::default(); prizeline_core::MAX_BOARD_SLOTS];
+        let mut board =
+            [prizeline_core::SettledBoardSlot::default(); prizeline_core::MAX_BOARD_SLOTS];
         board[0] = prizeline_core::SettledBoardSlot {
             root: Some((bolt, 0)),
             attached_energy: &energy_slot,
@@ -906,7 +1348,8 @@ Total Cards: 60
             deck: [&deck0, &deck1],
             prizes: [&prizes, &prizes],
         };
-        let (mut st, _) = prizeline_core::MatchState::from_settled_main_snapshot(&empty_spec, &snap).unwrap();
+        let (mut st, _) =
+            prizeline_core::MatchState::from_settled_main_snapshot(&empty_spec, &snap).unwrap();
         st.apply_action(&empty_spec, roar).unwrap();
         assert_eq!(st.phase(), prizeline_core::Phase::Main);
         assert_eq!(st.active_seat(), P1);
@@ -974,5 +1417,692 @@ Total Cards: 60
                 Ok(())
             });
         }
+    }
+
+    // Wave 2C program shapes
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn wave_2c_programs_match_printed_text() {
+        use Element::{Grass, Psychic};
+        let pool = pool();
+        let def = |set, number| pool.card_defs[printing_id(set, number).0 as usize];
+        let instrs = |pid: Option<prizeline_core::ProgramId>| {
+            let program = &pool.programs[pid.expect("program-backed").0 as usize];
+            (program.preconditions.clone(), program.instrs.clone())
+        };
+
+        let (pre, code) = instrs(def("SVI", "186").trainer_program);
+        assert_eq!(pre, [Condition::DeckNonEmpty(RelSeat::Actor)]);
+        assert_eq!(
+            code,
+            [
+                Instr::TopDeckPick {
+                    look: 7,
+                    min: 0,
+                    max: 1,
+                    filter: CardFilter::Supporter,
+                    rest_dest: TopDeckRest::ShuffleIntoDeck,
+                    reveal_public: true,
+                },
+                Instr::Halt,
+            ]
+        );
+
+        let ogerpon = def("TWM", "25");
+        let dance = ogerpon.ability.expect("Teal Dance");
+        assert_eq!(dance.named_group_bit, None, "per-copy once per turn");
+        assert!(!dance.requires_opp_ko_last_turn && !dance.is_self_ko);
+        let grass = CardFilter::BasicEnergyOfElement(Grass);
+        let (pre, code) = instrs(dance.program);
+        assert_eq!(
+            pre,
+            [Condition::HasZoneMatching {
+                seat: RelSeat::Actor,
+                zone: PickZone::Hand,
+                filter: grass,
+                min: 1,
+            }]
+        );
+        assert_eq!(
+            code,
+            [
+                Instr::PickFromZone {
+                    zone_owner: RelSeat::Actor,
+                    src: PickZone::Hand,
+                    filter: grass,
+                    min: 1,
+                    max: 1,
+                    distinct_elements: false,
+                    dest: PickDest::AttachToHost,
+                    reveal_public: false,
+                },
+                Instr::Draw {
+                    seat: RelSeat::Actor,
+                    count: 1
+                },
+                Instr::Halt,
+            ]
+        );
+        assert_eq!(ogerpon.attacks[1], None);
+        let shower = ogerpon.attacks[0].unwrap();
+        assert_eq!(shower.cost, EnergyCost::single(Grass, 3, 0));
+        assert_eq!(shower.base_damage, 30);
+        assert_eq!(
+            instrs(shower.program).1,
+            [
+                Instr::DealScaledDamage {
+                    base: 30,
+                    per_unit: 30,
+                    scale: DamageScale::BothActivesAttachedEnergy,
+                    ignore_defender_effects: false,
+                },
+                Instr::Halt,
+            ]
+        );
+
+        let drop = def("PBL", "5").attacks[0].unwrap();
+        assert_eq!(drop.cost, EnergyCost::colorless(1));
+        assert_eq!(
+            instrs(drop.program).1,
+            [
+                Instr::PlaceCountersOnSeatActive {
+                    seat: RelSeat::Opponent,
+                    counters: 1
+                },
+                Instr::Halt,
+            ]
+        );
+
+        let spin = def("PBL", "6").attacks[0].unwrap();
+        assert_eq!(spin.cost, EnergyCost::colorless(1));
+        assert_eq!(spin.base_damage, 0);
+        assert!(matches!(
+            instrs(spin.program).1[..],
+            [
+                Instr::JumpIf { .. },
+                Instr::Jump { .. },
+                Instr::PlaceCountersOnEachOppSlot { counters: 4 },
+                Instr::Halt,
+            ] | [
+                Instr::JumpIf { .. },
+                Instr::PlaceCountersOnEachOppSlot { counters: 4 },
+                Instr::Halt,
+            ]
+        ));
+
+        let hang = def("PBL", "33").attacks[0].unwrap();
+        assert_eq!(hang.cost, EnergyCost::single(Psychic, 1, 0));
+        assert_eq!(
+            instrs(hang.program).1,
+            [Instr::DealActiveDamage { base: 10 }, Instr::Halt]
+        );
+
+        let pull = def("PBL", "34").attacks[0].unwrap();
+        assert_eq!(pull.cost, EnergyCost::single(Psychic, 1, 0));
+        assert_eq!(pull.base_damage, 80);
+        let (_, code) = instrs(pull.program);
+        assert_eq!(code[0], Instr::DealActiveDamage { base: 80 });
+        assert!(code.iter().any(|i| matches!(
+            i,
+            Instr::PickFromZone {
+                src: PickZone::Deck,
+                filter: CardFilter::Any,
+                min: 1,
+                max: 1,
+                dest: PickDest::ActorHand,
+                reveal_public: false,
+                ..
+            }
+        )));
+        assert!(code.contains(&Instr::ShuffleDeck {
+            seat: RelSeat::Actor
+        }));
+
+        let (pre, code) = instrs(def("POR", "79").trainer_program);
+        assert_eq!(pre, [Condition::DeckNonEmpty(RelSeat::Actor)]);
+        let forced = code
+            .iter()
+            .filter(|i| matches!(i, Instr::PickFromZone { min: 1, max: 1, .. }))
+            .count();
+        assert_eq!(forced, usize::from(NAVEEN_FORCED_DISCARDS));
+        assert_eq!(
+            code[code.len() - 2..],
+            [Instr::DrawUntilHandSize { count: 5 }, Instr::Halt]
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Exact positions: settled main-phase snapshots (deck order is top-first),
+    // driven only through public kernel transitions with invariants checked.
+    // -----------------------------------------------------------------------
+
+    #[derive(Clone)]
+    struct Mon {
+        def: CardDefId,
+        under: Vec<CardDefId>,
+        energy: Vec<CardDefId>,
+        damage: u16,
+    }
+
+    fn mon(def: CardDefId) -> Mon {
+        Mon {
+            def,
+            under: Vec::new(),
+            energy: Vec::new(),
+            damage: 0,
+        }
+    }
+
+    impl Mon {
+        fn on(mut self, basic: CardDefId) -> Self {
+            self.under.push(basic);
+            self
+        }
+
+        fn with(mut self, energy: &[CardDefId]) -> Self {
+            self.energy.extend_from_slice(energy);
+            self
+        }
+
+        fn hurt(mut self, damage: u16) -> Self {
+            self.damage = damage;
+            self
+        }
+    }
+
+    /// One seat: `board[0]` is the Active, the rest the Bench in order. Unlisted cards
+    /// are `filler`, padded below `deck` (or into the discard when `empty_deck`).
+    struct Side {
+        board: Vec<Mon>,
+        hand: Vec<CardDefId>,
+        deck: Vec<CardDefId>,
+        discard: Vec<CardDefId>,
+        filler: CardDefId,
+        empty_deck: bool,
+    }
+
+    fn side(board: Vec<Mon>, filler: CardDefId) -> Side {
+        Side {
+            board,
+            hand: Vec::new(),
+            deck: Vec::new(),
+            discard: Vec::new(),
+            filler,
+            empty_deck: false,
+        }
+    }
+
+    /// Settled turn-3 main phase with P0 to act; Standard deck size and Prize count.
+    fn position(p0: &Side, p1: &Side) -> (MatchSpec, MatchState) {
+        const DECK: usize = 60;
+        const PRIZES: usize = 6;
+        let tag = |v: &[CardDefId]| v.iter().map(|&d| (d, 0)).collect::<Vec<_>>();
+        let mut lists = [Vec::new(), Vec::new()];
+        let mut decks = [Vec::new(), Vec::new()];
+        let mut discards = [Vec::new(), Vec::new()];
+        let mut prizes = [Vec::new(), Vec::new()];
+        let mut hands = [Vec::new(), Vec::new()];
+        for (seat, s) in [p0, p1].into_iter().enumerate() {
+            let mut all = Vec::new();
+            for m in &s.board {
+                all.push(m.def);
+                all.extend_from_slice(&m.under);
+                all.extend_from_slice(&m.energy);
+            }
+            all.extend_from_slice(&s.hand);
+            all.extend_from_slice(&s.discard);
+            all.extend_from_slice(&s.deck);
+            let pad = DECK - PRIZES - all.len();
+            let mut deck = s.deck.clone();
+            let mut discard = s.discard.clone();
+            let target = if s.empty_deck {
+                &mut discard
+            } else {
+                &mut deck
+            };
+            target.extend(std::iter::repeat_n(s.filler, pad));
+            all.extend(std::iter::repeat_n(s.filler, pad + PRIZES));
+            decks[seat] = tag(&deck);
+            discards[seat] = tag(&discard);
+            prizes[seat] = tag(&[s.filler; PRIZES]);
+            hands[seat] = tag(&s.hand);
+            lists[seat] = all;
+        }
+        let pool = pool();
+        let spec = MatchSpec::with_programs(
+            FormatConfig::STANDARD_2026_02,
+            pool.card_defs,
+            pool.programs,
+            &lists[0],
+            &lists[1],
+        )
+        .expect("snapshot spec");
+
+        let placed: Vec<(usize, &Mon)> = [(P0, p0), (P1, p1)]
+            .into_iter()
+            .flat_map(|(seat, s)| {
+                s.board.iter().enumerate().map(move |(i, m)| {
+                    let slot = match i {
+                        0 => active_slot(seat),
+                        _ => bench_slot(seat, i - 1),
+                    };
+                    (slot, m)
+                })
+            })
+            .collect();
+        let attached: Vec<[Vec<(CardDefId, i32)>; 2]> = placed
+            .iter()
+            .map(|(_, m)| [tag(&m.under), tag(&m.energy)])
+            .collect();
+        let mut board =
+            [prizeline_core::SettledBoardSlot::default(); prizeline_core::MAX_BOARD_SLOTS];
+        for (&(slot, m), [under, energy]) in placed.iter().zip(&attached) {
+            board[slot] = prizeline_core::SettledBoardSlot {
+                root: Some((m.def, 0)),
+                under_evolutions: under,
+                attached_energy: energy,
+                damage: m.damage,
+                turn_entered: 1,
+                ..prizeline_core::SettledBoardSlot::default()
+            };
+        }
+        let snap = prizeline_core::SettledMainSnapshot {
+            run_seed: 5,
+            episode_id: 0,
+            turn: 3,
+            first_seat: P0,
+            active_seat: P0,
+            flags: [0; 2],
+            bench_limit: [5; 2],
+            ability_group_used: [0; 2],
+            effects: &[],
+            stadium: None,
+            board_slots: &board,
+            hand: [&hands[0], &hands[1]],
+            discard: [&discards[0], &discards[1]],
+            lost: [&[], &[]],
+            deck: [&decks[0], &decks[1]],
+            prizes: [&prizes[0], &prizes[1]],
+        };
+        let (st, _) = MatchState::from_settled_main_snapshot(&spec, &snap).expect("snapshot");
+        st.verify_invariants().expect("snapshot invariants");
+        (spec, st)
+    }
+
+    impl<'a> Game<'a> {
+        fn at(spec: &'a MatchSpec, st: MatchState) -> Self {
+            Self {
+                spec,
+                st,
+                out: StepOutcome::Decision { chooser: P0 },
+            }
+        }
+
+        fn offered(&self) -> Vec<CardDefId> {
+            self.legal()
+                .into_iter()
+                .filter_map(|a| match a {
+                    Action::ChooseCardDef { def_id } => Some(def_id),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn choose(&mut self, def_id: CardDefId) {
+            self.act(Action::ChooseCardDef { def_id });
+        }
+
+        fn deck_len(&self, seat: Seat) -> u8 {
+            self.st.player_view(self.spec, seat).own_deck_len
+        }
+    }
+
+    #[test]
+    fn pokegear_reveals_only_the_chosen_supporter_and_keeps_the_other_six_private() {
+        let gear = printing_id("SVI", "186");
+        let (boss, naveen, crispin) = (id("Boss's Orders"), id("Naveen"), id("Crispin"));
+        let (passimian, fighting) = (id("Passimian"), id("Fighting Energy"));
+        let mut p0 = side(vec![mon(passimian)], fighting);
+        p0.hand = vec![gear];
+        // Two Supporters inside the top 7; Crispin is 8th and must stay out of reach.
+        p0.deck = vec![
+            fighting, boss, fighting, naveen, passimian, fighting, fighting, crispin,
+        ];
+        let p1 = side(vec![mon(passimian)], fighting);
+        let (spec, st) = position(&p0, &p1);
+
+        for take in [true, false] {
+            let mut g = Game::at(&spec, st.clone());
+            let deck_before = g.deck_len(P0);
+            g.act(Action::PlayTrainer { def_id: gear });
+            assert!(g.at_prompt());
+            assert_eq!(sorted(g.offered()), sorted(vec![boss, naveen]));
+            assert!(g.can(Action::Done), "taking a Supporter is optional");
+            // While the 7 are looked at, none is public.
+            assert!(g.st.player_view(&spec, P1).opp_revealed_hand.is_empty());
+            if take {
+                g.choose(boss);
+            } else {
+                g.act(Action::Done);
+            }
+            assert!(g.main_turn(P0));
+            assert_eq!(g.pile(discard_pile(P0)), vec![gear]);
+            let p1_view = g.st.player_view(&spec, P1);
+            if take {
+                assert_eq!(g.hand(P0), vec![boss]);
+                assert_eq!(
+                    p1_view.opp_revealed_hand,
+                    vec![boss],
+                    "Supporter is revealed"
+                );
+                assert_eq!(g.deck_len(P0), deck_before - 1);
+            } else {
+                assert!(g.hand(P0).is_empty());
+                assert!(p1_view.opp_revealed_hand.is_empty());
+                assert_eq!(g.deck_len(P0), deck_before);
+            }
+            // The other six went back unrevealed: P1's view is invariant under any
+            // permutation of P0's hidden cards.
+            for perm_seed in 0..8 {
+                let perm = g.st.clone_with_permuted_hidden(&spec, P1, perm_seed);
+                assert_eq!(perm.player_view(&spec, P1), p1_view, "seed {perm_seed}");
+            }
+            assert!(p1_view.opp_deck_known_top.is_empty());
+        }
+
+        // An empty deck makes Pokégear unplayable.
+        p0.deck.clear();
+        p0.empty_deck = true;
+        let (spec, st) = position(&p0, &p1);
+        assert!(!Game::at(&spec, st).can(Action::PlayTrainer { def_id: gear }));
+    }
+
+    #[test]
+    fn teal_dance_attaches_to_its_own_host_per_copy_and_myriad_leaf_shower_counts_both_actives() {
+        let ogerpon = id("Teal Mask Ogerpon ex");
+        let (bolt, grass, lightning, fighting) = (
+            id("Raging Bolt ex"),
+            id("Grass Energy"),
+            id("Lightning Energy"),
+            id("Fighting Energy"),
+        );
+        let mut p0 = side(
+            vec![mon(ogerpon).with(&[grass, grass]), mon(ogerpon)],
+            fighting,
+        );
+        p0.hand = vec![grass, grass];
+        let p1 = side(vec![mon(bolt).with(&[lightning, fighting])], fighting);
+        let (spec, st) = position(&p0, &p1);
+        let mut g = Game::at(&spec, st);
+        let (active, benched) = (A0, bench(P0, 0));
+
+        g.act(Action::UseAbility { slot: benched });
+        g.take_all();
+        assert!(g.main_turn(P0));
+        assert_eq!(
+            g.energy(benched),
+            vec![grass],
+            "attached to the ability's own host"
+        );
+        assert_eq!(
+            sorted(g.hand(P0)),
+            sorted(vec![grass, fighting]),
+            "drew one"
+        );
+        assert!(
+            !g.can(Action::UseAbility { slot: benched }),
+            "once per turn"
+        );
+        // The other copy keeps its own use, and Teal Dance is not the turn's attachment.
+        assert!(g.can(Action::UseAbility { slot: active }));
+        assert!(g.can(Action::AttachEnergy {
+            def_id: grass,
+            slot: active
+        }));
+        g.act(Action::UseAbility { slot: active });
+        g.take_all();
+        assert_eq!(g.energy(active), vec![grass, grass, grass]);
+        assert_eq!(g.hand(P0), vec![fighting, fighting]);
+        assert!(!g.can(Action::UseAbility { slot: active }));
+
+        // 30 + 30 x (3 on own Active + 2 on the defender); the Benched copy's Energy
+        // does not count, and the Dragon defender has no Weakness.
+        g.act(Action::Attack { attack_idx: 0 });
+        g.decline();
+        assert!(g.main_turn(P1));
+        assert_eq!(g.damage(A1), 180);
+
+        // No Basic Grass Energy in hand: Teal Dance is not offered.
+        let mut dry = side(vec![mon(ogerpon)], fighting);
+        dry.hand = vec![fighting, lightning];
+        let (spec, st) = position(&dry, &p1);
+        assert!(!Game::at(&spec, st).can(Action::UseAbility { slot: A0 }));
+
+        // Empty deck: the attach still happens, the draw finds nothing, play continues.
+        let mut empty = side(vec![mon(ogerpon)], fighting);
+        empty.hand = vec![grass];
+        empty.empty_deck = true;
+        let (spec, st) = position(&empty, &p1);
+        let mut g = Game::at(&spec, st);
+        g.act(Action::UseAbility { slot: A0 });
+        g.take_all();
+        assert!(g.main_turn(P0));
+        assert_eq!(g.energy(A0), vec![grass]);
+        assert!(g.hand(P0).is_empty());
+    }
+
+    #[test]
+    fn hide_n_sneak_blocks_opposing_attack_effects_but_not_damage() {
+        let (polt, shuppet, passimian) = (id("Poltchageist"), id("Shuppet"), id("Passimian"));
+        let (fighting, psychic) = (id("Fighting Energy"), id("Psychic Energy"));
+        // Furtive Drop's counter is an attack effect: blocked on Shuppet only.
+        for (defender, expected) in [(shuppet, 0), (passimian, 10)] {
+            let p0 = side(vec![mon(polt).with(&[fighting])], fighting);
+            let p1 = side(vec![mon(defender)], fighting);
+            let (spec, st) = position(&p0, &p1);
+            let mut g = Game::at(&spec, st);
+            g.act(Action::Attack { attack_idx: 0 });
+            g.decline();
+            assert!(g.main_turn(P1));
+            assert_eq!(g.damage(A1), expected);
+        }
+        // Damage is not an effect: Hang Down still hits a Hide 'n' Sneak defender.
+        let p0 = side(vec![mon(shuppet).with(&[psychic])], fighting);
+        let p1 = side(vec![mon(polt)], fighting);
+        let (spec, st) = position(&p0, &p1);
+        let mut g = Game::at(&spec, st);
+        g.act(Action::Attack { attack_idx: 0 });
+        g.decline();
+        assert!(g.main_turn(P1));
+        assert_eq!(g.damage(A1), 10);
+    }
+
+    #[test]
+    fn matcha_spin_needs_six_hide_n_sneak_in_discard_and_skips_shielded_targets() {
+        let (polt, sinistcha, shuppet, banette) = (
+            id("Poltchageist"),
+            id("Sinistcha"),
+            id("Shuppet"),
+            id("Banette"),
+        );
+        let (passimian, koko, fighting) =
+            (id("Passimian"), id("Tapu Koko ex"), id("Fighting Energy"));
+        let six = vec![shuppet, shuppet, banette, polt, polt, sinistcha];
+        for (discard, expected) in [(six[..5].to_vec(), 0), (six.clone(), 40)] {
+            let mut p0 = side(vec![mon(sinistcha).on(polt).with(&[fighting])], fighting);
+            // Non-Hide 'n' Sneak discards never count toward the six.
+            p0.discard = [discard, vec![passimian, passimian]].concat();
+            let p1 = side(
+                vec![mon(passimian), mon(banette).on(shuppet), mon(koko)],
+                fighting,
+            );
+            let (spec, st) = position(&p0, &p1);
+            let mut g = Game::at(&spec, st);
+            g.act(Action::Attack { attack_idx: 0 });
+            g.decline();
+            assert!(g.main_turn(P1));
+            assert_eq!(g.damage(A1), expected, "Active");
+            assert_eq!(g.damage(bench(P1, 1)), expected, "Benched");
+            assert_eq!(
+                g.damage(bench(P1, 0)),
+                0,
+                "Hide 'n' Sneak blocks the counters"
+            );
+        }
+    }
+
+    #[test]
+    fn hide_n_sneak_blocks_opposing_ability_counters_but_not_boss_orders() {
+        let (munkidori, shuppet, banette, passimian) = (
+            id("Munkidori"),
+            id("Shuppet"),
+            id("Banette"),
+            id("Passimian"),
+        );
+        let (darkness, fighting, boss) = (
+            id("Darkness Energy"),
+            id("Fighting Energy"),
+            id("Boss's Orders"),
+        );
+        // Munkidori's ability moves 3 counters onto an opposing creature.
+        for (target, shielded) in [(A1, true), (bench(P1, 0), false)] {
+            let p0 = side(vec![mon(munkidori).with(&[darkness]).hurt(30)], fighting);
+            let p1 = side(vec![mon(shuppet), mon(passimian)], fighting);
+            let (spec, st) = position(&p0, &p1);
+            let mut g = Game::at(&spec, st);
+            g.act(Action::UseAbility { slot: A0 });
+            g.act(Action::ChooseSlot { slot: A0 });
+            g.act(Action::ChooseSlot { slot: target });
+            g.act(Action::ChooseCount { count: 3 });
+            assert!(g.main_turn(P0));
+            assert_eq!(g.damage(target), if shielded { 0 } else { 30 });
+        }
+        // A Supporter is not a creature's attack or Ability: Boss's Orders still gusts.
+        let mut p0 = side(vec![mon(passimian)], fighting);
+        p0.hand = vec![boss];
+        let p1 = side(vec![mon(passimian), mon(banette).on(shuppet)], fighting);
+        let (spec, st) = position(&p0, &p1);
+        let mut g = Game::at(&spec, st);
+        g.act(Action::PlayTrainer { def_id: boss });
+        assert!(g.can(Action::ChooseSlot { slot: bench(P1, 0) }));
+        g.act(Action::ChooseSlot { slot: bench(P1, 0) });
+        assert!(g.main_turn(P0));
+        assert_eq!(g.slot(A1).unwrap().root_def, Some(banette));
+        assert_eq!(g.slot(bench(P1, 0)).unwrap().root_def, Some(passimian));
+    }
+
+    #[test]
+    fn banette_puppet_pull_does_80_then_optionally_searches_any_card() {
+        let (banette, shuppet, bolt, boss) = (
+            id("Banette"),
+            id("Shuppet"),
+            id("Raging Bolt ex"),
+            id("Boss's Orders"),
+        );
+        let (psychic, fighting) = (id("Psychic Energy"), id("Fighting Energy"));
+        let mut p0 = side(vec![mon(banette).on(shuppet).with(&[psychic])], fighting);
+        p0.deck = vec![fighting, boss];
+        let p1 = side(vec![mon(bolt)], fighting);
+        let (spec, st) = position(&p0, &p1);
+        for search in [true, false] {
+            let mut g = Game::at(&spec, st.clone());
+            let deck_before = g.deck_len(P0);
+            g.act(Action::Attack { attack_idx: 0 });
+            assert_eq!(
+                g.legal(),
+                vec![
+                    Action::ChooseCount { count: 0 },
+                    Action::ChooseCount { count: 1 }
+                ]
+            );
+            g.act(Action::ChooseCount {
+                count: u8::from(search),
+            });
+            if search {
+                assert!(
+                    !g.can(Action::Done),
+                    "an unfiltered search must find a card"
+                );
+                assert_eq!(sorted(g.offered()), sorted(vec![fighting, boss]));
+                g.choose(boss);
+            }
+            assert!(g.main_turn(P1));
+            assert_eq!(g.damage(A1), 80);
+            if search {
+                assert_eq!(g.hand(P0), vec![boss]);
+                assert_eq!(g.deck_len(P0), deck_before - 1);
+            } else {
+                assert!(g.hand(P0).is_empty());
+                assert_eq!(g.deck_len(P0), deck_before);
+            }
+        }
+    }
+
+    #[test]
+    fn naveen_optionally_discards_then_must_draw_up_to_five() {
+        let naveen = id("Naveen");
+        let (passimian, fighting, grass) =
+            (id("Passimian"), id("Fighting Energy"), id("Grass Energy"));
+        let p1 = side(vec![mon(passimian)], fighting);
+        let play = |hand: Vec<CardDefId>, empty_deck: bool| {
+            let mut p0 = side(vec![mon(passimian)], fighting);
+            p0.hand = [vec![naveen], hand].concat();
+            p0.empty_deck = empty_deck;
+            position(&p0, &p1)
+        };
+
+        // Small hand, no discard: two kept, three drawn.
+        let (spec, st) = play(vec![grass, grass], false);
+        let mut g = Game::at(&spec, st);
+        g.act(Action::PlayTrainer { def_id: naveen });
+        assert!(g.can(Action::Done), "the discard is optional");
+        g.act(Action::Done);
+        assert!(g.main_turn(P0));
+        assert_eq!(g.hand(P0).len(), 5);
+        assert_eq!(
+            g.pile(discard_pile(P0)),
+            vec![naveen],
+            "only Naveen is discarded"
+        );
+
+        // Discarding the whole hand first draws a fresh five.
+        let (spec, st) = play(vec![grass, grass], false);
+        let mut g = Game::at(&spec, st);
+        g.act(Action::PlayTrainer { def_id: naveen });
+        g.take_all();
+        assert!(g.main_turn(P0));
+        assert_eq!(g.hand(P0), vec![fighting; 5]);
+        assert_eq!(
+            sorted(g.pile(discard_pile(P0))),
+            sorted(vec![naveen, grass, grass])
+        );
+
+        // Seven other cards: declining the optional discard still forces three single
+        // discards (no `Done`), so the draw is never empty.
+        let (spec, st) = play(vec![grass; 7], false);
+        let mut g = Game::at(&spec, st);
+        let deck_before = g.deck_len(P0);
+        g.act(Action::PlayTrainer { def_id: naveen });
+        g.act(Action::Done);
+        for left in (5..=7).rev() {
+            assert_eq!(g.hand(P0).len(), left);
+            assert!(g.at_prompt() && !g.can(Action::Done), "forced at {left}");
+            g.choose(grass);
+        }
+        assert!(g.main_turn(P0));
+        assert_eq!(
+            sorted(g.hand(P0)),
+            sorted(vec![grass, grass, grass, grass, fighting])
+        );
+        assert_eq!(g.deck_len(P0), deck_before - 1);
+        assert_eq!(
+            sorted(g.pile(discard_pile(P0))),
+            sorted(vec![naveen, grass, grass, grass])
+        );
+
+        // Empty deck: no card could be drawn, so Naveen cannot be played.
+        let (spec, st) = play(vec![grass], true);
+        assert!(!Game::at(&spec, st).can(Action::PlayTrainer { def_id: naveen }));
     }
 }
