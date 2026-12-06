@@ -2,49 +2,68 @@
 
 clean-room, cpu-bound rust engine, rl runtime, and imperfect-information search toolkit for competitive pokemon tcg — engineered for verifiable rules fidelity, zero-allocation branching, and hardware-profiled throughput.
 
-> **status:** planning and v0.1 workspace scaffold (2026-12-05). no simulator, solver, or league throughput numbers have been measured yet.
+> **status (2026-12-06):** v0.1 rules kernel (`2,816 B` `MatchState`, `41`-opcode bytecode VM), `99` verified 2026 Standard cards (`195` printings), `10` proven tactical puzzles, pure-Rust vectorized rollout/search pool (`prizeline-env`, `#![forbid(unsafe_code)]`), and Miri-verified thin C ABI (`prizeline-ffi`, `7/7` Miri tests). `283` workspace tests pass with `0` clippy warnings.
 
-## headline metrics (pre-registered, unmeasured)
+## headline benchmarks (**measurement**, 2026-12-06)
 
-| metric | status | command (planned) |
+pinned host: AMD Ryzen 7 5800X (8C/16T) + NVIDIA GeForce RTX 3080 `10 GiB` (driver `621.14`), Windows 11 Pro N `10.0.26300`, `rustc 1.100.1`, `RulesetVersion::Standard2026_02`. full protocols, per-arm tables, keep/prune verdicts, and caveats live in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
+| workload | measured result (**measurement**) | command / receipt |
 |---|---|---|
-| single-core random-policy throughput (tier 1) | unmeasured | `cargo bench -p prizeline-core` |
-| in-process rust league throughput (fp32 / int8) | unmeasured | `cargo run --release -p prizeline-cli -- bench-league` |
-| tier 0a micro-tcg exact `NashConv` (vs OpenSpiel) | unmeasured | `cargo run --release -p prizeline-cli -- solve-micro` |
-| competitive standard top-cut full-list coverage | unmeasured | `cargo run --release -p prizeline-cli -- coverage-report` |
-| proven tactical puzzles (ci regression suite) | `0` | `cargo run --release -p prizeline-cli -- verify-puzzles` |
+| single-core tree branching (`SnapshotRestore`, Tier 0a micro / Worlds 2026 Finals) | `~7.0M–7.7M` / `~3.0M–3.7M` dec/s (`~126–146` / `~240–322 ns/edge`, `274a9a6`) | `cargo run --release -p prizeline-cli -- bench-undo` |
+| pure-Rust vectorized pool (`256` slots, `12` threads, `ServedLiveMasked`, Worlds 2026 Finals) | `187,289` dec/s (`1g` split) · **`229,687` dec/s** (`2g` fused, `+22.8%`, `1,111.5` games/s, trace `41fe4e39897de30e`, `c9f07b9`) | `cargo run --release -p prizeline-cli -- bench-env --workload worlds2026 --slots 256 --threads 12 --groups 2 --api fused --obs-mode masked` |
+| external PyTorch RL rollout (`N=512`, `t=8`, RTX 3080, 8-deck Standard pool, both seats) | **`13,442–13,719` dec/s** (`+34.4%` to `+37.2%` vs `10,001` C++ reference; `step=2.1%`, `mask=0.3%`, `inf=81.3%`) | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) |
+| external PyTorch end-to-end PPO (`--cohort-drain`, `65,536` retained learner dec/update, RTX 3080 `bf16`) | **`2,825` vs `1,502` learner dec/s** -> **`1.881×`** paired gmean (`95% CI [1.849, 1.897]`, pooled `1.783×`; `1`-cohort updates mean `3,467` dec/s) | 3 paired launches (`seed=20261206`, DLL `1ecf2d2`) |
+| external PyTorch end-to-end PPO (`--no-cohort-drain`, parked diagnostic) | **`3,694` vs `1,785` learner dec/s** -> **`2.069×`** paired gmean (`95% CI [2.059, 2.078]`, pooled `2.069×`; parked due to length truncation bias) | 3 paired launches (`seed=20261206`, DLL `1ecf2d2`) |
+| observation mask parity (`ObsMode::ServedLiveMasked` vs reference Python live mask) | **`0/21`** differing 4-slot batches across all `26` tensors (CPU, CUDA, fused CUDA); **`0/2,400`** differing arrays across 8 deck pairs (`19,133` decisions) | `cargo test -p prizeline-env --test served_mask` |
+| proven tactical puzzles / Standard card registry / FFI Miri | **`10/10`** puzzles · **`99`** verified cards (`195` printings) · **`7/7`** Miri checks · **`283`** workspace tests | `cargo test --workspace` |
+
+### still unmeasured (planned milestones)
+- **in-process Rust FP32/INT8 league throughput (`bench-league`):** unmeasured (v0.2+).
+- **Tier 0a exact `NashConv` vs OpenSpiel (`solve-micro`):** unmeasured (v0.3).
+- **trailing-90-day Limitless top-cut full-list coverage curve (`coverage-report`):** unmeasured (v0.4).
 
 ## design principles
 
-- **100% rust, zero python required:** core engine, DSL/VM, vectorized rollout runtime, in-process CPU inference, belief tracking, and search are pure Rust (`unsafe_code = "deny"` in core). external language callers can bind via an optional thin C ABI later without pulling Python into this repository.
+- **100% rust core, zero python required:** core engine, DSL/VM, vectorized rollout/search pool, and CLI are pure Rust (`#![forbid(unsafe_code)]` in `prizeline-env`; `unsafe_code = "deny"` in core). external callers bind through an optional Miri-verified thin C ABI (`prizeline-ffi`) without pulling Python into this repository.
 - **rules correctness before speed:** independent slow reference oracle, 120-card conservation, `PlayerView` noninterference, and canary leak-injection tests gate every optimization.
-- **ip firewall by crate boundary:** `prizeline-core`, `prizeline-dsl`, and `prizeline-cards-micro` contain zero franchise names, artwork, or proprietary schemas. competitive card definitions live solely in `prizeline-cards-standard` (separable crate/repo).
+- **ip firewall by crate boundary:** `prizeline-core`, `prizeline-dsl`, `prizeline-cards-micro`, `prizeline-env`, `prizeline-ffi`, and `prizeline-cli` contain zero real card names, franchise terms, artwork, or proprietary schemas (enforced mechanically by `ip_firewall.rs`). competitive card definitions live solely in `prizeline-cards-standard`.
 - **one information boundary:** `PlayerView` + redacted event stream is the sole input to RL encoders, legal-action masks, belief tracking, and search.
-- **hardware-verified systems depth:** every runtime optimization (snapshot vs undo journal, custom ring buffers, INT8 opponent inference, Cranelift JIT) must clear a pre-registered benchmark gate on pinned hardware or get deleted.
+- **hardware-verified systems depth:** every optimization (snapshot vs undo journal, 2-group async overlap, fused unpack, compiled opponents, Cranelift JIT) must clear its pre-registered gate in [docs/BENCHMARKS.md](docs/BENCHMARKS.md) on pinned hardware or get pruned.
 
-## workspace layout (v0.1)
+## workspace layout
 
 ```text
 crates/
-  prizeline-core            pointer-free MatchState, rules FSM, PlayerView, replay/rewind
-  prizeline-dsl             typed clean-room CardDef IR, validator, bytecode VM, text renderer
-  prizeline-cards-micro     synthetic tier-0 exact-solvable card set (ip-free)
-  prizeline-cards-standard  separable standard competitive card definitions + Limitless/PTCGL import
-  prizeline-cli             replay, decklist import checks, puzzle verification, benchmarks
+  prizeline-core            pointer-free MatchState (2,816 B), rules FSM, PlayerView, replay/rewind
+  prizeline-dsl             typed clean-room CardDef IR, validator, 41-op bytecode VM, text renderer
+  prizeline-cards-micro     synthetic tier-0 exact-solvable card set + 10 tactical puzzles (ip-free)
+  prizeline-cards-standard  separable 2026 Standard card registry (99 cards / 195 printings) + PTCGL import
+  prizeline-env             pure-Rust vectorized rollout/search pool, obs packer, ServedLiveMasked (#![forbid(unsafe_code)])
+  prizeline-ffi             Miri-verified thin C ABI (cdylib/rlib) for external RL trainers
+  prizeline-cli             replay, decklist import checks, puzzle verification, bench-undo, bench-env
 docs/
-  ROADMAP.md                synthesized v0.1-v0.4+ plan and open owner decisions
+  ROADMAP.md                synthesized v0.1-v0.4+ plan and locked owner decisions
   ARCHITECTURE.md           state layout, advance() boundary, effect VM, league runtime, puzzles
-  BENCHMARKS.md             pre-registered correctness and hardware roofline gates
+  BENCHMARKS.md             pre-registered gates and recorded CPU/RTX 3080 measurements
   PROVENANCE.md             independent authoring policy, ruling citations, IP firewall
-  reviews/                  dated cross-family design reviews (Astra + Fable)
+  reviews/                  dated cross-family design reviews
 ```
 
-planned crates added at their milestone: `prizeline-env` (v0.2, pure Rust vectorized rollout + native league runtime; optional thin C ABI only if needed), `infoset` + `prizeline-belief` (v0.3), `prizeline-wasm` (v0.4).
+planned crates added at their milestone: `infoset` + `prizeline-belief` (v0.3), `prizeline-wasm` (v0.4).
 
 ## quickstart
 
 ```powershell
+# full correctness, noninterference, canary, and IP-firewall suite
 cargo test --workspace
+
+# pure-Rust vectorized rollout benchmark (Worlds 2026 Finals, 256 slots, 12 threads, masked obs)
+cargo run --release -p prizeline-cli -- bench-env --workload worlds2026 --slots 256 --threads 12 --groups 2 --api fused --obs-mode masked
+
+# build release C ABI shared library and verify unsafe FFI boundary under Miri
+cargo build --release -p prizeline-ffi
+cargo +nightly miri test -p prizeline-ffi --lib
 ```
 
 ## license
