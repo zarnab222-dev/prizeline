@@ -1,0 +1,1012 @@
+//! Decision encoding: redacted visible card refs -> family token rows, plus
+//! the binding of each adapter action column to its F4 option row and the
+//! card / board rows it references.
+
+use prizeline_core::{
+    Action, CardDefId, MAX_BOARD_SLOTS, MAX_CARDS, MatchSpec, MatchState, PromptKind, Seat,
+    VisibleBoardSlotRefs, VisibleCardRef, active_slot, bench_slot,
+    state::{
+        COND_ASLEEP, COND_BURNED, COND_CONFUSED, COND_PARALYZED, COND_POISONED,
+        SEAT_FLAG_ENERGY_ATTACHED, SEAT_FLAG_KO_DURING_OPP_LAST_TURN, SEAT_FLAG_RETREATED,
+        SEAT_FLAG_STADIUM_PLAYED, SEAT_FLAG_SUPPORTER_PLAYED,
+    },
+};
+
+use crate::adapter::{ActionMap, AdapterChoice};
+use crate::schema::{ArrayId, Family, PromptCode, ResolvedSchema, SemanticField as S};
+use crate::vocab::VocabRemap;
+
+use super::mask::{
+    KnownTop, MaskKey, ObsMode, RowPlan, SelectionFields, SelectionInputs, live_mask_draws,
+    served_selection_mask, served_unknown_pick, snapshot_plan,
+};
+use super::{Cells, EncodedObs};
+
+/// F5 row of the SELECTION token.
+const SELECTION_ROW: usize = 3;
+
+// ---------------------------------------------------------------------------
+// Row model and the typed cell writer.
+// ---------------------------------------------------------------------------
+
+/// Inputs describing one decision to encode.
+pub(crate) struct DecisionView<'a> {
+    pub st: &'a MatchState,
+    pub spec: &'a MatchSpec,
+    pub ext: &'a [i32; MAX_CARDS],
+    pub viewer: Seat,
+    pub map: &'a ActionMap,
+    pub key: MaskKey,
+    pub dec_idx: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CardSrc {
+    OwnHand,
+    OwnLooking,
+    HeldSearchChoice,
+    KnownPrize,
+    OppHand,
+    Stadium,
+    PreEvo(usize),
+    Energy(usize),
+    Tool(usize),
+    OwnDiscard,
+    OppDiscard,
+    OwnLost,
+    OppLost,
+}
+
+pub(super) struct CardRow {
+    pub(super) r: VisibleCardRef,
+    pub(super) src: CardSrc,
+    pub(super) zone: i32,
+    pub(super) owner: i32,
+    pub(super) parent: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RowRef {
+    pub(super) fam: Family,
+    pub(super) idx: usize,
+}
+
+#[derive(Default)]
+pub(super) struct F4Row {
+    pub(super) ty: i32,
+    pub(super) area: i32,
+    pub(super) src: Option<RowRef>,
+    pub(super) tgt: Option<RowRef>,
+    pub(super) attack_id: i32,
+    pub(super) number: Option<i32>,
+    pub(super) ordinal: Option<i32>,
+}
+
+struct Writer<'a> {
+    schema: &'a ResolvedSchema,
+    cells: Vec<Cells>,
+}
+
+impl<'a> Writer<'a> {
+    fn new(schema: &'a ResolvedSchema, counts: &[u32; 6]) -> Self {
+        let cells = ArrayId::ALL
+            .iter()
+            .map(|&a| {
+                let n = counts[a.family() as usize] as usize * schema.width(a);
+                if a.dtype().is_float() {
+                    Cells::Float(vec![0.0; n])
+                } else {
+                    Cells::Int(vec![0; n])
+                }
+            })
+            .collect();
+        Self { schema, cells }
+    }
+
+    fn get_i32(&self, arr: ArrayId, row: usize, col: usize) -> i32 {
+        let idx = row * self.schema.width(arr) + col;
+        match &self.cells[arr as usize] {
+            Cells::Int(c) => c[idx],
+            Cells::Float(c) => c[idx] as i32,
+        }
+    }
+
+    fn read_field(&self, row: usize, field: S, cur: (i32, bool)) -> (i32, bool) {
+        if let Some((arr, col, valid)) = self.schema.lookup[field as usize] {
+            let v = self.get_i32(arr, row, col as usize);
+            let ok = valid.map_or(cur.1, |(va, vc)| self.get_i32(va, row, vc as usize) != 0);
+            (v, ok)
+        } else {
+            cur
+        }
+    }
+
+    fn put(&mut self, arr: ArrayId, row: usize, col: usize, v: f64) {
+        let idx = row * self.schema.width(arr) + col;
+        match &mut self.cells[arr as usize] {
+            Cells::Int(c) => c[idx] = v as i32,
+            Cells::Float(c) => c[idx] = v as f32,
+        }
+    }
+
+    #[inline]
+    fn set(&mut self, row: usize, field: S, v: f64) {
+        if let Some((arr, col, valid)) = self.schema.lookup[field as usize] {
+            self.put(arr, row, col as usize, v);
+            if let Some((varr, vcol)) = valid {
+                self.put(varr, row, vcol as usize, 1.0);
+            }
+        }
+    }
+
+    /// Overwrite a field and its validity bit: an invalid field reads zero.
+    fn assign(&mut self, row: usize, field: S, v: f64, is_valid: bool) {
+        if let Some((arr, col, valid)) = self.schema.lookup[field as usize] {
+            self.put(arr, row, col as usize, if is_valid { v } else { 0.0 });
+            if let Some((varr, vcol)) = valid {
+                self.put(varr, row, vcol as usize, b(is_valid));
+            }
+        }
+    }
+}
+
+fn b(v: bool) -> f64 {
+    if v { 1.0 } else { 0.0 }
+}
+
+struct OptionRows<'a> {
+    bodies: Vec<(usize, &'a VisibleBoardSlotRefs)>,
+    cards: Vec<CardRow>,
+    /// `(zone, owner, count)` of the five anonymous hidden-zone buckets.
+    hidden: [(i32, i32, u8); 5],
+    /// Viewer-known top-of-deck cards, named and excluded from the deck buckets.
+    known_top: Vec<KnownTop>,
+    code: PromptCode,
+    effect_ext: i32,
+    f4: Vec<F4Row>,
+    slot_row: [usize; MAX_BOARD_SLOTS],
+}
+
+fn board_row(rows: &[usize; MAX_BOARD_SLOTS], slot: usize) -> Option<RowRef> {
+    let &idx = rows.get(slot)?;
+    (idx != usize::MAX).then_some(RowRef {
+        fam: Family::F2,
+        idx,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Action-row binding.
+// ---------------------------------------------------------------------------
+
+fn option_rows<'a>(
+    d: &crate::SchemaDescriptor,
+    vocab: &VocabRemap,
+    dv: &DecisionView<'_>,
+    vis: &'a prizeline_core::VisibleCardRefs,
+) -> OptionRows<'a> {
+    let st = dv.st;
+    let viewer = dv.viewer;
+    let opp = viewer.opponent();
+    let rel = |seat: Seat| if seat == viewer { 0 } else { 1 };
+    // ---- F2 bodies: viewer's Active, Bench, then opponent's.
+    let mut bodies: Vec<(usize, &VisibleBoardSlotRefs)> = Vec::with_capacity(MAX_BOARD_SLOTS);
+    let mut slot_row = [usize::MAX; MAX_BOARD_SLOTS];
+    for seat in [viewer, opp] {
+        let act = active_slot(seat);
+        for slot in act..act + 9 {
+            if let Some(body) = &vis.board[slot] {
+                slot_row[slot] = bodies.len();
+                bodies.push((slot, body));
+            }
+        }
+    }
+
+    // ---- Prompt code and effect source (pre-mask).
+    let prompt = st.prompt_kind();
+    let code: PromptCode = if dv.map.retreat_sub_prompt {
+        d.retreat_bench_prompt
+    } else {
+        d.prompt_codes[prompt as usize]
+    };
+    let effect_ext = vis.prompt_effect_source.map_or(0, |r| r.ext_id);
+
+    // ---- F1b seen cards.
+    let z = d.zone_codes;
+    let mut cards: Vec<CardRow> = Vec::with_capacity(64);
+    let mut push_all = |list: &[VisibleCardRef], src, zone, owner, parent| {
+        for &r in list {
+            cards.push(CardRow {
+                r,
+                src,
+                zone,
+                owner,
+                parent,
+            });
+        }
+    };
+    push_all(&vis.own_hand, CardSrc::OwnHand, z.hand, 0, None);
+    let look_owner = vis.revealed_deck_owner.map_or(0, rel);
+    push_all(&vis.own_revealed, CardSrc::OwnLooking, z.looking, look_owner, None);
+    if let Some(card) = vis.own_selected_search_card {
+        push_all(&[card], CardSrc::HeldSearchChoice, z.looking, 0, None);
+    }
+    for seat in [viewer, viewer.opponent()] {
+        for (_, _, group) in &vis.known_prize_groups[seat as usize] {
+            push_all(group, CardSrc::KnownPrize, z.prizes, rel(seat), None);
+        }
+        for &(_, card) in &vis.known_prizes[seat as usize] {
+            push_all(&[card], CardSrc::KnownPrize, z.prizes, rel(seat), None);
+        }
+    }
+    push_all(&vis.opp_revealed_hand, CardSrc::OppHand, z.hand, 1, None);
+    if let Some((r, owner)) = vis.stadium {
+        push_all(&[r], CardSrc::Stadium, z.stadium, rel(owner), None);
+        if let Some(partner) = vis.stadium_partner {
+            push_all(&[partner], CardSrc::Stadium, z.stadium, rel(owner), None);
+        }
+    }
+    for (i, &(slot, body)) in bodies.iter().enumerate() {
+        let owner = rel(prizeline_core::state::slot_owner(slot));
+        push_all(&body.under_evolutions, CardSrc::PreEvo(slot), z.attached, owner, Some(i));
+        push_all(&body.attached_energy, CardSrc::Energy(slot), z.attached, owner, Some(i));
+        push_all(&body.attached_tools, CardSrc::Tool(slot), z.attached, owner, Some(i));
+    }
+    push_all(&vis.own_discard, CardSrc::OwnDiscard, z.discard, 0, None);
+    push_all(&vis.opp_discard, CardSrc::OppDiscard, z.discard, 1, None);
+    push_all(&vis.own_lost, CardSrc::OwnLost, z.discard, 0, None);
+    push_all(&vis.opp_lost, CardSrc::OppLost, z.discard, 1, None);
+
+    // ---- F1a anonymous hidden-zone counts (cards already emitted elsewhere excluded).
+    let opp_hand_anon = vis.opp_hand_len.saturating_sub(vis.opp_revealed_hand.len() as u8);
+    let known_prize_count = |seat: Seat| {
+        let i = seat as usize;
+        (vis.known_prizes[i].len() + vis.known_prize_groups[i].iter().map(|g| g.2.len()).sum::<usize>()) as u8
+    };
+    let hidden = [
+        (z.deck, 0, vis.own_deck_len.saturating_sub(vis.own_deck_known_top.len() as u8)),
+        (z.prizes, 0, vis.own_prizes_len - known_prize_count(viewer)),
+        (z.hand, 1, opp_hand_anon),
+        (z.deck, 1, vis.opp_deck_len.saturating_sub(vis.opp_deck_known_top.len() as u8)),
+        (z.prizes, 1, vis.opp_prizes_len - known_prize_count(viewer.opponent())),
+    ];
+    let pending_len = vis.own_pending_top.len();
+    let known_top: Vec<KnownTop> = vis
+        .own_pending_top
+        .iter()
+        .enumerate()
+        .map(|(i, r)| KnownTop {
+            ext_id: r.ext_id,
+            owner: 0,
+            position: (i + 1).min(usize::from(u8::MAX)) as u8,
+        })
+        .chain(
+            [(&vis.own_deck_known_top, 0i32), (&vis.opp_deck_known_top, 1i32)]
+                .into_iter()
+                .flat_map(|(top, owner)| {
+                    let offset = if owner == 0 { pending_len } else { 0 };
+                    top.iter().enumerate().map(move |(i, r)| KnownTop {
+                        ext_id: r.ext_id,
+                        owner,
+                        position: (offset + i + 1).min(usize::from(u8::MAX)) as u8,
+                    })
+                }),
+        )
+        .collect();
+    // ---- F4 options.
+    let own_act = active_slot(viewer);
+    let body_ref = |slot| board_row(&slot_row, slot);
+    let card_ref = |pred: &dyn Fn(&CardRow) -> bool| {
+        cards.iter().position(pred).map(|idx| RowRef {
+            fam: Family::F1b,
+            idx,
+        })
+    };
+    let a = d.area_codes;
+    let t = d.f4_types;
+    let slot_area = |slot: usize| {
+        if slot == active_slot(Seat::P0) || slot == active_slot(Seat::P1) {
+            a.active
+        } else {
+            a.bench
+        }
+    };
+    let host_slot = st.prompt_selected_host_slot(dv.spec).map(usize::from);
+    let host_payment = st.prompt_remaining_energy_units(dv.spec).is_some();
+    let fixed_destination = st.prompt_context(dv.spec)
+        .filter(|_| host_payment)
+        .and_then(|[_, _, dst]| body_ref(usize::from(dst)));
+    let hand_card = |def: CardDefId| card_ref(&|c| c.src == CardSrc::OwnHand && c.r.def_id == def);
+    let mut f4: Vec<F4Row> = Vec::with_capacity(dv.map.visible_count());
+    for &choice in &dv.map.options {
+        let row = match choice {
+            AdapterChoice::VirtualRetreat => F4Row {
+                ty: t.retreat,
+                area: a.active,
+                src: body_ref(own_act),
+                ..F4Row::default()
+            },
+            AdapterChoice::Native(action) => match action {
+                Action::SetupPlaceActive { def_id } | Action::SetupPlaceBench { def_id } => F4Row {
+                    ty: t.card,
+                    area: a.hand,
+                    src: hand_card(def_id),
+                    ..F4Row::default()
+                },
+                Action::PlayBasicToBench { def_id } | Action::PlayTrainer { def_id } => F4Row {
+                    ty: t.play,
+                    area: a.hand,
+                    src: hand_card(def_id),
+                    ..F4Row::default()
+                },
+                Action::Evolve { def_id, slot } => F4Row {
+                    ty: t.evolve,
+                    area: a.hand,
+                    src: hand_card(def_id),
+                    tgt: body_ref(slot as usize),
+                    ..F4Row::default()
+                },
+                Action::AttachEnergy { def_id, slot } | Action::AttachTool { def_id, slot } => {
+                    F4Row {
+                        ty: t.attach,
+                        area: a.hand,
+                        src: hand_card(def_id),
+                        tgt: body_ref(slot as usize),
+                        ..F4Row::default()
+                    }
+                }
+                Action::UseAbility { slot } if slot == prizeline_core::NONE_U8 => F4Row {
+                    ty: t.ability,
+                    area: a.stadium,
+                    src: card_ref(&|c| c.src == CardSrc::Stadium),
+                    ..F4Row::default()
+                },
+                Action::UseAbility { slot } => F4Row {
+                    ty: t.ability,
+                    area: slot_area(slot as usize),
+                    src: body_ref(slot as usize),
+                    ..F4Row::default()
+                },
+                Action::Retreat { bench_slot } if dv.map.retreat_sub_prompt => F4Row {
+                    ty: t.card,
+                    area: a.bench,
+                    src: body_ref(bench_slot as usize),
+                    ..F4Row::default()
+                },
+                Action::Retreat { bench_slot } => F4Row {
+                    ty: t.retreat,
+                    area: a.bench,
+                    src: body_ref(own_act),
+                    tgt: body_ref(bench_slot as usize),
+                    ..F4Row::default()
+                },
+                Action::Attack { attack_idx } => {
+                    let attack_id = vis.board[own_act]
+                        .as_ref()
+                        .and_then(|body| match attack_idx / 2 {
+                            0 => body.root,
+                            depth => body.under_evolutions.get(usize::from(depth - 1)).copied(),
+                        })
+                        .map_or(0, |r| vocab.attack_id(r.ext_id, r.def_id, usize::from(attack_idx % 2)));
+                    F4Row {
+                        ty: t.attack,
+                        area: a.active,
+                        src: body_ref(own_act),
+                        attack_id,
+                        ..F4Row::default()
+                    }
+                }
+                Action::EndTurn => F4Row {
+                    ty: t.end,
+                    ..F4Row::default()
+                },
+                Action::Done => F4Row {
+                    ty: t.submit,
+                    ..F4Row::default()
+                },
+                Action::ChooseSlot { slot } => F4Row {
+                    ty: t.card,
+                    area: slot_area(slot as usize),
+                    src: body_ref(slot as usize),
+                    ..F4Row::default()
+                },
+                Action::ChooseCardDef { def_id } => {
+                    let own = |s: CardSrc| {
+                        matches!(s, CardSrc::Energy(slot)
+                            if prizeline_core::state::slot_owner(slot) == viewer)
+                    };
+                    // Removal prompts bind to the engine's publicly selected host body.
+                    let on_host = |s: CardSrc| {
+                        matches!((s, host_slot), (CardSrc::Energy(x) | CardSrc::Tool(x), Some(h)) if x == h)
+                    };
+                    let looking = |s: CardSrc| s == CardSrc::OwnLooking;
+                    let preds: &[&dyn Fn(CardSrc) -> bool] = match prompt {
+                        PromptKind::ChooseDeckSearchCard | PromptKind::ChooseTopDeckKeep => {
+                            &[&looking]
+                        }
+                        PromptKind::VmChooseCardDef if host_payment => &[&on_host],
+                        PromptKind::ChooseRetreatEnergy | PromptKind::ChooseOpponentEnergyCard => {
+                            &[&on_host]
+                        }
+                        _ => &[
+                            &on_host,
+                            &looking,
+                            &|s| s == CardSrc::OwnHand,
+                            &|s| s == CardSrc::OwnDiscard,
+                            &own,
+                            &|s| matches!(s, CardSrc::Energy(_) | CardSrc::Tool(_)),
+                            &|s| s == CardSrc::OppDiscard,
+                            &|s| s == CardSrc::OppHand,
+                        ],
+                    };
+                    let src = preds
+                        .iter()
+                        .find_map(|p| card_ref(&|c| c.r.def_id == def_id && p(c.src)));
+                    let (ty, area) = match src.map(|r| cards[r.idx].src) {
+                        Some(CardSrc::Energy(_)) => (t.energy_card, a.energy),
+                        Some(CardSrc::Tool(_)) => (t.tool_card, a.tool),
+                        Some(CardSrc::OwnHand | CardSrc::OppHand) => (t.card, a.hand),
+                        Some(CardSrc::OwnDiscard | CardSrc::OppDiscard) => (t.card, a.trash),
+                        Some(CardSrc::OwnLooking) | None => (t.card, a.deck),
+                        Some(_) => (t.card, a.trash),
+                    };
+                    F4Row {
+                        ty,
+                        area,
+                        src,
+                        tgt: fixed_destination,
+                        ..F4Row::default()
+                    }
+                }
+                Action::ChooseCount { count } if prompt == PromptKind::VmConfirmTrigger => F4Row {
+                    ty: if count == 0 { t.no } else { t.yes },
+                    ..F4Row::default()
+                },
+                Action::ChooseCount { count } => F4Row {
+                    ty: t.number,
+                    number: Some(i32::from(count)),
+                    ..F4Row::default()
+                },
+                Action::ChoosePrizeIndex { index } => F4Row {
+                    ty: t.card,
+                    area: a.prize,
+                    src: Some(RowRef {
+                        fam: Family::F1a,
+                        idx: 1,
+                    }),
+                    ordinal: Some(i32::from(index)),
+                    ..F4Row::default()
+                },
+            },
+        };
+        f4.push(row);
+    }
+    if dv.map.submit.is_some() {
+        f4.push(F4Row {
+            ty: t.submit,
+            ..F4Row::default()
+        });
+    }
+
+    OptionRows {
+        bodies,
+        cards,
+        hidden,
+        known_top,
+        code,
+        effect_ext,
+        f4,
+        slot_row,
+    }
+}
+
+/// One adapter column in public area-relative coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LegalOption {
+    pub kind: i32,
+    pub area: i32,
+    pub index: i32,
+    pub in_play_area: i32,
+    pub in_play_index: i32,
+    pub attack_id: i32,
+}
+
+pub(crate) fn legal_options(
+    d: &crate::SchemaDescriptor,
+    vocab: &VocabRemap,
+    dv: &DecisionView<'_>,
+) -> Vec<LegalOption> {
+    let vis = dv.st.visible_card_refs(dv.spec, dv.viewer, dv.ext);
+    let rows = option_rows(d, vocab, dv, &vis);
+    let body = |i: usize| {
+        let slot = rows.bodies[i].0;
+        let local = slot - active_slot(prizeline_core::state::slot_owner(slot));
+        if local == 0 {
+            (d.area_codes.active, 0)
+        } else {
+            (d.area_codes.bench, local as i32 - 1)
+        }
+    };
+    rows.f4
+        .iter()
+        .map(|r| {
+            let mut target = r.tgt.map(|t| body(t.idx));
+            let index = match r.src {
+                Some(RowRef {
+                    fam: Family::F1b,
+                    idx,
+                }) => {
+                    let card = &rows.cards[idx];
+                    target = target.or_else(|| card.parent.map(body));
+                    rows.cards[..idx]
+                        .iter()
+                        .filter(|c| c.src == card.src)
+                        .count() as i32
+                }
+                Some(RowRef {
+                    fam: Family::F2,
+                    idx,
+                }) => body(idx).1,
+                _ => r.ordinal.or(r.number).unwrap_or(0),
+            };
+            let (in_play_area, in_play_index) = target.unwrap_or((-1, -1));
+            let area = if r.src.is_some() { r.area } else { -1 };
+            let area = if r.ty == d.f4_types.retreat { -1 } else { area };
+            let index = if area == -1 && r.number.is_none() {
+                -1
+            } else {
+                index
+            };
+            let attack_id = if r.ty == d.f4_types.attack {
+                r.attack_id
+            } else {
+                -1
+            };
+            LegalOption {
+                kind: r.ty,
+                area,
+                index,
+                in_play_area,
+                in_play_index,
+                attack_id,
+            }
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Decision encoding.
+// ---------------------------------------------------------------------------
+
+/// Encode one decision for its chooser.
+pub(crate) fn encode_decision(
+    schema: &ResolvedSchema,
+    vocab: &VocabRemap,
+    mode: &ObsMode,
+    dv: &DecisionView<'_>,
+) -> EncodedObs {
+    let d = &schema.desc;
+    let (st, spec, viewer) = (dv.st, dv.spec, dv.viewer);
+    let opp = viewer.opponent();
+    let vis = st.visible_card_refs(spec, viewer, dv.ext);
+    let masked = match mode {
+        ObsMode::ServedLiveMasked(c) => Some(*c),
+        ObsMode::NativePlayerView => None,
+    };
+    let draws = live_mask_draws(dv.key.seed, dv.key.seat, dv.key.dec_idx);
+    let rel = |seat: Seat| if seat == viewer { 0 } else { 1 };
+
+    let OptionRows {
+        bodies,
+        cards,
+        hidden,
+        known_top,
+        code,
+        effect_ext,
+        mut f4,
+        slot_row,
+    } = option_rows(d, vocab, dv, &vis);
+    let z = d.zone_codes;
+    let a = d.area_codes;
+    let t = d.f4_types;
+    let own_act = active_slot(viewer);
+    let body_ref = |slot| board_row(&slot_row, slot);
+
+    let plan = if masked.is_some_and(|m| m.snapshot_belief) {
+        snapshot_plan(d, code, effect_ext, &hidden, &known_top, &cards, &mut f4)
+    } else {
+        RowPlan::native(&hidden, &known_top, d.zone_codes.deck, cards.len())
+    };
+
+    // ---- F3 body attacks.
+    struct AtkRow {
+        body: usize,
+        ordinal: usize,
+        id: i32,
+        cost_met: bool,
+    }
+    let mut f3: Vec<AtkRow> = Vec::new();
+    if !masked.is_some_and(|m| m.drop_f3) {
+        for (i, &(slot, body)) in bodies.iter().enumerate() {
+            let Some(root) = body.root else { continue };
+            let pool = st.attached_energy_pool(spec, slot);
+            let sources = std::iter::once(root).chain(body.under_evolutions.iter().copied());
+            for (depth, (_, source)) in st.attack_sources(spec, slot).zip(sources).enumerate() {
+                for (idx, atk) in spec.def(source.def_id).attacks.iter().enumerate() {
+                    if let Some(atk) = atk {
+                        f3.push(AtkRow {
+                            body: i,
+                            ordinal: 2 * depth + idx,
+                            id: vocab.attack_id(source.ext_id, source.def_id, idx),
+                            cost_met: st.effective_attack_cost(spec, slot, atk.cost).is_satisfied_by_pool(&pool),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- F5 tokens.
+    let tk = d.f5_tokens;
+    let f5_tokens: [(i32, i32); 9] = [
+        (tk.readout, 0),
+        (tk.prize_race, 0),
+        (tk.turn_state, 0),
+        (tk.selection, 0),
+        (tk.opponent_summary, 1),
+        (tk.player_state, 0),
+        (tk.player_state, 1),
+        (tk.turn_history, 0),
+        (tk.resolution, 0),
+    ];
+
+    let counts = [
+        f5_tokens.len() as u32,
+        bodies.len() as u32,
+        plan.hidden.len() as u32,
+        plan.seen.len() as u32,
+        f4.len() as u32,
+        f3.len() as u32,
+    ];
+    let mut offset = [0i64; 6];
+    let mut acc = 0i64;
+    for fam in d.token_family_order {
+        offset[fam as usize] = acc;
+        acc += i64::from(counts[fam as usize]);
+    }
+    let abs = |r: Option<RowRef>| r.map_or(-1.0, |r| plan.token_row(&offset, r) as f64);
+
+    let mut w = Writer::new(schema, &counts);
+
+    // F2.
+    for (i, &(slot, body)) in bodies.iter().enumerate() {
+        let owner_seat = prizeline_core::state::slot_owner(slot);
+        let is_active = slot == active_slot(owner_seat);
+        w.set(i, S::F2ParentRow, -1.0);
+        w.set(i, S::F2Zone, f64::from(if is_active { z.active } else { z.bench }));
+        w.set(i, S::F2Owner, f64::from(rel(owner_seat)));
+        w.set(i, S::F2Multiplicity, 1.0);
+        w.set(i, S::F2IsActive, b(is_active));
+        let Some(root) = body.root else {
+            w.set(i, S::F2FaceDown, 1.0);
+            continue;
+        };
+        let meta = vocab.meta(root.def_id);
+        let def = spec.def(root.def_id);
+        w.set(i, S::F2EvidenceBacked, 1.0);
+        w.set(i, S::F2CardId, f64::from(root.ext_id));
+        for (k, field) in [S::F2AttackId0, S::F2AttackId1].into_iter().enumerate() {
+            if def.attacks[k].is_some() {
+                w.set(i, field, f64::from(vocab.attack_id(root.ext_id, root.def_id, k)));
+            }
+        }
+        let sc = body.special_conditions;
+        w.set(i, S::F2CondAsleep, b(sc & COND_ASLEEP != 0));
+        w.set(i, S::F2CondBurned, b(sc & COND_BURNED != 0));
+        w.set(i, S::F2CondConfused, b(sc & COND_CONFUSED != 0));
+        w.set(i, S::F2CondParalyzed, b(sc & COND_PARALYZED != 0));
+        w.set(i, S::F2CondPoisoned, b(sc & COND_POISONED != 0));
+        w.set(i, S::F2Element, f64::from(meta.element));
+        w.set(i, S::F2Stage, f64::from(meta.stage));
+        w.set(i, S::F2Weakness, def.weakness.map_or(-1.0, |e| f64::from(e as u8)));
+        w.set(i, S::F2Resistance, def.resistance.map_or(-1.0, |e| f64::from(e as u8)));
+        w.set(i, S::F2HasRuleBox, b(meta.rule_box));
+        w.set(i, S::F2IsTera, b(meta.tera));
+        w.set(i, S::F2AbilityUsed, b(body.ability_used_mask != 0));
+        w.set(i, S::F2EnteredThisTurn, b(body.turn_entered == st.turn()));
+        w.set(i, S::F2HasTool, b(!body.attached_tools.is_empty()));
+        w.set(i, S::F2EvolutionDepth, body.under_evolutions.len() as f64);
+        // Effective HP: printed HP plus Tool / Stadium modifiers in play.
+        let max_hp = f64::from(st.effective_hp(spec, slot));
+        let dmg = f64::from(body.damage);
+        w.set(i, S::F2Hp, (max_hp - dmg).max(0.0));
+        w.set(i, S::F2MaxHp, max_hp);
+        w.set(i, S::F2DamageFrac, if max_hp > 0.0 { dmg / max_hp } else { 0.0 });
+        w.set(i, S::F2Damage, dmg);
+        let pool = st.attached_energy_pool(spec, slot);
+        let fields = [
+            S::F2Energy0,
+            S::F2Energy1,
+            S::F2Energy2,
+            S::F2Energy3,
+            S::F2Energy4,
+            S::F2Energy5,
+            S::F2Energy6,
+            S::F2Energy7,
+            S::F2Energy8,
+            S::F2Energy9,
+        ];
+        for (k, field) in fields.into_iter().enumerate() {
+            w.set(i, field, f64::from(pool[k]));
+        }
+        // Total includes the trailing any-element (wildcard) entry.
+        let total: f64 = pool.iter().map(|&u| f64::from(u)).sum();
+        w.set(i, S::F2EnergyTotal, total);
+        w.set(i, S::F2RetreatCost, f64::from(st.effective_retreat_cost(spec, slot)));
+        w.set(i, S::F2PrizeValue, f64::from(meta.prize_value));
+        w.set(
+            i,
+            S::F2AttachedCount,
+            (body.attached_energy.len() + body.attached_tools.len()) as f64,
+        );
+    }
+
+    // F1a.
+    for (i, h) in plan.hidden.iter().enumerate() {
+        w.set(i, S::F1aCardId, f64::from(h.ext_id));
+        w.set(i, S::F1aParentRow, -1.0);
+        w.set(i, S::F1aZone, f64::from(h.zone));
+        w.set(i, S::F1aOwner, f64::from(h.owner));
+        w.set(i, S::F1aMultiplicity, f64::from(h.count));
+        w.set(i, S::F1aEvidenceBacked, b(h.evidence));
+        w.set(i, S::F1aDeckPosition, f64::from(h.deck_pos));
+        // Segment fields describe the native bucket; a named card has none.
+        if let Some(bucket) = h.bucket {
+            w.set(i, S::F1aSegmentPos, bucket as f64);
+            w.set(i, S::F1aSegmentSize, f64::from(h.count));
+        }
+    }
+
+    // F1b.
+    // Unknown-id eligibility: live opponent discard-zone rows with a known id.
+    let mut opp_discard_rows: Vec<usize> = Vec::new();
+    for (i, c) in plan.seen.iter().map(|&k| &cards[k]).enumerate() {
+        let meta = vocab.meta(c.r.def_id);
+        w.set(i, S::F1bCardId, f64::from(c.r.ext_id));
+        w.set(i, S::F1bParentRow, abs(c.parent.map(|idx| RowRef { fam: Family::F2, idx })));
+        w.set(i, S::F1bZone, f64::from(c.zone));
+        w.set(i, S::F1bOwner, f64::from(c.owner));
+        w.set(i, S::F1bMultiplicity, 1.0);
+        w.set(i, S::F1bEvidenceBacked, 1.0);
+        w.set(i, S::F1bSupertype, f64::from(meta.supertype));
+        w.set(i, S::F1bTrainerKind, f64::from(meta.trainer_kind));
+        w.set(i, S::F1bIsAttachedEnergy, b(matches!(c.src, CardSrc::Energy(_))));
+        w.set(i, S::F1bIsAttachedTool, b(matches!(c.src, CardSrc::Tool(_))));
+        w.set(i, S::F1bIsPreEvolution, b(matches!(c.src, CardSrc::PreEvo(_))));
+        w.set(i, S::F1bIsLost, b(matches!(c.src, CardSrc::OwnLost | CardSrc::OppLost)));
+        for (e, field) in crate::schema::ENERGY_PROVIDES_FIELDS.into_iter().enumerate() {
+            w.set(i, field, b(meta.energy_provides & (1 << e) != 0));
+        }
+        w.set(i, S::F1bIsAceSpec, b(meta.ace_spec));
+        w.set(i, S::F1bEnergyUnits, f64::from(meta.energy_amount));
+        if c.zone == z.discard && c.owner == 1 && c.r.ext_id != 0 {
+            opp_discard_rows.push(i);
+        }
+    }
+
+    // F4.
+    let allocation = st.pending_damage_allocation(spec);
+    let eligible = d.f4_eligible_col as usize;
+    for (i, r) in f4.iter().enumerate() {
+        w.set(i, S::F4AttackId, f64::from(r.attack_id));
+        w.set(i, S::F4SrcRow, abs(r.src));
+        w.set(i, S::F4TgtRow, abs(r.tgt));
+        w.set(i, S::F4Type, f64::from(r.ty));
+        w.set(i, S::F4Area, f64::from(r.area));
+        let selected = allocation.and_then(|(counts, _)| {
+            let src = r.src.filter(|src| src.fam == Family::F2)?;
+            let slot = bodies[src.idx].0;
+            let local = slot.checked_sub(active_slot(viewer.opponent()))?;
+            counts.get(local).copied()
+        });
+        w.set(i, S::F4MaskCount, b(selected.is_some()));
+        w.set(i, S::F4MaskNumber, b(r.number.is_some()));
+        w.set(i, S::F4MaskOrdinal, b(r.ordinal.is_some()));
+        w.set(i, S::F4Selected, b(selected.is_some_and(|n| n > 0)));
+        w.set(i, S::F4Count, f64::from(selected.unwrap_or(1)));
+        w.set(i, S::F4Number, f64::from(r.number.unwrap_or(0)));
+        w.set(i, S::F4OptionOrdinal, f64::from(r.ordinal.unwrap_or(0)));
+        // Every emitted option is legal by construction.
+        w.put(ArrayId::F4Int8, i, eligible, 1.0);
+    }
+
+    // F3.
+    for (i, r) in f3.iter().enumerate() {
+        w.set(i, S::F3AttackId, f64::from(r.id));
+        w.set(i, S::F3AttackOrdinal, r.ordinal as f64);
+        w.set(i, S::F3ParentRow, abs(Some(RowRef { fam: Family::F2, idx: r.body })));
+        w.set(i, S::F3CostMet, b(r.cost_met));
+    }
+
+    // F5.
+    for (i, &(token, owner)) in f5_tokens.iter().enumerate() {
+        w.set(i, S::F5Token, f64::from(token));
+        w.set(i, S::F5Owner, f64::from(owner));
+    }
+    let remain = st.prompt_remaining_damage_counters(spec);
+    let sel = SelectionFields {
+        select_type: code.select_type,
+        context: code.context,
+        effect: effect_ext,
+        card: 0,
+        valid_type: true,
+        valid_context: true,
+        valid_effect: effect_ext != 0,
+        valid_card: false,
+        remain_damage: remain.map_or(0, i32::from),
+        valid_remain_damage: remain.is_some(),
+    };
+    let flags = st.seat_flags(viewer);
+    let bench_count = |seat: Seat| {
+        (0..st.bench_limit(seat) as usize)
+            .filter(|&k| vis.board[bench_slot(seat, k)].is_some())
+            .count() as f64
+    };
+    let mull = st.mulligan_counts();
+    // READOUT.
+    let r = 0;
+    w.set(r, S::ReadoutPhase, f64::from(st.phase() as u8));
+    w.set(r, S::ReadoutChooserIsSelf, b(st.chooser() == viewer));
+    w.set(r, S::ReadoutActiveIsSelf, b(st.active_seat() == viewer));
+    w.set(r, S::ReadoutDecisionIndex, f64::from(dv.dec_idx));
+    // PRIZE_RACE.
+    let r = 1;
+    w.set(r, S::OwnPrizesLeft, f64::from(vis.own_prizes_len));
+    w.set(r, S::OppPrizesLeft, f64::from(vis.opp_prizes_len));
+    // TURN_STATE.
+    let r = 2;
+    w.set(r, S::TurnNumber, f64::from(st.turn()));
+    w.set(r, S::EnergyAttachedThisTurn, b(flags & SEAT_FLAG_ENERGY_ATTACHED != 0));
+    w.set(r, S::SupporterPlayedThisTurn, b(flags & SEAT_FLAG_SUPPORTER_PLAYED != 0));
+    w.set(r, S::RetreatedThisTurn, b(flags & SEAT_FLAG_RETREATED != 0));
+    w.set(r, S::StadiumPlayedThisTurn, b(flags & SEAT_FLAG_STADIUM_PLAYED != 0));
+    w.set(r, S::KoDuringOppLastTurn, b(flags & SEAT_FLAG_KO_DURING_OPP_LAST_TURN != 0));
+    if let Some((stadium, _)) = vis.stadium {
+        w.set(r, S::StadiumExtId, f64::from(stadium.ext_id));
+    }
+    // SELECTION.
+    let r = SELECTION_ROW;
+    for (field, v, valid) in [
+        (S::SelectType, sel.select_type, sel.valid_type),
+        (S::SelectContext, sel.context, sel.valid_context),
+        (S::SelectEffectExtId, sel.effect, sel.valid_effect),
+        (S::RemainDamageCounter, sel.remain_damage, sel.valid_remain_damage),
+    ] {
+        // Invalid fields stay zero with a zero validity bit.
+        if valid {
+            w.set(r, field, f64::from(v));
+        }
+    }
+    w.set(r, S::SelectMin, b(!dv.map.can_submit()));
+    w.set(r, S::SelectMax, 1.0);
+    w.set(r, S::SelectOptionCount, dv.map.option_count() as f64);
+    // OPPONENT_SUMMARY.
+    let r = 4;
+    w.set(r, S::OppHandCount, f64::from(vis.opp_hand_len));
+    w.set(r, S::OppDeckCount, f64::from(vis.opp_deck_len));
+    w.set(r, S::OppDiscardCount, vis.opp_discard.len() as f64);
+    w.set(r, S::OppBenchCount, bench_count(opp));
+    // PLAYER_STATE x2.
+    let ps = [
+        (
+            5,
+            viewer,
+            vis.own_hand.len(),
+            vis.own_deck_len,
+            vis.own_discard.len(),
+            vis.own_lost.len(),
+            vis.own_prizes_len,
+        ),
+        (
+            6,
+            opp,
+            vis.opp_hand_len as usize,
+            vis.opp_deck_len,
+            vis.opp_discard.len(),
+            vis.opp_lost.len(),
+            vis.opp_prizes_len,
+        ),
+    ];
+    for (r, seat, hand, deck, discard, lost, prizes) in ps {
+        w.set(r, S::PsHandCount, hand as f64);
+        w.set(r, S::PsDeckCount, f64::from(deck));
+        w.set(r, S::PsDiscardCount, discard as f64);
+        w.set(r, S::PsLostCount, lost as f64);
+        w.set(r, S::PsPrizesLeft, f64::from(prizes));
+        w.set(r, S::PsBenchCount, bench_count(seat));
+        w.set(r, S::PsMulliganCount, f64::from(mull[seat as usize]));
+    }
+    // TURN_HISTORY (row 7) carries only its header: no per-turn history is tracked.
+    // RESOLUTION.
+    let r = 8;
+    if let Some(units) = st.prompt_remaining_energy_units(spec) {
+        w.set(r, S::PromptRemainingEnergyUnits, f64::from(units));
+    }
+    if let Some(cards) = st.prompt_remaining_energy_cards(spec) {
+        w.set(r, S::PromptRemainingEnergyCards, f64::from(cards));
+    }
+    if let Some([stage, src, dst]) = st.prompt_context(spec) {
+        w.set(r, S::PromptSubstage, f64::from(stage));
+        if src != prizeline_core::NONE_U8 {
+            w.set(r, S::PromptSrcSlot, abs(body_ref(src as usize)));
+        }
+        if dst != prizeline_core::NONE_U8 {
+            w.set(r, S::PromptDstSlot, abs(body_ref(dst as usize)));
+        }
+    }
+
+    // ---- Served live mask, in the reference transform's order: static zeroes,
+    // then the selection rewrite, then the unknown-opponent-id pick.
+    if let Some(m) = masked {
+        for g in &d.static_zero_groups {
+            if m.mask_flags & g.mask_flag == 0 {
+                continue;
+            }
+            let fam = g.array_id.family();
+            for row in 0..counts[fam as usize] as usize {
+                if g.token_filter >= 0
+                    && f5_tokens.get(row).is_none_or(|t| t.0 != i32::from(g.token_filter))
+                {
+                    continue;
+                }
+                for &col in &g.col_indices {
+                    w.put(g.array_id, row, col as usize, 0.0);
+                }
+            }
+        }
+        let inputs = SelectionInputs {
+            has_prize_option: f4.iter().any(|r| r.area == a.prize),
+            has_attach_option: f4.iter().any(|r| r.ty == t.attach),
+            own_active_ext: vis.board[own_act]
+                .as_ref()
+                .and_then(|b| b.root)
+                .map_or(0, |r| r.ext_id),
+        };
+        let mut sel = sel;
+        (sel.select_type, sel.valid_type) =
+            w.read_field(SELECTION_ROW, S::SelectType, (sel.select_type, sel.valid_type));
+        (sel.context, sel.valid_context) =
+            w.read_field(SELECTION_ROW, S::SelectContext, (sel.context, sel.valid_context));
+        (sel.card, sel.valid_card) =
+            w.read_field(SELECTION_ROW, S::SelectContextCard, (sel.card, sel.valid_card));
+        (sel.effect, sel.valid_effect) =
+            w.read_field(SELECTION_ROW, S::SelectEffectExtId, (sel.effect, sel.valid_effect));
+        (sel.remain_damage, sel.valid_remain_damage) = w.read_field(
+            SELECTION_ROW,
+            S::RemainDamageCounter,
+            (sel.remain_damage, sel.valid_remain_damage),
+        );
+        served_selection_mask(&m, d, draws[0], &inputs, &mut sel);
+        for (field, v, valid) in [
+            (S::SelectType, sel.select_type, sel.valid_type),
+            (S::SelectContext, sel.context, sel.valid_context),
+            (S::SelectContextCard, sel.card, sel.valid_card),
+            (S::SelectEffectExtId, sel.effect, sel.valid_effect),
+            (S::RemainDamageCounter, sel.remain_damage, sel.valid_remain_damage),
+        ] {
+            w.assign(SELECTION_ROW, field, f64::from(v), valid);
+        }
+        if let Some(k) =
+            served_unknown_pick(m.unknown_opponent_rate, draws[2], draws[3], opp_discard_rows.len())
+        {
+            w.set(opp_discard_rows[k], S::F1bCardId, 0.0);
+        }
+    }
+
+    EncodedObs {
+        counts,
+        native_seq_rows: (f5_tokens.len() + bodies.len() + hidden.len() + known_top.len() + cards.len() + f4.len())
+            as u32,
+        cells: w.cells,
+    }
+}
