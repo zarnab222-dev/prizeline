@@ -3,7 +3,32 @@
 //!
 //! See `docs/PROVENANCE.md` for independent authoring and `ruling_ref` gates.
 
+pub mod author;
+pub mod tier1a_dragapult_alakazam;
+pub mod tier1b_dark_psychic_techs;
+pub mod tier1b_fighting_rock_mega;
+pub mod tier1b_grass_tera_box;
 pub mod worlds_2026;
+
+pub use author::compile_standard_card_pool;
+
+pub mod traits {
+    pub const TRAIT_N: u32 = 1 << 0;
+    pub const TRAIT_TEAM_ROCKET: u32 = 1 << 1;
+    pub const TRAIT_MEGA: u32 = 1 << 2;
+    pub const TRAIT_TERA: u32 = 1 << 3;
+    pub const TRAIT_ANCIENT: u32 = 1 << 4;
+    pub const TRAIT_FUTURE: u32 = 1 << 5;
+    pub const TRAIT_HIDE_N_SNEAK: u32 = 1 << 6;
+    pub const TRAIT_ETHAN: u32 = 1 << 7;
+    pub const TRAIT_HOP: u32 = 1 << 8;
+    pub const TRAIT_IONO: u32 = 1 << 9;
+    pub const TRAIT_LILLIE: u32 = 1 << 10;
+    pub const TRAIT_MARNIE: u32 = 1 << 11;
+    pub const TRAIT_STEVEN: u32 = 1 << 12;
+    pub const TRAIT_CYNTHIA: u32 = 1 << 13;
+    pub const TRAIT_FESTIVAL: u32 = 1 << 14;
+}
 
 use std::collections::HashMap;
 use std::fmt;
@@ -52,6 +77,8 @@ pub struct StandardCardEntry {
     pub energy_kind: Option<EnergyKind>,
     pub element: Option<ElementType>,
     pub hp: u16,
+    pub prize_value: u8,
+    pub trait_mask: u32,
     pub has_rule_box: bool,
     pub is_ace_spec: bool,
     pub is_tera: bool,
@@ -210,45 +237,26 @@ fn is_section_header(line: &str) -> bool {
 /// Resolve a parsed line via exact `(set, collector_number)` match or Basic
 /// Energy / reprint alias rules.
 pub fn resolve_card_index(line: &DecklistLine) -> Option<usize> {
-    // 1. Exact printing match against canonical registry.
-    if let Some(pos) = V01_WORLDS_2026_CARDS.iter().position(|c| {
-        c.canonical_set
-            .eq_ignore_ascii_case(&line.printing.set_code)
-            && c.canonical_number
-                .eq_ignore_ascii_case(&line.printing.collector_number)
-    }) {
-        return Some(pos);
+    if let Some(idx) = resolve_printing(&line.printing) {
+        return Some(idx);
     }
 
     // 2. Basic Energy aliases across any set code (SVE, MEE, Energy, etc.).
     let lower = line.name.to_ascii_lowercase();
-    let basic_target = if lower == "fire energy" || lower == "basic {r} energy" {
-        Some("Fire Energy")
-    } else if lower == "darkness energy" || lower == "basic {d} energy" {
-        Some("Darkness Energy")
-    } else if lower == "psychic energy" || lower == "basic {p} energy" {
-        Some("Psychic Energy")
-    } else {
-        None
+    let target = match lower.as_str() {
+        "basic {g} energy" => "grass energy",
+        "basic {r} energy" => "fire energy",
+        "basic {w} energy" => "water energy",
+        "basic {l} energy" => "lightning energy",
+        "basic {p} energy" => "psychic energy",
+        "basic {f} energy" => "fighting energy",
+        "basic {d} energy" => "darkness energy",
+        "basic {m} energy" => "metal energy",
+        name => name,
     };
-    if let Some(target_name) = basic_target {
-        return V01_WORLDS_2026_CARDS
-            .iter()
-            .position(|c| c.canonical_name == target_name);
-    }
-
-    // 3. Known identical-text Standard reprint printing aliases.
-    for &(alias_set, alias_num, canonical_name) in PRINTING_ALIASES {
-        if alias_set.eq_ignore_ascii_case(&line.printing.set_code)
-            && alias_num.eq_ignore_ascii_case(&line.printing.collector_number)
-        {
-            return V01_WORLDS_2026_CARDS
-                .iter()
-                .position(|c| c.canonical_name == canonical_name);
-        }
-    }
-
-    None
+    all_standard_cards().iter().position(|entry| {
+        entry.is_basic_energy() && entry.canonical_name.eq_ignore_ascii_case(target)
+    })
 }
 
 /// Parse, resolve, and validate a 60-card Standard decklist against official
@@ -267,7 +275,7 @@ pub fn parse_and_validate_standard_deck(input: &str) -> Result<ResolvedDeck, Dec
             name: line.name.clone(),
             printing: line.printing.clone(),
         })?;
-        let card = &V01_WORLDS_2026_CARDS[idx];
+        let card = &all_standard_cards()[idx];
         let count = line.count as usize;
         total += count;
         if card.is_basic_pokemon() {
@@ -347,6 +355,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: Some(ElementType::Dragon),
         hp: 70,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -366,6 +376,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: Some(ElementType::Dragon),
         hp: 90,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -388,6 +400,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: Some(ElementType::Dragon),
         hp: 320,
+        prize_value: 2,
+        trait_mask: traits::TRAIT_TERA,
         has_rule_box: true,
         is_ace_spec: false,
         is_tera: true,
@@ -411,6 +425,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: Some(ElementType::Psychic),
         hp: 110,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -434,6 +450,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: Some(ElementType::Grass),
         hp: 30,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -456,6 +474,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: Some(ElementType::Colorless),
         hp: 70,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -478,6 +498,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: Some(ElementType::Colorless),
         hp: 140,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -501,6 +523,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: Some(ElementType::Colorless),
         hp: 170,
+        prize_value: 2,
+        trait_mask: 0,
         has_rule_box: true,
         is_ace_spec: false,
         is_tera: false,
@@ -525,6 +549,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: Some(ElementType::Darkness),
         hp: 210,
+        prize_value: 2,
+        trait_mask: 0,
         has_rule_box: true,
         is_ace_spec: false,
         is_tera: false,
@@ -545,6 +571,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: Some(ElementType::Psychic),
         hp: 50,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -567,6 +595,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: Some(ElementType::Psychic),
         hp: 80,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -590,6 +620,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: Some(ElementType::Psychic),
         hp: 140,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -613,6 +645,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: Some(ElementType::Metal),
         hp: 110,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -635,6 +669,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: Some(ElementType::Psychic),
         hp: 70,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -657,6 +693,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: Some(ElementType::Grass),
         hp: 80,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -680,6 +718,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: None,
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -699,6 +739,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: None,
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -718,6 +760,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: None,
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -737,6 +781,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: None,
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -756,6 +802,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: None,
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -775,6 +823,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: None,
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -794,6 +844,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: None,
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -813,6 +865,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: None,
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -832,6 +886,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: None,
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -851,6 +907,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: None,
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -873,6 +931,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: None,
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -892,6 +952,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: None,
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -911,6 +973,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: None,
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -930,6 +994,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: None,
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: true,
         is_tera: false,
@@ -949,6 +1015,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: None,
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -968,6 +1036,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: None,
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -987,6 +1057,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: None,
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -1006,6 +1078,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: None,
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -1025,6 +1099,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: None,
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -1044,6 +1120,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: None,
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -1063,6 +1141,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: None,
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -1085,6 +1165,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: None,
         element: None,
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -1105,6 +1187,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: Some(EnergyKind::Basic),
         element: Some(ElementType::Fire),
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -1124,6 +1208,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: Some(EnergyKind::Basic),
         element: Some(ElementType::Darkness),
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -1143,6 +1229,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: Some(EnergyKind::Basic),
         element: Some(ElementType::Psychic),
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -1162,6 +1250,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: Some(EnergyKind::Special),
         element: Some(ElementType::Psychic),
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: false,
         is_tera: false,
@@ -1184,6 +1274,8 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
         energy_kind: Some(EnergyKind::Special),
         element: Some(ElementType::Colorless),
         hp: 0,
+        prize_value: 1,
+        trait_mask: 0,
         has_rule_box: false,
         is_ace_spec: true,
         is_tera: false,
@@ -1198,8 +1290,92 @@ pub const V01_WORLDS_2026_CARDS: &[StandardCardEntry] = &[
     },
 ];
 
+/// Functional reprint of a specific canonical printing.
+pub struct PrintingAlias {
+    pub set: &'static str,
+    pub number: &'static str,
+    pub canonical_set: &'static str,
+    pub canonical_number: &'static str,
+}
+
+struct CardShard {
+    entries: &'static [StandardCardEntry],
+    aliases: &'static [PrintingAlias],
+    author_card:
+        fn(&StandardCardEntry) -> Option<Result<author::CardDraft, prizeline_dsl::BuildError>>,
+}
+
+const SHARDS: &[CardShard] = &[
+    CardShard {
+        entries: V01_WORLDS_2026_CARDS,
+        aliases: &[],
+        author_card: worlds_2026::author_card,
+    },
+    CardShard {
+        entries: tier1a_dragapult_alakazam::ENTRIES,
+        aliases: tier1a_dragapult_alakazam::PRINTING_ALIASES,
+        author_card: tier1a_dragapult_alakazam::author_card,
+    },
+    CardShard {
+        entries: tier1b_fighting_rock_mega::ENTRIES,
+        aliases: tier1b_fighting_rock_mega::PRINTING_ALIASES,
+        author_card: tier1b_fighting_rock_mega::author_card,
+    },
+    CardShard {
+        entries: tier1b_grass_tera_box::ENTRIES,
+        aliases: tier1b_grass_tera_box::PRINTING_ALIASES,
+        author_card: tier1b_grass_tera_box::author_card,
+    },
+    CardShard {
+        entries: tier1b_dark_psychic_techs::ENTRIES,
+        aliases: tier1b_dark_psychic_techs::PRINTING_ALIASES,
+        author_card: tier1b_dark_psychic_techs::author_card,
+    },
+];
+
+/// The dense definition index follows shard order, starting with the Worlds pool.
 pub fn all_standard_cards() -> &'static [StandardCardEntry] {
+    static CARDS: std::sync::OnceLock<Vec<StandardCardEntry>> = std::sync::OnceLock::new();
+    CARDS.get_or_init(|| {
+        SHARDS
+            .iter()
+            .flat_map(|shard| shard.entries.iter().cloned())
+            .collect()
+    })
+}
+
+pub fn resolve_printing(printing: &PrintingId) -> Option<usize> {
+    let cards = all_standard_cards();
+    let canonical_index = |set: &str, number: &str| {
+        cards.iter().position(|entry| {
+            entry.canonical_set.eq_ignore_ascii_case(set)
+                && entry.canonical_number.eq_ignore_ascii_case(number)
+        })
+    };
+    let matches = |set: &str, number: &str| {
+        set.eq_ignore_ascii_case(&printing.set_code)
+            && number.eq_ignore_ascii_case(&printing.collector_number)
+    };
+    if let Some(idx) = canonical_index(&printing.set_code, &printing.collector_number) {
+        return Some(idx);
+    }
+    if let Some(alias) = SHARDS
+        .iter()
+        .flat_map(|shard| shard.aliases)
+        .find(|a| matches(a.set, a.number))
+    {
+        return canonical_index(alias.canonical_set, alias.canonical_number);
+    }
+    let &(_, _, name) = PRINTING_ALIASES
+        .iter()
+        .find(|&&(set, number, _)| matches(set, number))?;
     V01_WORLDS_2026_CARDS
+        .iter()
+        .position(|entry| entry.canonical_name == name)
+}
+
+pub fn lookup_card(printing: &PrintingId) -> Option<&'static StandardCardEntry> {
+    resolve_printing(printing).map(|idx| &all_standard_cards()[idx])
 }
 
 #[cfg(test)]
@@ -1289,7 +1465,7 @@ Total Cards: 60
 
     #[test]
     fn every_registered_card_has_printing_specific_ruling_ref() {
-        for card in V01_WORLDS_2026_CARDS {
+        for card in all_standard_cards() {
             let expected_printing = format!("{}/{}", card.canonical_set, card.canonical_number);
             assert!(
                 card.provenance.ruling.source.contains(&expected_printing),

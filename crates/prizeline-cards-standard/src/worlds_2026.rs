@@ -10,29 +10,23 @@
 //! [`V01_WORLDS_2026_CARDS`], so resolved decklists map onto `MatchSpec` decks
 //! without a lookup table.
 
+use crate::author::{
+    CardDraft, ability, attack, cost_c, cost_p, cost_rp, pick, plain_attack, prog, trigger,
+};
 use std::fmt;
 
-use prizeline_core::{
-    AbilityDef, AttackDef, AttackEffect, COND_CONFUSED, CardDef, CardDefId, CardFilter,
-    CompiledProgram, Condition, EffectKind, Element, EnergyCost, EnergyKind, FormatConfig,
-    MatchSpec, PassiveEffect, PickDest, PickZone, ProgramId, RelSeat, SimpleEffect, Stage,
-    Supertype, TriggerDef, TriggerKind,
-};
 use prizeline_core::{BoardFilter, TrainerKind as TrainerDefKind};
-use prizeline_dsl::{
-    BuildError, CardSupertype, CreatureStage, ElementType, OpSaturationReport, ProgramBuilder,
-    ProgramRegistry, VerifyError, render_program_text,
+use prizeline_core::{
+    COND_CONFUSED, CardDef, CardDefId, CardFilter, CompiledProgram, Condition, EffectKind, Element,
+    EnergyCost, EnergyKind, FormatConfig, MatchSpec, PassiveEffect, PickDest, PickZone, ProgramId,
+    RelSeat, Stage, Supertype, TriggerKind,
 };
+use prizeline_dsl::{BuildError, OpSaturationReport, VerifyError, render_program_text};
 
 use crate::{
-    DecklistError, ResolvedDeck, StandardCardEntry, V01_WORLDS_2026_CARDS,
-    WORLDS_2026_CASSIRAGA_ALAKAZAM_DECKLIST, WORLDS_2026_HEDRICK_DRAGAPULT_DECKLIST,
-    parse_and_validate_standard_deck,
+    DecklistError, ResolvedDeck, StandardCardEntry, WORLDS_2026_CASSIRAGA_ALAKAZAM_DECKLIST,
+    WORLDS_2026_HEDRICK_DRAGAPULT_DECKLIST, parse_and_validate_standard_deck,
 };
-
-/// Inert placeholder `SimpleEffect` stored on program-backed abilities. The engine
-/// dispatches `AbilityDef::program` whenever it is `Some`, so this is never executed.
-const PROGRAM_BACKED_ABILITY: SimpleEffect = SimpleEffect::Draw { count: 0 };
 
 /// Failure while compiling the Worlds 2026 card pool or assembling its `MatchSpec`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,7 +85,7 @@ pub struct CompiledCardPool {
 
 /// Look up the dense `CardDefId` of a canonical card name.
 pub fn card_def_id(canonical_name: &str) -> Option<CardDefId> {
-    V01_WORLDS_2026_CARDS
+    crate::all_standard_cards()
         .iter()
         .position(|c| c.canonical_name == canonical_name)
         .map(|i| CardDefId(i as u16))
@@ -108,125 +102,9 @@ pub fn resolved_deck_def_ids(deck: &ResolvedDeck) -> Vec<CardDefId> {
     out
 }
 
-/// Compile and admit all 42 canonical Worlds 2026 cards.
+/// Compile the pinned Worlds pool, preserving its definition and program IDs.
 pub fn compile_worlds_2026_card_pool() -> Result<CompiledCardPool, Worlds2026Error> {
-    let mut registry = ProgramRegistry::new();
-    let mut card_defs = Vec::with_capacity(V01_WORLDS_2026_CARDS.len());
-    let mut card_text = Vec::with_capacity(V01_WORLDS_2026_CARDS.len());
-
-    for (idx, entry) in V01_WORLDS_2026_CARDS.iter().enumerate() {
-        let card = entry.canonical_name;
-        let draft = author_card(entry)?;
-
-        let evolves_from_species = match draft.evolves_from {
-            None => None,
-            Some(base) => Some(
-                card_def_id(base)
-                    .map(|id| species_of(id.0 as usize))
-                    .ok_or(Worlds2026Error::UnknownEvolutionBase { card, base })?,
-            ),
-        };
-
-        // Program admission order per card: ability, attacks, trainer, trigger.
-        let mut progs = Vec::new();
-        if let Some(ab) = &draft.ability {
-            progs.push(ab.program.clone());
-        }
-        for atk in &draft.attacks {
-            progs.push(atk.program.clone());
-        }
-        if let Some(tp) = &draft.trainer {
-            progs.push(tp.clone());
-        }
-        if let Some(tr) = &draft.trigger {
-            progs.push(tr.program.clone());
-        }
-
-        let ruling = &entry.provenance.ruling;
-        let ids = if progs.is_empty() {
-            registry
-                .register_empty_card(Some(ruling))
-                .map_err(|err| Worlds2026Error::Admission { card, err })?;
-            Vec::new()
-        } else {
-            registry
-                .register_card_programs(progs, Some(ruling))
-                .map_err(|err| Worlds2026Error::Admission { card, err })?
-        };
-        let mut ids = ids.into_iter();
-
-        let ability = draft.ability.as_ref().map(|ab| AbilityDef {
-            is_self_ko: false,
-            named_group_bit: ab.named_group_bit,
-            requires_opp_ko_last_turn: ab.requires_opp_ko_last_turn,
-            effect: PROGRAM_BACKED_ABILITY,
-            program: ids.next(),
-        });
-        let mut attacks = [None, None];
-        for (slot, atk) in attacks.iter_mut().zip(draft.attacks.iter()) {
-            *slot = Some(AttackDef {
-                cost: atk.cost,
-                base_damage: atk.base_damage,
-                effect: AttackEffect::None,
-                program: ids.next(),
-            });
-        }
-        let trainer_program = draft.trainer.as_ref().and_then(|_| ids.next());
-        let trigger = draft.trigger.as_ref().map(|tr| TriggerDef {
-            kind: tr.kind,
-            optional: tr.optional,
-            named_group_bit: tr.named_group_bit,
-            program: ids.next().expect("trigger program id allocated"),
-        });
-
-        let element = entry.element.map_or(Element::Colorless, to_core_element);
-        let is_creature = entry.supertype == CardSupertype::Creature;
-        let def = CardDef {
-            id: CardDefId(idx as u16),
-            species_id: species_of(idx),
-            supertype: to_core_supertype(entry.supertype),
-            stage: entry.stage.map(to_core_stage),
-            evolves_from_species,
-            trainer_kind: entry.trainer_kind.map(to_core_trainer_kind),
-            energy_kind: entry.energy_kind.map(to_core_energy_kind),
-            element,
-            hp: entry.hp,
-            weakness: draft.weakness,
-            resistance: draft.resistance,
-            retreat_cost: draft.retreat,
-            prize_value: if !is_creature {
-                0
-            } else if entry.has_rule_box {
-                2
-            } else {
-                1
-            },
-            has_rule_box: entry.has_rule_box,
-            is_tera: entry.is_tera,
-            is_ace_spec: entry.is_ace_spec,
-            energy_provision: prizeline_core::spec::EnergyProvision::Standard,
-            trait_mask: 0,
-            stadium_ability: None,
-            energy_provides: element,
-            energy_amount: u8::from(entry.supertype == CardSupertype::Energy),
-            attacks,
-            ability,
-            trainer_effect: None,
-            trainer_program,
-            trigger,
-            passive: draft.passive,
-        };
-        card_text.push(render_card_text(entry, &def, registry.programs()));
-        card_defs.push(def);
-    }
-
-    let op_saturation = registry.op_saturation_report();
-    Ok(CompiledCardPool {
-        card_defs,
-        programs: registry.into_programs(),
-        card_text,
-        op_saturation,
-    })
+    crate::author::compile_shards(&crate::SHARDS[..1])
 }
 
 /// Fallible builder for the pinned Worlds 2026 Finals 120-card `MatchSpec`
@@ -265,139 +143,8 @@ pub fn build_worlds_2026_match_spec() -> (MatchSpec, OpSaturationReport) {
 // Card authoring
 // ---------------------------------------------------------------------------
 
-struct AbilityDraft {
-    named_group_bit: Option<u8>,
-    requires_opp_ko_last_turn: bool,
-    program: CompiledProgram,
-}
-
-struct AttackDraft {
-    cost: EnergyCost,
-    base_damage: u16,
-    program: CompiledProgram,
-}
-
-struct TriggerDraft {
-    kind: TriggerKind,
-    optional: bool,
-    named_group_bit: Option<u8>,
-    program: CompiledProgram,
-}
-
-struct CardDraft {
-    weakness: Option<Element>,
-    resistance: Option<Element>,
-    retreat: u8,
-    evolves_from: Option<&'static str>,
-    ability: Option<AbilityDraft>,
-    attacks: Vec<AttackDraft>,
-    trainer: Option<CompiledProgram>,
-    trigger: Option<TriggerDraft>,
-    passive: PassiveEffect,
-}
-
-impl Default for CardDraft {
-    fn default() -> Self {
-        Self {
-            weakness: None,
-            resistance: None,
-            retreat: 0,
-            evolves_from: None,
-            ability: None,
-            attacks: Vec::new(),
-            trainer: None,
-            trigger: None,
-            passive: PassiveEffect::None,
-        }
-    }
-}
-
-fn prog(f: impl FnOnce(&mut ProgramBuilder)) -> Result<CompiledProgram, BuildError> {
-    let mut b = ProgramBuilder::new();
-    f(&mut b);
-    b.build()
-}
-
-fn attack(
-    cost: EnergyCost,
-    base_damage: u16,
-    f: impl FnOnce(&mut ProgramBuilder),
-) -> Result<AttackDraft, BuildError> {
-    Ok(AttackDraft {
-        cost,
-        base_damage,
-        program: prog(f)?,
-    })
-}
-
-/// Attack whose only effect is active damage with Weakness / Resistance.
-fn plain_attack(cost: EnergyCost, damage: u16) -> Result<AttackDraft, BuildError> {
-    attack(cost, damage, |b| {
-        b.deal_active_damage(damage);
-    })
-}
-
-fn ability(
-    named_group_bit: Option<u8>,
-    requires_opp_ko_last_turn: bool,
-    f: impl FnOnce(&mut ProgramBuilder),
-) -> Result<AbilityDraft, BuildError> {
-    Ok(AbilityDraft {
-        named_group_bit,
-        requires_opp_ko_last_turn,
-        program: prog(f)?,
-    })
-}
-
-fn trigger(
-    kind: TriggerKind,
-    optional: bool,
-    named_group_bit: Option<u8>,
-    f: impl FnOnce(&mut ProgramBuilder),
-) -> Result<TriggerDraft, BuildError> {
-    Ok(TriggerDraft {
-        kind,
-        optional,
-        named_group_bit,
-        program: prog(f)?,
-    })
-}
-
-// Energy cost shorthands.
-const fn cost_c(n: u8) -> EnergyCost {
-    EnergyCost::colorless(n)
-}
-const fn cost_p() -> EnergyCost {
-    EnergyCost::single(Element::Psychic, 1, 0)
-}
-const fn cost_rp() -> EnergyCost {
-    EnergyCost::dual(Element::Fire, 1, Element::Psychic, 1, 0)
-}
-
-/// Shorthand for an actor-owned `PickFromZone` with no distinct-element constraint.
-fn pick(
-    b: &mut ProgramBuilder,
-    src: PickZone,
-    filter: CardFilter,
-    min: u8,
-    max: u8,
-    dest: PickDest,
-    reveal_public: bool,
-) {
-    b.pick_from_zone(
-        RelSeat::Actor,
-        src,
-        filter,
-        min,
-        max,
-        false,
-        dest,
-        reveal_public,
-    );
-}
-
 #[allow(clippy::too_many_lines)]
-fn author_card(entry: &StandardCardEntry) -> Result<CardDraft, Worlds2026Error> {
+pub(crate) fn author_card(entry: &StandardCardEntry) -> Option<Result<CardDraft, BuildError>> {
     use Element::{Darkness, Fighting, Fire, Grass, Metal, Psychic};
     use RelSeat::{Actor, Opponent};
 
@@ -970,67 +717,7 @@ fn author_card(entry: &StandardCardEntry) -> Result<CardDraft, Worlds2026Error> 
         }))
     })();
 
-    match built {
-        Ok(Some(draft)) => Ok(draft),
-        Ok(None) => Err(Worlds2026Error::UnauthoredCard { card }),
-        Err(err) => Err(Worlds2026Error::Build { card, err }),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Type mapping
-// ---------------------------------------------------------------------------
-
-/// Species identity: one species per canonical name (dense, 1-based).
-const fn species_of(idx: usize) -> u16 {
-    idx as u16 + 1
-}
-
-pub(crate) const fn to_core_element(e: ElementType) -> Element {
-    match e {
-        ElementType::Colorless => Element::Colorless,
-        ElementType::Grass => Element::Grass,
-        ElementType::Fire => Element::Fire,
-        ElementType::Water => Element::Water,
-        ElementType::Lightning => Element::Lightning,
-        ElementType::Psychic => Element::Psychic,
-        ElementType::Fighting => Element::Fighting,
-        ElementType::Darkness => Element::Darkness,
-        ElementType::Metal => Element::Metal,
-        ElementType::Dragon => Element::Dragon,
-    }
-}
-
-const fn to_core_supertype(s: CardSupertype) -> Supertype {
-    match s {
-        CardSupertype::Creature => Supertype::Creature,
-        CardSupertype::Trainer => Supertype::Trainer,
-        CardSupertype::Energy => Supertype::Energy,
-    }
-}
-
-const fn to_core_stage(s: CreatureStage) -> Stage {
-    match s {
-        CreatureStage::Basic => Stage::Basic,
-        CreatureStage::Stage1 => Stage::Stage1,
-        CreatureStage::Stage2 => Stage::Stage2,
-    }
-}
-
-const fn to_core_trainer_kind(k: prizeline_dsl::TrainerKind) -> TrainerDefKind {
-    match k {
-        prizeline_dsl::TrainerKind::Item => TrainerDefKind::Item,
-        prizeline_dsl::TrainerKind::Supporter => TrainerDefKind::Supporter,
-        prizeline_dsl::TrainerKind::Stadium => TrainerDefKind::Stadium,
-        prizeline_dsl::TrainerKind::Tool => TrainerDefKind::Tool,
-    }
-}
-
-const fn to_core_energy_kind(k: prizeline_dsl::EnergyKind) -> EnergyKind {
-    match k {
-        prizeline_dsl::EnergyKind::Basic => EnergyKind::Basic,
-        prizeline_dsl::EnergyKind::Special => EnergyKind::Special,
-    }
+    built.transpose()
 }
 
 // ---------------------------------------------------------------------------
@@ -1203,6 +890,12 @@ pub fn render_card_text(
                 ""
             };
             lines.push(format!("{kind}{ace}."));
+            if let Some(ab) = def.stadium_ability {
+                lines.push(format!(
+                    "Stadium ability: {}",
+                    program_text(programs, ab.program)
+                ));
+            }
             if def.trainer_program.is_some() {
                 lines.push(program_text(programs, def.trainer_program));
             }
@@ -1218,11 +911,20 @@ pub fn render_card_text(
             } else {
                 ""
             };
-            lines.push(format!(
-                "{kind}{ace}: provides {} {} Energy.",
-                def.energy_amount,
-                element_name(def.energy_provides)
-            ));
+            use prizeline_core::spec::EnergyProvision;
+            let provision = match def.energy_provision {
+                EnergyProvision::Standard => format!(
+                    "{} {} Energy",
+                    def.energy_amount,
+                    element_name(def.energy_provides)
+                ),
+                EnergyProvision::AnyElement(n) => format!("{n} Energy of any element"),
+                EnergyProvision::Stage2AnyDual => {
+                    "2 Energy of any element on a Stage 2 creature, otherwise 1 Colorless Energy"
+                        .to_owned()
+                }
+            };
+            lines.push(format!("{kind}{ace}: provides {provision}."));
         }
     }
     if let Some(tr) = def.trigger {
@@ -1244,6 +946,7 @@ pub fn render_card_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::V01_WORLDS_2026_CARDS;
     use prizeline_dsl::verify_program;
 
     fn pool() -> CompiledCardPool {
