@@ -271,7 +271,10 @@ fn encode_slot(shared: &Shared, slot: usize, ms: Option<&mut MatchSlot>) -> Slot
     }
     let viewer = ms.st.chooser();
     let legal = ms.st.legal_actions(&ms.spec);
-    let map = shared.cfg.adapter.build_map(ms.adapter_state, &legal);
+    let map = shared
+        .cfg
+        .adapter
+        .build_map_for_state(ms.adapter_state, &ms.st, &ms.spec, &legal);
     let obs = encode_decision(
         &shared.schema,
         &shared.vocab,

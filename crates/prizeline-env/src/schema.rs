@@ -642,14 +642,14 @@ impl SchemaDescriptor {
         set(PromptKind::ChooseBenchSnipeTarget, 1, 13);
         set(PromptKind::ChooseBenchCounterTarget, 1, selection_contexts.damage_counter.0);
         set(PromptKind::ChooseOpponentEnergyDiscard, 1, 11);
-        set(PromptKind::ChooseOpponentEnergyCard, 2, 28);
+        set(PromptKind::ChooseOpponentEnergyCard, 4, 30);
         set(PromptKind::ChooseRetreatEnergy, 4, 30);
         set(PromptKind::ChooseMulliganDrawCount, 8, 38);
         set(PromptKind::ChoosePrizeSlot, 1, 17);
         set(PromptKind::VmChooseSlot, 1, selection_contexts.attach_target);
         set(PromptKind::VmChooseCardDef, 1, selection_contexts.attach_card);
         set(PromptKind::VmChooseCount, 8, 38);
-        set(PromptKind::VmConfirmTrigger, 9, 41);
+        set(PromptKind::VmConfirmTrigger, 9, 43);
         set(PromptKind::DiscardExcessBench, 1, selection_contexts.switch);
         set(
             PromptKind::ChooseEndEffect,

@@ -118,7 +118,8 @@ impl ObsPacker {
         dec_idx: u32,
     ) -> (EncodedObs, ActionMap) {
         let map = if viewer == st.chooser() {
-            self.adapter.build_map(adapter_state, &st.legal_actions(spec))
+            self.adapter
+                .build_map_for_state(adapter_state, st, spec, &st.legal_actions(spec))
         } else {
             ActionMap::default()
         };

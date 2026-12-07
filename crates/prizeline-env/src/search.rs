@@ -190,9 +190,12 @@ impl SearchPool {
         if !is_decision(&n.st) {
             return Ok(ActionMap::default());
         }
-        Ok(self
-            .adapter
-            .build_map(n.adapter_state, &n.st.legal_actions(&n.spec)))
+        Ok(self.adapter.build_map_for_state(
+            n.adapter_state,
+            &n.st,
+            &n.spec,
+            &n.st.legal_actions(&n.spec),
+        ))
     }
 
     /// Legal columns using the same visible rows and external ids as the encoder.
@@ -304,9 +307,12 @@ impl SearchPool {
                 srec.winner = rec.winner;
             } else if is_decision(&child.st) {
                 let viewer = child.st.chooser();
-                let map = self
-                    .adapter
-                    .build_map(child.adapter_state, &child.st.legal_actions(&child.spec));
+                let map = self.adapter.build_map_for_state(
+                    child.adapter_state,
+                    &child.st,
+                    &child.spec,
+                    &child.st.legal_actions(&child.spec),
+                );
                 rec.select_player = viewer as i32;
                 rec.option_count = map.option_count() as i32;
                 rec.can_submit = i32::from(map.can_submit());
@@ -315,6 +321,8 @@ impl SearchPool {
                 let d = &self.schema.desc;
                 rec.context = if map.retreat_sub_prompt {
                     d.retreat_bench_prompt.context
+                } else if map.opp_energy_flat_prompt {
+                    30
                 } else {
                     d.prompt_codes[child.st.prompt_kind() as usize].context
                 };

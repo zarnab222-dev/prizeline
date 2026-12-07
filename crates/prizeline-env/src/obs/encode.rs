@@ -227,13 +227,28 @@ fn option_rows<'a>(
     let prompt = st.prompt_kind();
     let mut code: PromptCode = if dv.map.retreat_sub_prompt {
         d.retreat_bench_prompt
+    } else if dv.map.opp_energy_flat_prompt {
+        PromptCode {
+            select_type: 4,
+            context: 30,
+        }
     } else {
         d.prompt_codes[prompt as usize]
     };
-    if prompt == PromptKind::VmChooseSlot && st.prompt_remaining_damage_counters(dv.spec).is_some() {
-        code.context = d.selection_contexts.damage_counter.0;
-    } else if st.is_top_deck_split_prompt(dv.spec) {
-        code.context = d.selection_contexts.recon_context;
+    if !dv.map.opp_energy_flat_prompt {
+        if prompt == PromptKind::VmChooseSlot
+            && st.prompt_remaining_damage_counters(dv.spec).is_some()
+        {
+            code.context = d.selection_contexts.damage_counter.0;
+        } else if st.is_move_damage_target_prompt(dv.spec) {
+            code.context = d.selection_contexts.damage_counter.1;
+        } else if st.is_move_damage_count_prompt(dv.spec) {
+            code.context = 40;
+        } else if st.is_switch_active_prompt(dv.spec) {
+            code.context = d.selection_contexts.switch;
+        } else if st.is_top_deck_split_prompt(dv.spec) {
+            code.context = d.selection_contexts.recon_context;
+        }
     }
     let opp_energy_discard = st.is_opp_energy_discard_card_prompt(dv.spec);
     if opp_energy_discard {
@@ -479,6 +494,20 @@ fn option_rows<'a>(
                 src: body_ref(own_act),
                 ..F4Row::default()
             },
+            AdapterChoice::DiscardOppHostEnergy { slot, def_id } => {
+                let s = usize::from(slot);
+                let energy_row = card_ref(&|c| {
+                    c.r.def_id == def_id && matches!(c.src, CardSrc::Energy(x) if x == s)
+                });
+                F4Row {
+                    ty: t.energy,
+                    area: slot_area(s),
+                    src: body_ref(s),
+                    tgt: energy_row,
+                    count: Some(1),
+                    ..F4Row::default()
+                }
+            }
             AdapterChoice::Native(action) => match action {
                 Action::SetupPlaceActive { def_id } | Action::SetupPlaceBench { def_id } => F4Row {
                     ty: t.card,
@@ -616,6 +645,7 @@ fn option_rows<'a>(
                         matches!((s, host_slot), (CardSrc::Energy(x) | CardSrc::Tool(x), Some(h)) if x == h)
                     };
                     let looking = |s: CardSrc| s == CardSrc::OwnLooking;
+                    let pick_source = st.prompt_pick_source(dv.spec);
                     let preds: &[&dyn Fn(CardSrc) -> bool] = match prompt {
                         PromptKind::ChooseDeckSearchCard | PromptKind::ChooseTopDeckKeep => {
                             &[&looking]
@@ -624,7 +654,24 @@ fn option_rows<'a>(
                         PromptKind::ChooseRetreatEnergy | PromptKind::ChooseOpponentEnergyCard => {
                             &[&on_host]
                         }
-                        _ if emit_opp_hand => &[&|s| s == CardSrc::OppHand],
+                        _ if pick_source == Some((viewer, prizeline_core::PickZone::Hand)) => {
+                            &[&|s| s == CardSrc::OwnHand]
+                        }
+                        _ if pick_source == Some((viewer, prizeline_core::PickZone::Discard)) => {
+                            &[&|s| s == CardSrc::OwnDiscard]
+                        }
+                        _ if pick_source == Some((viewer, prizeline_core::PickZone::Deck)) => {
+                            &[&looking]
+                        }
+                        _ if pick_source == Some((opp, prizeline_core::PickZone::Hand)) => {
+                            &[&|s| s == CardSrc::OppHand]
+                        }
+                        _ if pick_source == Some((opp, prizeline_core::PickZone::Discard)) => {
+                            &[&|s| s == CardSrc::OppDiscard]
+                        }
+                        _ if pick_source == Some((opp, prizeline_core::PickZone::Deck)) => {
+                            &[&looking]
+                        }
                         _ => &[
                             &on_host,
                             &looking,

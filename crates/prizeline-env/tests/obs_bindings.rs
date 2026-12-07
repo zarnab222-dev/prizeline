@@ -1124,3 +1124,236 @@ fn round1_audit_regressions_retreat_fetch_opphand_scaled_and_micro_prizes() {
         assert_eq!(cell(&p, &o, S::OppPrizesTaken, 1), 0.0);
     }
 }
+
+#[test]
+fn hammers_parity_pick_zone_flat_hammer_move_damage_switch_and_confirm() {
+    let d = SchemaDescriptor::reference_v4();
+
+    // 1. PickFromZone(Discard) binds strictly to OwnDiscard even with a duplicate in OwnHand.
+    {
+        let mut pool = synthetic_card_pool();
+        let pid = ProgramId(pool.programs.len() as u16);
+        pool.programs.push(CompiledProgram::from_instrs(
+            vec![],
+            vec![Instr::PickFromZone {
+                zone_owner: RelSeat::Actor,
+                src: PickZone::Discard,
+                filter: CardFilter::BasicEnergy,
+                min: 1,
+                max: 1,
+                distinct_elements: false,
+                dest: PickDest::ActorHand,
+                reveal_public: true,
+            }, Instr::Halt],
+        ));
+        pool.card_defs[FX_ITEM_COIN_DISCARD.0 as usize].trainer_effect = None;
+        pool.card_defs[FX_ITEM_COIN_DISCARD.0 as usize].trainer_program = Some(pid);
+        let (d0, d1) = (deck_fire(), deck_water());
+        let spec = pool.match_spec(&match_decks(&d0, &d1)).unwrap();
+        let mut rest0 = d0;
+        let mut rest1 = d1;
+        let take = |v: &mut Vec<u16>, def: CardDefId| -> Ref {
+            let i = v.iter().position(|&x| x == def.0).unwrap();
+            v.remove(i);
+            card(def)
+        };
+        let a0 = take(&mut rest0, FX_BASIC_FIRE);
+        let h0 = [
+            take(&mut rest0, FX_ITEM_COIN_DISCARD),
+            take(&mut rest0, FX_FIRE_ENERGY),
+        ];
+        let disc0 = [take(&mut rest0, FX_FIRE_ENERGY)];
+        let a1 = take(&mut rest1, FX_BASIC_WATER);
+        let r0: Vec<Ref> = rest0.into_iter().map(|x| card(CardDefId(x))).collect();
+        let r1: Vec<Ref> = rest1.into_iter().map(|x| card(CardDefId(x))).collect();
+        let mut slots = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        slots[0] = SettledBoardSlot { root: Some(a0), turn_entered: 1, ..Default::default() };
+        slots[9] = SettledBoardSlot { root: Some(a1), turn_entered: 1, ..Default::default() };
+        let snap = SettledMainSnapshot {
+            run_seed: 1,
+            episode_id: 0,
+            turn: 3,
+            first_seat: Seat::P0,
+            active_seat: Seat::P0,
+            flags: [0, 0],
+            bench_limit: [5, 5],
+            ability_group_used: [0, 0],
+            effects: &[],
+            stadium: None,
+            stadium_partner: None,
+            second_attack_only: false,
+            board_slots: &slots,
+            hand: [&h0, &r1[..6]],
+            discard: [&disc0, &[]],
+            lost: [&[], &[]],
+            deck: [&r0[6..], &r1[12..]],
+            prizes: [&r0[..6], &r1[6..12]],
+        };
+        let (mut st, ext) = MatchState::from_settled_main_snapshot(&spec, &snap).unwrap();
+        let out = st
+            .apply_action(&spec, Action::PlayTrainer { def_id: FX_ITEM_COIN_DISCARD })
+            .unwrap();
+        settle(&spec, &mut st, out);
+        assert_eq!(st.prompt_kind(), PromptKind::VmChooseCardDef);
+        let p = packer(&pool, ObsMode::NativePlayerView);
+        let o = encode(&p, &spec, &st, &ext);
+        assert_eq!(cell(&p, &o, S::F4Area, 0), f64::from(d.area_codes.trash));
+        let src_abs = cell(&p, &o, S::F4SrcRow, 0) as usize;
+        let f1b_start = (o.counts[0] + o.counts[1] + o.counts[2]) as usize;
+        let f1b_row = src_abs - f1b_start;
+        assert_eq!(cell(&p, &o, S::F1bZone, f1b_row), f64::from(d.zone_codes.discard));
+    }
+
+    // 2. DittoCompat flattens Instr::DiscardOppEnergy into 1-step OPT_ENERGY across all opp hosts.
+    {
+        let mut pool = synthetic_card_pool();
+        let pid = ProgramId(pool.programs.len() as u16);
+        pool.programs.push(CompiledProgram::from_instrs(
+            vec![],
+            vec![Instr::DiscardOppEnergy { special_only: false }, Instr::Halt],
+        ));
+        pool.card_defs[FX_ITEM_COIN_DISCARD.0 as usize].trainer_effect = None;
+        pool.card_defs[FX_ITEM_COIN_DISCARD.0 as usize].trainer_program = Some(pid);
+        let (spec, mut st, ext) = world(
+            &pool,
+            &Layout {
+                slots: vec![
+                    (0, FX_BASIC_FIRE, vec![], vec![], 0),
+                    (9, FX_BASIC_WATER, vec![FX_FIRE_ENERGY, FX_WATER_ENERGY], vec![], 0),
+                    (10, FX_BASIC_FIRE, vec![FX_FIRE_ENERGY], vec![], 0),
+                ],
+                stadium: None,
+                hand0: vec![FX_ITEM_COIN_DISCARD],
+            },
+        );
+        let out = st
+            .apply_action(&spec, Action::PlayTrainer { def_id: FX_ITEM_COIN_DISCARD })
+            .unwrap();
+        settle(&spec, &mut st, out);
+        let mut vocab = VocabRemap::identity(&pool.card_defs);
+        vocab.card_def_to_ext = synthetic_vocab().card_def_to_ext;
+        let p = ObsPacker::new(
+            d.clone(),
+            vocab,
+            pool.card_defs.len(),
+            ObsMode::NativePlayerView,
+            ActionAdapter::DittoCompat,
+        )
+        .unwrap();
+        let (o, map) = p.encode_as(&st, &spec, &ext, Seat::P0, AdapterState::Idle, MaskKey::default(), 0);
+        assert!(map.opp_energy_flat_prompt);
+        assert_eq!(map.options.len(), 3, "expected 2 energies on active + 1 on bench");
+        assert_eq!(cell(&p, &o, S::SelectType, 3), 4.0);
+        for r in 0..3 {
+            assert_eq!(cell(&p, &o, S::F4Type, r), f64::from(d.f4_types.energy));
+            assert_eq!(cell(&p, &o, S::F4Count, r), 1.0);
+        }
+        // Applying a 2-energy-host option atomically removes that exact energy and returns to Main.
+        let mut ast = AdapterState::Idle;
+        let choice = map
+            .options
+            .iter()
+            .copied()
+            .find(|c| {
+                matches!(
+                    c,
+                    prizeline_env::AdapterChoice::DiscardOppHostEnergy {
+                        slot: 9,
+                        def_id
+                    } if *def_id == FX_WATER_ENERGY
+                )
+            })
+            .unwrap();
+        let out = ActionAdapter::DittoCompat.apply(&mut ast, &mut st, &spec, choice).unwrap();
+        settle(&spec, &mut st, out);
+        assert_eq!(st.phase(), Phase::Main);
+        let vis = st.visible_card_refs(&spec, Seat::P0, &ext);
+        let active_e: Vec<_> = vis.board[9]
+            .as_ref()
+            .unwrap()
+            .attached_energy
+            .iter()
+            .map(|r| r.def_id)
+            .collect();
+        assert_eq!(active_e, vec![FX_FIRE_ENERGY]);
+    }
+
+    // 3. MoveDamageCounters emits context 16 on stage 2 (opp target) and 40 on stage 3 (count).
+    {
+        let mut pool = synthetic_card_pool();
+        let pid = ProgramId(pool.programs.len() as u16);
+        pool.programs.push(CompiledProgram::from_instrs(
+            vec![],
+            vec![Instr::MoveDamageCounters { max_counters: 3 }, Instr::Halt],
+        ));
+        pool.card_defs[FX_ITEM_COIN_DISCARD.0 as usize].trainer_effect = None;
+        pool.card_defs[FX_ITEM_COIN_DISCARD.0 as usize].trainer_program = Some(pid);
+        let (spec, mut st, ext) = world(
+            &pool,
+            &Layout {
+                slots: vec![
+                    (0, FX_BASIC_FIRE, vec![], vec![], 30),
+                    (9, FX_BASIC_WATER, vec![], vec![], 0),
+                ],
+                stadium: None,
+                hand0: vec![FX_ITEM_COIN_DISCARD],
+            },
+        );
+        let out = st
+            .apply_action(&spec, Action::PlayTrainer { def_id: FX_ITEM_COIN_DISCARD })
+            .unwrap();
+        settle(&spec, &mut st, out);
+        let p = packer(&pool, ObsMode::NativePlayerView);
+        let o1 = encode(&p, &spec, &st, &ext);
+        assert_ne!(cell(&p, &o1, S::SelectContext, 3), f64::from(d.selection_contexts.damage_counter.1));
+        let out = st.apply_action(&spec, Action::ChooseSlot { slot: 0 }).unwrap();
+        settle(&spec, &mut st, out);
+        let o2 = encode(&p, &spec, &st, &ext);
+        assert_eq!(cell(&p, &o2, S::SelectContext, 3), f64::from(d.selection_contexts.damage_counter.1));
+        let out = st.apply_action(&spec, Action::ChooseSlot { slot: 9 }).unwrap();
+        settle(&spec, &mut st, out);
+        assert_eq!(st.prompt_kind(), PromptKind::VmChooseCount);
+        let o3 = encode(&p, &spec, &st, &ext);
+        assert_eq!(cell(&p, &o3, S::SelectType, 3), 8.0);
+        assert_eq!(cell(&p, &o3, S::SelectContext, 3), 40.0);
+    }
+
+    // 4. Instr::SwitchActive emits context=switch (3) pre-mask -> promotion (4) + effect=0 masked.
+    {
+        let mut pool = synthetic_card_pool();
+        let pid = ProgramId(pool.programs.len() as u16);
+        pool.programs.push(CompiledProgram::from_instrs(
+            vec![],
+            vec![Instr::SwitchActive { seat: RelSeat::Opponent }, Instr::Halt],
+        ));
+        pool.card_defs[FX_ITEM_COIN_DISCARD.0 as usize].trainer_effect = None;
+        pool.card_defs[FX_ITEM_COIN_DISCARD.0 as usize].trainer_program = Some(pid);
+        let (spec, mut st, ext) = world(
+            &pool,
+            &Layout {
+                slots: vec![
+                    (0, FX_BASIC_FIRE, vec![], vec![], 0),
+                    (9, FX_BASIC_WATER, vec![], vec![], 0),
+                    (10, FX_BASIC_FIRE, vec![], vec![], 0),
+                ],
+                stadium: None,
+                hand0: vec![FX_ITEM_COIN_DISCARD],
+            },
+        );
+        let out = st
+            .apply_action(&spec, Action::PlayTrainer { def_id: FX_ITEM_COIN_DISCARD })
+            .unwrap();
+        settle(&spec, &mut st, out);
+        let p_nat = packer(&pool, ObsMode::NativePlayerView);
+        let on = encode(&p_nat, &spec, &st, &ext);
+        assert_eq!(cell(&p_nat, &on, S::SelectContext, 3), f64::from(d.selection_contexts.switch));
+        let p_msk = packer(&pool, ObsMode::ServedLiveMasked(LiveMaskConfig::default()));
+        let om = encode(&p_msk, &spec, &st, &ext);
+        assert_eq!(cell(&p_msk, &om, S::SelectContext, 3), f64::from(d.selection_contexts.promotion));
+        assert_eq!(cell(&p_msk, &om, S::SelectContextCard, 3), f64::from(card(FX_ITEM_COIN_DISCARD).1));
+        assert_eq!(cell(&p_msk, &om, S::SelectEffectExtId, 3), 0.0);
+    }
+
+    // 5. VmConfirmTrigger uses context 43 (trigger confirmation, not go-first 41).
+    assert_eq!(d.prompt_codes[PromptKind::VmConfirmTrigger as usize].context, 43);
+}

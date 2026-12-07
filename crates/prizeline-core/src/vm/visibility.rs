@@ -435,11 +435,66 @@ impl MatchState {
         }
     }
 
+    /// Source `(owner_seat, zone)` of an active `Instr::PickFromZone` prompt.
+    pub fn prompt_pick_source(&self, spec: &MatchSpec) -> Option<(Seat, PickZone)> {
+        if self.phase() != Phase::AwaitPrompt
+            || PromptKind::from_u8(self.header.prompt_kind) != PromptKind::VmChooseCardDef
+        {
+            return None;
+        }
+        let frame = self.top_frame()?;
+        if ResumeTag::from_u8(frame.resume_tag) != ResumeTag::VmExec {
+            return None;
+        }
+        match spec.program(ProgramId(frame.program_id)).instrs.get(frame.pc as usize)? {
+            Instr::PickFromZone {
+                zone_owner, src, ..
+            } => {
+                let chooser = self.chooser();
+                let owner = match zone_owner {
+                    RelSeat::Actor => chooser,
+                    RelSeat::Opponent => chooser.opponent(),
+                };
+                Some((owner, *src))
+            }
+            _ => None,
+        }
+    }
+
     /// True when the pending prompt is picking a card from the opponent's hand
     /// (`Instr::PickFromZone { zone_owner: Opponent, src: Hand, .. }`).
     pub fn is_opp_hand_pick_prompt(&self, spec: &MatchSpec) -> bool {
+        self.prompt_pick_source(spec) == Some((self.chooser().opponent(), PickZone::Hand))
+    }
+
+    /// True when the pending prompt is switching an Active creature with a Benched one
+    /// (`ChooseOpponentBenchSwitch`, `ChooseOwnBenchSwitch`, `Instr::SwitchActive`, or
+    /// `Instr::SwitchActiveFiltered`).
+    pub fn is_switch_active_prompt(&self, spec: &MatchSpec) -> bool {
+        if self.phase() != Phase::AwaitPrompt {
+            return false;
+        }
+        match PromptKind::from_u8(self.header.prompt_kind) {
+            PromptKind::ChooseOpponentBenchSwitch | PromptKind::ChooseOwnBenchSwitch => true,
+            PromptKind::VmChooseSlot => {
+                let Some(frame) = self.top_frame() else {
+                    return false;
+                };
+                ResumeTag::from_u8(frame.resume_tag) == ResumeTag::VmExec
+                    && matches!(
+                        spec.program(ProgramId(frame.program_id)).instrs.get(frame.pc as usize),
+                        Some(Instr::SwitchActive { .. } | Instr::SwitchActiveFiltered { .. })
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    /// True when the pending prompt is choosing the destination opposing slot of
+    /// `Instr::MoveDamageCounters` (`stage == 2`).
+    pub fn is_move_damage_target_prompt(&self, spec: &MatchSpec) -> bool {
         if self.phase() != Phase::AwaitPrompt
-            || PromptKind::from_u8(self.header.prompt_kind) != PromptKind::VmChooseCardDef
+            || PromptKind::from_u8(self.header.prompt_kind) != PromptKind::VmChooseSlot
         {
             return false;
         }
@@ -447,14 +502,66 @@ impl MatchState {
             return false;
         };
         ResumeTag::from_u8(frame.resume_tag) == ResumeTag::VmExec
+            && frame.stage == 2
             && matches!(
                 spec.program(ProgramId(frame.program_id)).instrs.get(frame.pc as usize),
-                Some(Instr::PickFromZone {
-                    zone_owner: RelSeat::Opponent,
-                    src: PickZone::Hand,
-                    ..
-                })
+                Some(Instr::MoveDamageCounters { .. })
             )
+    }
+
+    /// True when the pending prompt is choosing how many damage counters to move for
+    /// `Instr::MoveDamageCounters` (`stage == 3`).
+    pub fn is_move_damage_count_prompt(&self, spec: &MatchSpec) -> bool {
+        if self.phase() != Phase::AwaitPrompt
+            || PromptKind::from_u8(self.header.prompt_kind) != PromptKind::VmChooseCount
+        {
+            return false;
+        }
+        let Some(frame) = self.top_frame() else {
+            return false;
+        };
+        ResumeTag::from_u8(frame.resume_tag) == ResumeTag::VmExec
+            && frame.stage == 3
+            && matches!(
+                spec.program(ProgramId(frame.program_id)).instrs.get(frame.pc as usize),
+                Some(Instr::MoveDamageCounters { .. })
+            )
+    }
+
+    /// When the pending prompt is choosing an opposing board slot from which to
+    /// discard an attached energy (`ChooseOpponentEnergyDiscard` or `Instr::DiscardOppEnergy`),
+    /// returns `Some(special_only)`.
+    pub fn opp_energy_discard_host_special_only(&self, spec: &MatchSpec) -> Option<bool> {
+        if self.phase() != Phase::AwaitPrompt {
+            return None;
+        }
+        match PromptKind::from_u8(self.header.prompt_kind) {
+            PromptKind::ChooseOpponentEnergyDiscard => Some(false),
+            PromptKind::VmChooseSlot => {
+                let frame = self.top_frame()?;
+                if ResumeTag::from_u8(frame.resume_tag) != ResumeTag::VmExec {
+                    return None;
+                }
+                match spec.program(ProgramId(frame.program_id)).instrs.get(frame.pc as usize)? {
+                    Instr::DiscardOppEnergy { special_only } => Some(*special_only),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Distinct attached energy definitions on `slot` (canonical ascending `CardDefId` order).
+    pub fn distinct_attached_energy_defs_on_slot(
+        &self,
+        spec: &MatchSpec,
+        slot: usize,
+        special_only: bool,
+        out: &mut [CardDefId; MAX_CARDS],
+    ) -> usize {
+        let n = self.distinct_attached_energy_defs_filtered(spec, slot, special_only, out);
+        out[..n].sort_unstable_by_key(|d| d.0);
+        n
     }
 
     /// True when the pending prompt is choosing an attached energy card on an

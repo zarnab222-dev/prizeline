@@ -8,7 +8,9 @@
 //! `PendingRetreatBench` sub-prompt whose options are the bench targets.
 //! `Action::Done` is always surfaced as the trailing submit column.
 
-use prizeline_core::{Action, ActionList, MatchSpec, MatchState, Phase, StepOutcome};
+use prizeline_core::{
+    Action, ActionList, CardDefId, MAX_CARDS, MatchSpec, MatchState, Phase, PromptKind, StepOutcome,
+};
 
 /// Option-surface policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -32,6 +34,8 @@ pub enum AdapterChoice {
     Native(Action),
     /// `DittoCompat` collapsed retreat.
     VirtualRetreat,
+    /// `DittoCompat` flattened opponent energy removal (`slot`, `energy def_id`).
+    DiscardOppHostEnergy { slot: u8, def_id: CardDefId },
 }
 
 /// Column map for one decision: `options` then (optionally) the submit column.
@@ -42,6 +46,9 @@ pub struct ActionMap {
     pub submit: Option<Action>,
     /// True while the adapter sub-prompt (retreat bench choice) is open.
     pub retreat_sub_prompt: bool,
+    /// True while `DittoCompat` flattened a 2-step opponent energy removal prompt
+    /// into 1-step `(host_slot, attached_energy)` options.
+    pub opp_energy_flat_prompt: bool,
 }
 
 impl ActionMap {
@@ -105,9 +112,52 @@ impl ActionAdapter {
         map
     }
 
+    /// Build the column map using live match context so `DittoCompat` can flatten
+    /// 2-step opponent attached-energy removal prompts into 1-step energy options.
+    pub fn build_map_for_state(
+        self,
+        state: AdapterState,
+        st: &MatchState,
+        spec: &MatchSpec,
+        legal: &ActionList,
+    ) -> ActionMap {
+        if self == ActionAdapter::DittoCompat
+            && state == AdapterState::Idle
+            && let Some(special_only) = st.opp_energy_discard_host_special_only(spec)
+        {
+            let mut map = ActionMap {
+                opp_energy_flat_prompt: true,
+                ..ActionMap::default()
+            };
+            let mut defs = [CardDefId(0); MAX_CARDS];
+            for &a in legal.as_slice() {
+                match a {
+                    Action::ChooseSlot { slot } => {
+                        let n = st.distinct_attached_energy_defs_on_slot(
+                            spec,
+                            usize::from(slot),
+                            special_only,
+                            &mut defs,
+                        );
+                        for &def_id in &defs[..n] {
+                            map.options
+                                .push(AdapterChoice::DiscardOppHostEnergy { slot, def_id });
+                        }
+                    }
+                    Action::Done => map.submit = Some(a),
+                    _ => map.options.push(AdapterChoice::Native(a)),
+                }
+            }
+            if !map.options.is_empty() {
+                return map;
+            }
+        }
+        self.build_map(state, legal)
+    }
+
     /// Apply a resolved choice. Returns `None` when the choice only opened the
     /// adapter sub-prompt (no engine transition), else the engine step outcome.
-    /// `choice` must come from `build_map` on this exact state.
+    /// `choice` must come from `build_map` / `build_map_for_state` on this exact state.
     pub fn apply(
         self,
         adapter_state: &mut AdapterState,
@@ -119,6 +169,19 @@ impl ActionAdapter {
             AdapterChoice::Native(action) => {
                 *adapter_state = AdapterState::Idle;
                 Some(st.apply_verified_action(spec, action))
+            }
+            AdapterChoice::DiscardOppHostEnergy { slot, def_id } => {
+                *adapter_state = AdapterState::Idle;
+                let out = st.apply_verified_action(spec, Action::ChooseSlot { slot });
+                if matches!(out, StepOutcome::Decision { .. })
+                    && st.phase() == Phase::AwaitPrompt
+                    && (st.is_opp_energy_discard_card_prompt(spec)
+                        || st.prompt_kind() == PromptKind::ChooseOpponentEnergyCard)
+                {
+                    Some(st.apply_verified_action(spec, Action::ChooseCardDef { def_id }))
+                } else {
+                    Some(out)
+                }
             }
             AdapterChoice::VirtualRetreat => {
                 debug_assert_eq!(st.phase(), Phase::Main);
