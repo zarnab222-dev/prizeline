@@ -227,7 +227,14 @@ pub unsafe extern "C" fn prizeline_search_create_scaled(
                 let format = r.format;
                 let card_defs = r.card_defs.clone();
                 SEARCH.insert(Search {
-                    env: SearchPool::new(r, s.clone(), v, c.adapter, c.obs_mode)?,
+                    env: SearchPool::new_with_threads(
+                        r,
+                        s.clone(),
+                        v,
+                        c.adapter,
+                        c.obs_mode,
+                        c.n_workers,
+                    )?,
                     schema: s,
                     format,
                     card_defs,

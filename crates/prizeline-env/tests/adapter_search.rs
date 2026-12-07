@@ -498,3 +498,179 @@ fn from_settled_round_trip_accessors_and_playthrough() {
         assert!(MatchState::from_settled_main_snapshot(&spec, &bad).is_err());
     });
 }
+
+fn search_threads(mode: ObsMode, threads: usize) -> SearchPool {
+    SearchPool::new_with_threads(
+        synthetic_card_pool(),
+        SchemaDescriptor::reference_v4(),
+        synthetic_vocab(),
+        ActionAdapter::DittoCompat,
+        mode,
+        threads,
+    )
+    .unwrap()
+}
+
+/// Three distinct hidden worlds as roots of `ctx`.
+fn three_roots(sp: &mut SearchPool, ctx: u32) -> Vec<i64> {
+    [(0usize, &[FX_BASIC_DRAWER][..]), (5, &[FX_BASIC_DRAWER, FX_BASIC_WATER]), (11, &[])]
+        .into_iter()
+        .map(|(rot, bench)| with_world(bench, rot, |decks, snap| sp.begin_live_main(ctx, decks, snap)).unwrap())
+        .collect()
+}
+
+/// Everything one `step_many` call exposes: records, child states, and the
+/// encoded batch (f32 cells compared by bit pattern).
+type StepTrace = (Vec<prizeline_env::SearchRecord>, Vec<u64>, prizeline_env::OutBuffers, Vec<Vec<u32>>);
+
+/// `lanes` rollouts (siblings sharing roots on step 0, `-1` no-ops, mixed
+/// `honest`) stepped together for `steps` batched calls.
+fn batched_rollouts(mode: ObsMode, threads: usize, lanes: usize, steps: u64) -> Vec<StepTrace> {
+    let mut sp = search_threads(mode, threads);
+    assert_eq!(sp.threads(), threads);
+    let roots = three_roots(&mut sp, 4);
+    let spec = with_world(&[], 0, |decks, _| spec_of(decks));
+    let mut nodes: Vec<i64> = (0..lanes).map(|l| roots[l % roots.len()]).collect();
+    let mut trace = Vec::new();
+    for step in 0..steps {
+        let mut actions = Vec::with_capacity(lanes);
+        for (l, &id) in nodes.iter().enumerate() {
+            let visible = sp.get_legal_actions(id).unwrap().visible_count() as u64;
+            let r = mix(l as u64, step);
+            actions.push(if visible == 0 || r.is_multiple_of(7) { -1 } else { (r % visible) as i32 });
+        }
+        let honest: Vec<bool> = (0..lanes).map(|l| (l as u64 + step).is_multiple_of(3)).collect();
+        // Shared nonces between lane pairs exercise CRN sibling coupling.
+        let nonces: Vec<u64> = (0..lanes).map(|l| mix(0xC0, step * 64 + (l / 2) as u64)).collect();
+        let mut buf = buffers(lanes, BIG_CAPS, false);
+        let recs = sp
+            .step_many(&nodes, &actions, &honest, &nonces, Some(&mut buf.view()))
+            .unwrap();
+        let hashes = recs
+            .iter()
+            .map(|r| sp.node_state(r.child_id).unwrap().canonical_hash(&spec, true))
+            .collect();
+        let f32_bits = buf.f32s.iter().map(|a| a.iter().map(|x| x.to_bits()).collect()).collect();
+        nodes = recs.iter().map(|r| r.child_id).collect();
+        trace.push((recs, hashes, buf, f32_bits));
+    }
+    trace
+}
+
+#[test]
+fn parallel_step_many_is_bit_exact_across_thread_counts() {
+    let (lanes, steps) = (24, 240);
+    for mode in [ObsMode::NativePlayerView, ObsMode::ServedLiveMasked(LiveMaskConfig::default())] {
+        let base = batched_rollouts(mode, 1, lanes, steps);
+        let (mut terminals, mut decisions, mut honest_decisions) = (0, 0, 0);
+        for (step, (recs, ..)) in base.iter().enumerate() {
+            terminals += recs.iter().filter(|r| r.terminal == 1).count();
+            decisions += recs.iter().filter(|r| r.batch_row >= 0).count();
+            honest_decisions += recs
+                .iter()
+                .enumerate()
+                .filter(|(l, r)| r.batch_row >= 0 && (*l + step).is_multiple_of(3))
+                .count();
+        }
+        assert!(terminals > 0 && decisions > 0 && honest_decisions > 0, "{terminals} {decisions}");
+        for threads in [4, 8] {
+            let got = batched_rollouts(mode, threads, lanes, steps);
+            for (step, (a, b)) in base.iter().zip(&got).enumerate() {
+                assert_eq!(a.0, b.0, "records diverge at step {step} ({threads} threads, {mode:?})");
+                assert_eq!(a.1, b.1, "child states diverge at step {step} ({threads} threads)");
+                assert_eq!(a.2, b.2, "encoded batch diverges at step {step} ({threads} threads)");
+                assert_eq!(a.3, b.3, "f32 bits diverge at step {step} ({threads} threads)");
+            }
+        }
+    }
+}
+
+#[test]
+fn parallel_step_many_errors_leave_pool_untouched() {
+    let mode = ObsMode::NativePlayerView;
+    let mut sp = search_threads(mode, 4);
+    let mut seq = search_threads(mode, 1);
+    let roots = three_roots(&mut sp, 1);
+    assert_eq!(three_roots(&mut seq, 1), roots);
+    let spec = with_world(&[], 0, |decks, _| spec_of(decks));
+    let n = 16;
+    let ids: Vec<i64> = (0..n).map(|i| roots[i % 3]).collect();
+    let cols: Vec<i32> = ids.iter().map(|&id| sp.get_legal_actions(id).unwrap().visible_count() as i32 - 1).collect();
+    let honest = vec![true; n];
+    let nonces: Vec<u64> = (0..n as u64).collect();
+    let snapshot = |sp: &SearchPool| {
+        (sp.node_count(), roots.iter().map(|&r| sp.node_state(r).unwrap().canonical_hash(&spec, true)).collect::<Vec<_>>())
+    };
+    let before = snapshot(&sp);
+
+    let bad_col = |i: usize| {
+        let mut c = cols.clone();
+        c[i] = sp.get_legal_actions(ids[i]).unwrap().visible_count() as i32;
+        c
+    };
+    let mut cases: Vec<(Vec<i64>, Vec<i32>, EnvError)> = Vec::new();
+    cases.push((ids.clone(), bad_col(9), EnvError::InvalidAction { slot: 9, action: cols[9] + 1 }));
+    let mut c = cols.clone();
+    c[5] = -2;
+    cases.push((ids.clone(), c, EnvError::InvalidAction { slot: 5, action: -2 }));
+    // Earliest failing entry wins: invalid action at 9 precedes an unknown id at 12...
+    let mut late_unknown = ids.clone();
+    late_unknown[12] = 9_999_999;
+    cases.push((late_unknown, bad_col(9), EnvError::InvalidAction { slot: 9, action: cols[9] + 1 }));
+    // ...and an unknown id at 3 precedes an invalid action at 9.
+    let mut early_unknown = ids.clone();
+    early_unknown[3] = 9_999_999;
+    cases.push((early_unknown, bad_col(9), EnvError::InvalidArg("unknown node id")));
+    for (ids_case, cols_case, want) in &cases {
+        for pool in [&mut sp, &mut seq] {
+            let mut buf = buffers(n, BIG_CAPS, false);
+            let got = pool.step_many(ids_case, cols_case, &honest, &nonces, Some(&mut buf.view()));
+            assert_eq!(got.as_ref().err(), Some(want));
+        }
+        assert_eq!(snapshot(&sp), before);
+    }
+
+    // Undersized view: same error for any thread count, no node inserted.
+    let tiny = [1u32; 6];
+    let mut b1 = buffers(n, tiny, false);
+    let mut b4 = buffers(n, tiny, false);
+    let e1 = seq.step_many(&ids, &cols, &honest, &nonces, Some(&mut b1.view())).unwrap_err();
+    let e4 = sp.step_many(&ids, &cols, &honest, &nonces, Some(&mut b4.view())).unwrap_err();
+    assert!(matches!(e4, EnvError::BufferTooSmall { .. }), "{e4:?}");
+    assert_eq!(e1, e4);
+    assert_eq!(snapshot(&sp), before);
+
+    // The pool is still fully usable and matches the sequential pool.
+    let r4 = sp.step_many(&ids, &cols, &honest, &nonces, None).unwrap();
+    let r1 = seq.step_many(&ids, &cols, &honest, &nonces, None).unwrap();
+    assert_eq!(r4, r1);
+    assert_eq!(sp.node_count(), before.0 + n);
+}
+
+#[test]
+fn parallel_search_pool_drops_cleanly() {
+    assert!(matches!(
+        SearchPool::new_with_threads(
+            synthetic_card_pool(),
+            SchemaDescriptor::reference_v4(),
+            synthetic_vocab(),
+            ActionAdapter::DittoCompat,
+            ObsMode::NativePlayerView,
+            0,
+        ),
+        Err(EnvError::InvalidArg(_))
+    ));
+    for round in 0..8u64 {
+        let mut sp = search_threads(ObsMode::NativePlayerView, 4);
+        if round.is_multiple_of(2) {
+            let roots = three_roots(&mut sp, 1);
+            let ids: Vec<i64> = (0..12).map(|i| roots[i % 3]).collect();
+            let recs = sp
+                .step_many(&ids, &[-1; 12], &[true; 12], &[round; 12], None)
+                .unwrap();
+            assert_eq!(recs.len(), 12);
+        }
+        // Joins all workers; a leaked or blocked worker would hang here.
+        drop(sp);
+    }
+}

@@ -6,16 +6,26 @@
 //! applies one adapter column, resolves chance nodes with per-node CRN nonces,
 //! and stores the result as a new child node. Sibling candidates sharing a nonce
 //! experience identical chance draws.
+//!
+//! With `threads > 1` the pool owns `threads - 1` persistent workers; the calling
+//! thread is the remaining participant. Every entry is a pure function of its
+//! parent node and inputs, and ids, batch rows, and the encoded batch are
+//! assigned in input order afterwards, so results are bit-identical for any
+//! thread count (including which error or panic a bad batch reports).
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 
 use prizeline_core::{
-    MAX_CARDS, MatchSpec, MatchState, Phase, RngDomain, SettledMainHistory, SettledMainSnapshot, StepOutcome,
-    keyed_u64,
+    MAX_CARDS, MatchSpec, MatchState, Phase, RngDomain, Seat, SettledMainHistory,
+    SettledMainSnapshot, StepOutcome, keyed_u64,
 };
 
-use crate::adapter::{ActionAdapter, ActionMap, AdapterState};
+use crate::adapter::{ActionAdapter, ActionMap, AdapterChoice, AdapterState};
 use crate::obs::{
     ActiveEntry, DecisionView, EncodedObs, MaskKey, ObsMode, OutView, SlotRecord, assemble,
     encode_decision,
@@ -24,6 +34,9 @@ use crate::pool::VecEnvPool;
 use crate::schema::{ResolvedSchema, SchemaDescriptor};
 use crate::vocab::VocabRemap;
 use crate::{CardPool, EnvError};
+
+/// Parallel rounds smaller than this run inline on the calling thread.
+const PAR_MIN: usize = 8;
 
 /// Per-call result for one `step_many` entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -63,19 +76,296 @@ fn is_decision(st: &MatchState) -> bool {
     )
 }
 
-/// Node arena + encoder for search.
-pub struct SearchPool {
-    cards: CardPool,
+/// Read-only configuration shared with the workers.
+struct Shared {
     schema: ResolvedSchema,
     vocab: VocabRemap,
     adapter: ActionAdapter,
     obs_mode: ObsMode,
-    nodes: HashMap<i64, Node>,
+}
+
+/// One validated `step_many` entry.
+struct StepItem {
+    parent: Arc<Node>,
+    choice: Option<AdapterChoice>,
+    honest: bool,
+    nonce: u64,
+}
+
+/// A computed child before its id and batch row are assigned.
+struct ChildOut {
+    node: Arc<Node>,
+    rec: SearchRecord,
+    srec: SlotRecord,
+    decision: bool,
+    obs: Option<(Seat, EncodedObs)>,
+}
+
+impl Shared {
+    fn legal_map(&self, n: &Node) -> ActionMap {
+        if !is_decision(&n.st) {
+            return ActionMap::default();
+        }
+        self.adapter
+            .build_map_for_state(n.adapter_state, &n.st, &n.spec, &n.st.legal_actions(&n.spec))
+    }
+
+    fn step_child(&self, it: &StepItem, encode: bool) -> ChildOut {
+        let parent = &*it.parent;
+        let spec = Arc::clone(&parent.spec);
+        let mut st = if it.honest && is_decision(&parent.st) {
+            parent
+                .st
+                .clone_with_permuted_hidden(&spec, parent.st.chooser(), it.nonce)
+        } else {
+            parent.st.snapshot()
+        };
+        let mut adapter_state = parent.adapter_state;
+        if let Some(choice) = it.choice
+            && let Some(mut out) = self.adapter.apply(&mut adapter_state, &mut st, &spec, choice)
+        {
+            let mut k = 0u32;
+            while let StepOutcome::Chance { .. } = out {
+                out = st
+                    .sample_chance_with_nonce(&spec, crn_subnonce(it.nonce, k))
+                    .expect("chance resolution exhausted a kernel resource")
+                    .1;
+                k += 1;
+            }
+        }
+        let child = Node {
+            ctx: parent.ctx,
+            st,
+            spec,
+            ext: Arc::clone(&parent.ext),
+            adapter_state,
+            rollout_step: parent.rollout_step + 1,
+        };
+
+        let mut rec = SearchRecord {
+            status: 0,
+            terminal: 0,
+            winner: -1,
+            select_player: -1,
+            option_count: 0,
+            can_submit: 0,
+            batch_row: -1,
+            turn: i32::from(child.st.turn()),
+            context: 0,
+            child_id: 0,
+        };
+        let mut srec = SlotRecord {
+            winner: -1,
+            select_player: -1,
+            turn: rec.turn,
+            decision_index: child.rollout_step as i32,
+            ..SlotRecord::default()
+        };
+        let mut decision = false;
+        let mut obs = None;
+        if let Some(outcome) = child.st.outcome() {
+            rec.terminal = 1;
+            rec.winner = match outcome {
+                prizeline_core::MatchOutcome::Winner(s) => s as i32,
+                _ => -1,
+            };
+            srec.terminal = 1;
+            srec.winner = rec.winner;
+        } else if is_decision(&child.st) {
+            decision = true;
+            let viewer = child.st.chooser();
+            let map = self.legal_map(&child);
+            rec.select_player = viewer as i32;
+            rec.option_count = map.option_count() as i32;
+            rec.can_submit = i32::from(map.can_submit());
+            let d = &self.schema.desc;
+            rec.context = if map.retreat_sub_prompt {
+                d.retreat_bench_prompt.context
+            } else if map.opp_energy_flat_prompt {
+                30
+            } else {
+                d.prompt_codes[child.st.prompt_kind() as usize].context
+            };
+            srec.live = 1;
+            srec.select_player = rec.select_player;
+            srec.option_count = rec.option_count;
+            srec.select_min = i32::from(!map.can_submit());
+            srec.select_max = 1;
+            srec.can_submit = rec.can_submit;
+            srec.visible_count = map.visible_count() as i32;
+            if encode {
+                let key = match self.obs_mode {
+                    // Public-only key: indistinguishable worlds share mask draws.
+                    ObsMode::ServedLiveMasked(_) => MaskKey {
+                        seed: child.st.player_view(&child.spec, viewer).infoset_hash(),
+                        seat: viewer as u32,
+                        dec_idx: u64::from(child.rollout_step),
+                    },
+                    ObsMode::NativePlayerView => MaskKey::default(),
+                };
+                let enc = encode_decision(
+                    &self.schema,
+                    &self.vocab,
+                    &self.obs_mode,
+                    &DecisionView {
+                        st: &child.st,
+                        spec: &child.spec,
+                        ext: &child.ext,
+                        viewer,
+                        map: &map,
+                        key,
+                        dec_idx: child.rollout_step,
+                    },
+                );
+                obs = Some((viewer, enc));
+            }
+        }
+        ChildOut {
+            node: Arc::new(child),
+            rec,
+            srec,
+            decision,
+            obs,
+        }
+    }
+}
+
+type Caught<T> = std::thread::Result<T>;
+
+/// A batch of indexed work that any number of participants drain together.
+trait Task: Send + Sync {
+    fn work(&self);
+}
+
+struct Indexed<T, F> {
+    n: usize,
+    chunk: usize,
+    next: AtomicUsize,
+    f: F,
+    out: Mutex<Vec<(usize, Caught<T>)>>,
+}
+
+impl<T: Send, F: Fn(usize) -> T + Send + Sync> Task for Indexed<T, F> {
+    fn work(&self) {
+        let mut local = Vec::new();
+        loop {
+            let lo = self.next.fetch_add(self.chunk, Ordering::Relaxed);
+            if lo >= self.n {
+                break;
+            }
+            for i in lo..(lo + self.chunk).min(self.n) {
+                local.push((i, catch_unwind(AssertUnwindSafe(|| (self.f)(i)))));
+            }
+        }
+        self.out
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(local);
+    }
+}
+
+struct Job {
+    task: Arc<dyn Task>,
+    done: Sender<()>,
+}
+
+fn worker_main(rx: Receiver<Job>) {
+    while let Ok(Job { task, done }) = rx.recv() {
+        task.work();
+        drop(task);
+        let _ = done.send(());
+    }
+}
+
+/// Persistent helper threads; dropping closes their queues and joins them.
+struct Workers {
+    txs: Vec<Sender<Job>>,
+    handles: Vec<JoinHandle<()>>,
+}
+
+impl Workers {
+    fn spawn(n: usize) -> Result<Self, EnvError> {
+        let mut workers = Self {
+            txs: Vec::with_capacity(n),
+            handles: Vec::with_capacity(n),
+        };
+        for w in 0..n {
+            let (tx, rx) = channel();
+            let handle = std::thread::Builder::new()
+                .name(format!("prizeline-search-{w}"))
+                .spawn(move || worker_main(rx))
+                .map_err(|_| EnvError::InvalidArg("failed to spawn worker thread"))?;
+            workers.txs.push(tx);
+            workers.handles.push(handle);
+        }
+        Ok(workers)
+    }
+
+    /// `f(0..n)` in index order. Each call's panic is caught so the caller can
+    /// report outcomes in input order regardless of which thread ran them.
+    fn run<T, F>(&self, n: usize, f: F) -> Vec<Caught<T>>
+    where
+        T: Send + 'static,
+        F: Fn(usize) -> T + Send + Sync + 'static,
+    {
+        if self.txs.is_empty() || n < PAR_MIN {
+            return (0..n).map(|i| catch_unwind(AssertUnwindSafe(|| f(i)))).collect();
+        }
+        let participants = self.txs.len() + 1;
+        let task = Arc::new(Indexed {
+            n,
+            chunk: (n / (participants * 4)).max(1),
+            next: AtomicUsize::new(0),
+            f,
+            out: Mutex::new(Vec::with_capacity(n)),
+        });
+        let (done, finished) = channel();
+        let mut sent = 0;
+        for tx in &self.txs {
+            let job = Job {
+                task: Arc::clone(&task) as Arc<dyn Task>,
+                done: done.clone(),
+            };
+            if tx.send(job).is_ok() {
+                sent += 1;
+            }
+        }
+        drop(done);
+        task.work();
+        for _ in 0..sent {
+            // A worker that died dropped its `done`; the length check reports it.
+            if finished.recv().is_err() {
+                break;
+            }
+        }
+        let mut out = std::mem::take(&mut *task.out.lock().unwrap_or_else(PoisonError::into_inner));
+        assert_eq!(out.len(), n, "search worker exited mid-batch");
+        out.sort_unstable_by_key(|&(i, _)| i);
+        out.into_iter().map(|(_, r)| r).collect()
+    }
+}
+
+impl Drop for Workers {
+    fn drop(&mut self) {
+        self.txs.clear();
+        for h in self.handles.drain(..) {
+            let _ = h.join();
+        }
+    }
+}
+
+/// Node arena + encoder for search.
+pub struct SearchPool {
+    cards: CardPool,
+    shared: Arc<Shared>,
+    nodes: HashMap<i64, Arc<Node>>,
     ctx_nodes: BTreeMap<u32, Vec<i64>>,
     next_id: i64,
+    workers: Workers,
 }
 
 impl SearchPool {
+    /// Single-threaded pool (`threads = 1`).
     pub fn new(
         cards: CardPool,
         schema: SchemaDescriptor,
@@ -83,24 +373,49 @@ impl SearchPool {
         adapter: ActionAdapter,
         obs_mode: ObsMode,
     ) -> Result<Self, EnvError> {
+        Self::new_with_threads(cards, schema, vocab, adapter, obs_mode, 1)
+    }
+
+    /// Pool whose `step_many` runs on `threads` threads (the caller plus
+    /// `threads - 1` persistent workers). Output does not depend on `threads`.
+    pub fn new_with_threads(
+        cards: CardPool,
+        schema: SchemaDescriptor,
+        vocab: VocabRemap,
+        adapter: ActionAdapter,
+        obs_mode: ObsMode,
+        threads: usize,
+    ) -> Result<Self, EnvError> {
+        if threads == 0 {
+            return Err(EnvError::InvalidArg("threads must be >= 1"));
+        }
         let vocab = vocab.validated(cards.card_defs.len())?;
-        Ok(Self {
-            cards,
+        let shared = Arc::new(Shared {
             schema: ResolvedSchema::new(schema)?,
             vocab,
             adapter,
             obs_mode,
+        });
+        Ok(Self {
+            cards,
+            shared,
             nodes: HashMap::new(),
             ctx_nodes: BTreeMap::new(),
             next_id: 1,
+            workers: Workers::spawn(threads - 1)?,
         })
+    }
+
+    /// Threads participating in `step_many` (including the caller).
+    pub fn threads(&self) -> usize {
+        self.workers.txs.len() + 1
     }
 
     pub fn node_count(&self) -> usize {
         self.nodes.len()
     }
 
-    fn insert(&mut self, node: Node) -> i64 {
+    fn insert(&mut self, node: Arc<Node>) -> i64 {
         let id = self.next_id;
         self.next_id += 1;
         self.ctx_nodes.entry(node.ctx).or_default().push(id);
@@ -109,7 +424,10 @@ impl SearchPool {
     }
 
     fn node(&self, id: i64) -> Result<&Node, EnvError> {
-        self.nodes.get(&id).ok_or(EnvError::InvalidArg("unknown node id"))
+        self.nodes
+            .get(&id)
+            .map(Arc::as_ref)
+            .ok_or(EnvError::InvalidArg("unknown node id"))
     }
 
     /// Insert an arbitrary root (e.g. from a replay or a test harness).
@@ -121,14 +439,14 @@ impl SearchPool {
         deck_ext_ids: [i32; MAX_CARDS],
         adapter_state: AdapterState,
     ) -> i64 {
-        self.insert(Node {
+        self.insert(Arc::new(Node {
             ctx,
             st: state,
             spec,
             ext: Arc::new(deck_ext_ids),
             adapter_state,
             rollout_step: 0,
-        })
+        }))
     }
 
     /// Fork a root from a vec-env slot (its group must be `Idle`).
@@ -186,16 +504,7 @@ impl SearchPool {
 
     /// Adapter column map at a decision node (empty for terminal nodes).
     pub fn get_legal_actions(&self, id: i64) -> Result<ActionMap, EnvError> {
-        let n = self.node(id)?;
-        if !is_decision(&n.st) {
-            return Ok(ActionMap::default());
-        }
-        Ok(self.adapter.build_map_for_state(
-            n.adapter_state,
-            &n.st,
-            &n.spec,
-            &n.st.legal_actions(&n.spec),
-        ))
+        Ok(self.shared.legal_map(self.node(id)?))
     }
 
     /// Legal columns using the same visible rows and external ids as the encoder.
@@ -211,11 +520,13 @@ impl SearchPool {
             key: MaskKey::default(),
             dec_idx: n.rollout_step,
         };
-        Ok(crate::obs::legal_options(&self.schema.desc, &self.vocab, &view))
+        Ok(crate::obs::legal_options(&self.shared.schema.desc, &self.shared.vocab, &view))
     }
 
     /// Step `node_ids[i]` by column `actions[i]` (`-1` = no action) into new child
-    /// nodes. Inputs are fully validated before any child is created.
+    /// nodes. Inputs are fully validated before any child is created; the first
+    /// failing entry in input order determines the error, and on any error
+    /// (including `BufferTooSmall`) no node is inserted.
     pub fn step_many(
         &mut self,
         node_ids: &[i64],
@@ -228,159 +539,96 @@ impl SearchPool {
         if actions.len() != n || honest.len() != n || nonces.len() != n {
             return Err(EnvError::InvalidArg("step_many input lengths differ"));
         }
-        let mut maps = Vec::with_capacity(n);
-        for (i, (&id, &a)) in node_ids.iter().zip(actions).enumerate() {
-            let map = self.get_legal_actions(id)?;
+
+        // Validate: distinct parents (up to the first unknown id) share one map.
+        let mut parents: Vec<Arc<Node>> = Vec::new();
+        let mut parent_of: HashMap<i64, usize> = HashMap::new();
+        let mut parent_idx = Vec::with_capacity(n);
+        let mut unknown = false;
+        for id in node_ids {
+            let k = match parent_of.get(id) {
+                Some(&k) => k,
+                None => {
+                    let Some(p) = self.nodes.get(id) else {
+                        unknown = true;
+                        break;
+                    };
+                    parents.push(Arc::clone(p));
+                    parent_of.insert(*id, parents.len() - 1);
+                    parents.len() - 1
+                }
+            };
+            parent_idx.push(k);
+        }
+        let parents = Arc::new(parents);
+        let mut maps = {
+            let (shared, parents) = (Arc::clone(&self.shared), Arc::clone(&parents));
+            self.workers.run(parents.len(), move |k| shared.legal_map(&parents[k]))
+        };
+        let mut choices = Vec::with_capacity(n);
+        for (i, &k) in parent_idx.iter().enumerate() {
+            if maps[k].is_err() {
+                let Err(payload) = maps.swap_remove(k) else { unreachable!() };
+                resume_unwind(payload);
+            }
+            let Ok(map) = &maps[k] else { unreachable!() };
+            let a = actions[i];
             if a < -1 || (a >= 0 && a as usize >= map.visible_count()) {
                 return Err(EnvError::InvalidAction { slot: i, action: a });
             }
-            maps.push(map);
+            choices.push((a >= 0).then(|| map.resolve(a).expect("validated column")));
+        }
+        if unknown {
+            return Err(EnvError::InvalidArg("unknown node id"));
         }
 
-        let mut children = Vec::with_capacity(n);
-        for i in 0..n {
-            let parent = self.node(node_ids[i])?;
-            let spec = Arc::clone(&parent.spec);
-            let mut st = if honest[i] && is_decision(&parent.st) {
-                parent
-                    .st
-                    .clone_with_permuted_hidden(&spec, parent.st.chooser(), nonces[i])
-            } else {
-                parent.st.snapshot()
-            };
-            let mut adapter_state = parent.adapter_state;
-            if actions[i] >= 0 {
-                let choice = maps[i].resolve(actions[i]).expect("validated column");
-                if let Some(mut out) = self.adapter.apply(&mut adapter_state, &mut st, &spec, choice)
-                {
-                    let mut k = 0u32;
-                    while let StepOutcome::Chance { .. } = out {
-                        out = st
-                            .sample_chance_with_nonce(&spec, crn_subnonce(nonces[i], k))
-                            .expect("chance resolution exhausted a kernel resource")
-                            .1;
-                        k += 1;
-                    }
-                }
-            }
-            children.push(Node {
-                ctx: parent.ctx,
-                st,
-                spec,
-                ext: Arc::clone(&parent.ext),
-                adapter_state,
-                rollout_step: parent.rollout_step + 1,
-            });
-        }
+        // Compute every child (pure per entry, any thread).
+        let items: Vec<StepItem> = (0..n)
+            .map(|i| StepItem {
+                parent: Arc::clone(&parents[parent_idx[i]]),
+                choice: choices[i],
+                honest: honest[i],
+                nonce: nonces[i],
+            })
+            .collect();
+        drop(parents);
+        let encode = out_view.is_some();
+        let mut children: Vec<ChildOut> = {
+            let (shared, items) = (Arc::clone(&self.shared), Arc::new(items));
+            self.workers
+                .run(n, move |i| shared.step_child(&items[i], encode))
+                .into_iter()
+                .map(|r| r.unwrap_or_else(|payload| resume_unwind(payload)))
+                .collect()
+        };
 
-        let mut records = Vec::with_capacity(n);
-        let mut slot_records = Vec::with_capacity(n);
-        let mut encoded: Vec<(usize, prizeline_core::Seat, EncodedObs)> = Vec::new();
-        let mut batch_row = 0i32;
-        for (i, child) in children.iter().enumerate() {
-            let mut rec = SearchRecord {
-                status: 0,
-                terminal: 0,
-                winner: -1,
-                select_player: -1,
-                option_count: 0,
-                can_submit: 0,
-                batch_row: -1,
-                turn: i32::from(child.st.turn()),
-                context: 0,
-                child_id: 0,
-            };
-            let mut srec = SlotRecord {
-                winner: -1,
-                select_player: -1,
-                turn: rec.turn,
-                decision_index: child.rollout_step as i32,
-                ..SlotRecord::default()
-            };
-            if let Some(outcome) = child.st.outcome() {
-                rec.terminal = 1;
-                rec.winner = match outcome {
-                    prizeline_core::MatchOutcome::Winner(s) => s as i32,
-                    _ => -1,
-                };
-                srec.terminal = 1;
-                srec.winner = rec.winner;
-            } else if is_decision(&child.st) {
-                let viewer = child.st.chooser();
-                let map = self.adapter.build_map_for_state(
-                    child.adapter_state,
-                    &child.st,
-                    &child.spec,
-                    &child.st.legal_actions(&child.spec),
-                );
-                rec.select_player = viewer as i32;
-                rec.option_count = map.option_count() as i32;
-                rec.can_submit = i32::from(map.can_submit());
-                rec.batch_row = batch_row;
-                batch_row += 1;
-                let d = &self.schema.desc;
-                rec.context = if map.retreat_sub_prompt {
-                    d.retreat_bench_prompt.context
-                } else if map.opp_energy_flat_prompt {
-                    30
-                } else {
-                    d.prompt_codes[child.st.prompt_kind() as usize].context
-                };
-                srec.live = 1;
-                srec.select_player = rec.select_player;
-                srec.option_count = rec.option_count;
-                srec.select_min = i32::from(!map.can_submit());
-                srec.select_max = 1;
-                srec.can_submit = rec.can_submit;
-                srec.visible_count = map.visible_count() as i32;
-                if out_view.is_some() {
-                    let key = match self.obs_mode {
-                        // Public-only key: indistinguishable worlds share mask draws.
-                        ObsMode::ServedLiveMasked(_) => MaskKey {
-                            seed: child.st.player_view(&child.spec, viewer).infoset_hash(),
-                            seat: viewer as u32,
-                            dec_idx: u64::from(child.rollout_step),
-                        },
-                        ObsMode::NativePlayerView => MaskKey::default(),
-                    };
-                    let obs = encode_decision(
-                        &self.schema,
-                        &self.vocab,
-                        &self.obs_mode,
-                        &DecisionView {
-                            st: &child.st,
-                            spec: &child.spec,
-                            ext: &child.ext,
-                            viewer,
-                            map: &map,
-                            key,
-                            dec_idx: child.rollout_step,
-                        },
-                    );
-                    encoded.push((i, viewer, obs));
-                }
-            }
-            records.push(rec);
-            slot_records.push(srec);
+        // Commit in input order.
+        for (row, c) in children.iter_mut().filter(|c| c.decision).enumerate() {
+            c.rec.batch_row = row as i32;
         }
-
         if let Some(out) = out_view {
-            let active: Vec<ActiveEntry<'_>> = encoded
+            let slot_records: Vec<SlotRecord> = children.iter().map(|c| c.srec).collect();
+            let active: Vec<ActiveEntry<'_>> = children
                 .iter()
-                .map(|(i, seat, obs)| ActiveEntry {
-                    local: *i,
-                    global: *i,
-                    seat: *seat,
-                    obs,
-                    priv_bags: None,
+                .enumerate()
+                .filter_map(|(i, c)| {
+                    c.obs.as_ref().map(|(seat, obs)| ActiveEntry {
+                        local: i,
+                        global: i,
+                        seat: *seat,
+                        obs,
+                        priv_bags: None,
+                    })
                 })
                 .collect();
-            assemble(&self.schema, &slot_records, &active, out)?;
+            assemble(&self.shared.schema, &slot_records, &active, out)?;
         }
-
-        for (rec, child) in records.iter_mut().zip(children) {
-            rec.child_id = self.insert(child);
-        }
-        Ok(records)
+        Ok(children
+            .into_iter()
+            .map(|c| SearchRecord {
+                child_id: self.insert(c.node),
+                ..c.rec
+            })
+            .collect())
     }
 }

@@ -9,7 +9,8 @@
 //!
 //! - [`pool`]: `VecEnvPool`, `N` match slots stepped by `W` persistent worker threads with
 //!   bit-identical output for any `W`.
-//! - [`search`]: `SearchPool`, an opaque node arena for CRN-PIMC and multi-step rollouts.
+//! - [`search`]: `SearchPool`, an opaque node arena for CRN-PIMC and multi-step rollouts whose
+//!   `step_many` runs on `T` persistent threads with bit-identical output for any `T`.
 //! - [`obs`]: fused, redacted observation packing (token rows, served mask, batch assembly).
 //! - [`schema`]: the caller-supplied observation layout (`SchemaDescriptor`).
 //! - [`vocab`]: opaque `CardDefId` -> external-id vocabulary and per-definition metadata.

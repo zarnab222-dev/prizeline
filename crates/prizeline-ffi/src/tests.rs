@@ -334,6 +334,71 @@ fn async_completion_resize_retry_and_destroy() {
     }
 }
 
+/// `n_workers` sets the search thread count; batches above the inline threshold
+/// produce records and encoded batches identical to the single-threaded pool.
+#[test]
+fn search_n_workers_threads_match_sequential() {
+    let r = synthetic_card_pool();
+    let n_defs = r.card_defs.len();
+    let ids: Vec<_> = (0..n_defs as i32).map(|i| 100 + i).collect();
+    let meta = vec![PrizelineCardObsMetaC::default(); n_defs];
+    let vocab = PrizelineVocabMapC {
+        card_def_to_ext_ptr: ids.as_ptr(),
+        n_defs: n_defs as u32,
+        card_meta_ptr: meta.as_ptr(),
+        n_card_meta: n_defs as u32,
+        ..Default::default()
+    };
+    let reg = REG.insert(r).unwrap();
+    let (defs, ext) = decks();
+    let (mut pool, mut seq, mut par) = (null_mut(), null_mut(), null_mut());
+    let threaded = PrizelinePoolConfigC {
+        n_workers: 3,
+        ..config_c(1, 1)
+    };
+    let n = 8;
+    let mut outs = Vec::new();
+    unsafe {
+        assert_eq!(prizeline_pool_create(reg, &config_c(1, 1), &schema_c(), &vocab, &mut pool), 0);
+        assert_eq!(prizeline_search_create(reg, &config_c(1, 1), &schema_c(), &vocab, &mut seq), 0);
+        assert_eq!(prizeline_search_create(reg, &threaded, &schema_c(), &vocab, &mut par), 0);
+        assert_eq!(SEARCH.with(par, |s| Ok(s.env.threads())), Ok(3));
+        assert_eq!(prizeline_pool_reset_slot(pool, 0, defs.as_ptr(), ext.as_ptr(), 5), 0);
+        for search in [seq, par] {
+            let mut node = 0;
+            assert_eq!(prizeline_search_fork_vec_slot(search, pool, 0, 7, &mut node), 0);
+            let nodes = vec![node; n];
+            let actions: Vec<i32> = (0..n as i32).map(|i| -(i % 2)).collect();
+            let honest: Vec<u8> = (0..n as u8).map(|i| i % 2).collect();
+            let nonces: Vec<u64> = (0..n as u64).map(|i| i / 2).collect();
+            let mut recs = vec![PrizelineSearchRecord::default(); n];
+            let mut buf = buffers(n, [10, 18, 5, 30, 32, 36]);
+            let mut m = PrizelineOutMeta::default();
+            let v = wire(&mut buf, &mut m);
+            assert_eq!(
+                prizeline_search_step_many(
+                    search,
+                    nodes.as_ptr(),
+                    actions.as_ptr(),
+                    honest.as_ptr(),
+                    nonces.as_ptr(),
+                    n as u32,
+                    recs.as_mut_ptr(),
+                    &v
+                ),
+                0
+            );
+            let recs: Vec<_> = recs.iter().map(|r| format!("{r:?}")).collect();
+            outs.push((recs, buf, format!("{m:?}")));
+        }
+        assert_eq!(prizeline_search_destroy(par), 0);
+        assert_eq!(prizeline_search_destroy(seq), 0);
+        assert_eq!(prizeline_pool_destroy(pool), 0);
+        assert_eq!(prizeline_registry_destroy(reg), 0);
+    }
+    assert!(outs[0] == outs[1], "threaded search diverged from sequential");
+}
+
 #[test]
 fn synchronous_pool_search_and_live_root() {
     let (pool, search) = create_pair();
