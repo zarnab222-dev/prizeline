@@ -304,7 +304,9 @@ fn live_main(
             ability_used_mask: b.used,
             moved_to_active_this_turn: b.moved_to_active_this_turn,
             cant_evolve_this_turn: b.cant_evolve_this_turn,
-            evolved_this_turn: !b.under.is_empty() && i32::from(b.entered) == snap.turn,
+            evolved_this_turn: !b.under.is_empty()
+                && i32::from(b.entered) == snap.turn
+                && !b.cant_evolve_this_turn,
         }
     });
     for seat in [Seat::P0, Seat::P1] {

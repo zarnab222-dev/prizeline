@@ -377,9 +377,12 @@ impl MatchState {
                 return;
             }
             let pool = self.attached_energy_pool(spec, act);
-            for (i, maybe_atk) in self
+            for (i, (src_card, maybe_atk)) in self
                 .attack_sources(spec, act)
-                .flat_map(|card| spec.def_of(card).attacks)
+                .flat_map(|card| {
+                    let attacks = spec.def_of(card).attacks;
+                    [(card, attacks[0]), (card, attacks[1])]
+                })
                 .enumerate()
             {
                 if let Some(atk) = maybe_atk
@@ -398,7 +401,7 @@ impl MatchState {
                         })
                     && self.attack_cost_met(spec,act,i,atk.cost,&pool)
                     && atk.program.is_none_or(|pid| {
-                        self.eval_attack_program_preconditions(spec, seat, Some(act), None, pid, Some(i as u8))
+                        self.eval_attack_program_preconditions(spec, seat, Some(act), Some(src_card), pid, Some(i as u8))
                     })
                 {
                     list.push(Action::Attack {

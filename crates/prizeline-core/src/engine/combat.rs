@@ -34,7 +34,6 @@ impl MatchState {
 
     pub(super) fn begin_attack_execution(&mut self, spec: &MatchSpec, seat: Seat, attack_idx: usize) {
         let act = active_slot(seat);
-        let root_card = self.board[act].root_card;
         let inc = self.board[act].incarnation;
         let card = self.attack_sources(spec, act).nth(attack_idx / 2).unwrap();
         let atk = spec.def_of(card).attacks[attack_idx % 2].expect("legal attack");
@@ -48,7 +47,7 @@ impl MatchState {
                 act as u8,
                 NONE_U8,
                 inc,
-                root_card,
+                card.0,
                 VmContext::Attack,
             );
             self.top_frame_mut().expect("attack frame").flags[7] = attack_idx as u8 + 1;

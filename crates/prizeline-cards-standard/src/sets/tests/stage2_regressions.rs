@@ -552,6 +552,26 @@ fn slowking_copying_duskull_come_and_get_you_benches_the_discarded_duskull() {
     });
     g.settle();
     assert_eq!(g.slot_def(1), Some(printed("PRE 35").0));
+
+    // Memory Helix borrowing Duskull's Come and Get You also keeps Duskull's species, not Mew ex.
+    let mut mh = Position::vs(
+        pmon("30C 66", &["Psychic Energy"]),
+        mon("Mega Kangaskhan ex", &[]),
+    );
+    mh.board[1] = pmon("PRE 35", &[]);
+    mh.discard[0] = vec![printed("30C 66"), printed("PRE 35")];
+    let mut mg = mh.game();
+    mg.act(Action::Attack { attack_idx: 2 }); // Duskull Come and Get You via Memory Helix
+    assert_eq!(
+        mg.choices(),
+        [printed("PRE 35").0],
+        "Memory Helix must offer Duskull, never Mew ex"
+    );
+    mg.act(Action::ChooseCardDef {
+        def_id: printed("PRE 35").0,
+    });
+    mg.settle();
+    assert_eq!(mg.slot_def(2), Some(printed("PRE 35").0));
 }
 
 #[test]
