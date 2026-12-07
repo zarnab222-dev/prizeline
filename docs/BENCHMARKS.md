@@ -72,12 +72,28 @@ each track ran 3 independent randomized launch pairs (`seed=20261206`) comparing
 | `E6-compiled-learner-eager-opponent` (`N=1024`, `g=1`, `t=12`) | A | `3,054.1` | `14.54` / `7.94` | **keep (Track A winner -> `1.881×` paired)** |
 | `E4-N1024-g1-t16-compile-learner` (`N=1024`, `g=1`, `t=16`) | B | `3,665.6` | `10.29` / `7.60` | **Track B finalist (`2.069×` paired; parked as opt-in diagnostic flag per owner decision 2026-12-06)** |
 
-### workspace verification snapshot (2026-12-06 — **measurement**)
+### pure-Rust parallel `SearchPool::step_many` throughput (`bench-search`, 2026-12-07 — **measurement**)
+- **host & toolchain:** AMD Ryzen 7 5800X (8C/16T), Windows 11 Pro N `10.0.26300` (`x86_64-pc-windows-msvc`), `rustc 1.100.1 (20ddd0171 2026-11-25)`, `--release`, commit `3baebc3`, `RulesetVersion::Standard2026_02`, Worlds 2026 Masters Finals, `MAX_SEARCH_THREADS = 256` (zero `unsafe`, zero external deps, zero ABI break).
+- **results:**
+  - `n=128` children/call: `threads=1` `3.98 ms` (`33.8k` children/s) -> `threads=8` **`1.05 ms`** (**`113.9k` children/s**, **`3.37×`**), identical state digest `c4f8c5426001a06d`.
+  - `n=256` children/call: `threads=1` `7.26 ms` -> `threads=8` **`2.29 ms`** (**`105.2k` children/s**, **`3.25×`**), identical state digest `0877ee3695337579`.
+  - standalone Python FFI smoke (`ObsMode::ServedLiveMasked`, `n=128`, `prizeline_ffi.dll` `3baebc3` SHA-256 `3e5d526a5991c165a95bf0f7d7fd2c60516317b1359531cb3f64b69aa2bd2689`): `threads=1` `2.53 ms/call` -> `threads=8` **`0.88 ms/call` (`2.88×`)**, bit-exact records.
+
+### external PyTorch RL consumer full-pool parity & Linux CUDA `L4` cutover gates (2026-12-07 — **measurement**)
+- **RTX 3080 512-game parity gates (`d7bb431`):** `75/75` CUDA adapter tests (`3.84s`); `512`-game mirror parity `79.30%` vs reference `82.03%` (paired diff `-2.73 pp [-7.42, +2.15]`); `512`-game `147`-deck field parity `87.89%` vs reference `86.52%` (paired diff `+1.37 pp [-2.54, +5.47]`).
+- **Linux CUDA `NVIDIA L4` (`23,034 MiB`, `12` vCPUs, `torch 2.14.1+cu130`, `libprizeline_ffi.so` built at `3baebc3` with `rustc 1.100.1`, SHA-256 `010a747678a1b9fd07bf62a4bc20a7a5a7dc06c3437b89973693f633d3eca135`, `seed=20261207`):**
+  - **unit & standalone isolation gates:** CUDA adapter suite **`75/75` OK** (`10.14s`); standalone reference-free observation-contract isolation suite **`12/12` OK** (`5.18s`).
+  - **parallel CRN-PIMC search (`W=8, K=4, steps=12`, `32` pairs / `64` games, `bf16`, `8` threads, `0` censored):** `prizeline` `85.94%` WR (`55W-9L`, 95% CI `[78.12%, 93.75%]`) vs reference `87.50%` WR (`56W-8L`, 95% CI `[79.69%, 95.31%]`, `-1.56 pp`); total wall **`118.20s` vs `223.51s` (`1.891×`)**, search wall **`101.30s` vs `204.90s` (`2.023×`)**, **`0.54` vs `0.29` games/s**, per-state throughput **`4,398.9` vs `3,307.0` positions/s (`1.330×`)**, amortized **`45.08 ms` vs `69.41 ms`** per searched decision (**`1.540×`**). *(wall speedup combines `1.33×` faster per-position evaluation with `24%` fewer searched decisions because `prizeline` deduplicates identical physical-copy option rows, allowing the `0.95` confidence gate to fire more often without degrading winrate.)*
+  - **high-batch compiled `bf16` PPO (`N=1,536`, `12` threads, `--compile-fast --rollout-defer-sync --cohort-drain`, `3` updates, `~440k` dec/update on u2–u3):** `prizeline` total wall **`465.9s` vs `551.9s` (`1.185×`)**; steady u2–u3 mean **`2,637` vs `2,407` dec/s (`+9.6%`)**, collection **`47.6s` vs `63.6s` (`1.338×` faster collection)**, optimizer `119.7s` vs `121.7s` (`72%` of L4 update wall time); matching value loss (`0.088–0.095` vs `0.089–0.091`), KL (`0.0044/0.0102/0.0171` vs `0.0043/0.0097/0.0166`), and clip fraction (`0.047/0.078/0.104` vs `0.046/0.076/0.102`).
+
+### workspace verification snapshot (2026-12-07 — **measurement**)
 receipts for the counts quoted in `README.md`. correctness and inventory only; the timings below are single launches and are not benchmark results.
-- **host & toolchain:** AMD Ryzen 7 5800X (8C/16T), Windows 11 Pro N `10.0.26300` (`x86_64-pc-windows-msvc`), `rustc 1.100.1 (20ddd0171 2026-11-25)`, engine sources at commit `a70c11b`, `RulesetVersion::Standard2026_02`. Miri ran on `rustc 1.102.0-nightly (522d96a57 2026-12-05)`.
-- **tests:** `cargo test --workspace --no-fail-fast` (dev profile): **`1,032` passed, `0` failed, `0` ignored** across `18` test binaries, including `6/6` `ip_firewall`, `4/4` `workspace_policy`, `10` synthetic and `12` Worlds 2026 tactical-puzzle tests. `cargo clippy --workspace --all-targets -- -D warnings`: `0` warnings.
-- **Miri:** `cargo +nightly miri test -p prizeline-ffi --lib`: **`7/7` passed** (`130.15s`).
-- **release FFI artifact:** `target/release/prizeline_ffi.dll` built at `a70c11b` (SHA-256 `62f46268c2ec7b75f44de18b2ddb3e76aaf022aa39f6eb018ab9dc785ca3d235`).
+- **host & toolchain:** AMD Ryzen 7 5800X (8C/16T), Windows 11 Pro N `10.0.26300` (`x86_64-pc-windows-msvc`), `rustc 1.100.1 (20ddd0171 2026-11-25)`, engine sources at commit `3baebc3`, `RulesetVersion::Standard2026_02`. Miri ran on `rustc 1.102.0-nightly (522d96a57 2026-12-05)`.
+- **tests:** `cargo test --workspace --no-fail-fast` (dev profile): **`1,046` passed, `0` failed, `0` ignored**, including `ip_firewall`, `workspace_policy`, `10` synthetic and `12` Worlds 2026 tactical-puzzle tests. `cargo clippy --workspace --all-targets -- -D warnings`: `0` warnings.
+- **Miri:** `cargo +nightly miri test -p prizeline-ffi --lib`: **`8/8` passed** (`153.09s`).
+- **release FFI artifacts (`3baebc3`):**
+  - Windows `x86_64`: `prizeline_ffi.dll` (SHA-256 `3e5d526a5991c165a95bf0f7d7fd2c60516317b1359531cb3f64b69aa2bd2689`).
+  - Linux `x86_64`: `libprizeline_ffi.so` (built on Linux `x86_64` with `rustc 1.100.1`, `2,897,888` B, SHA-256 `010a747678a1b9fd07bf62a4bc20a7a5a7dc06c3437b89973693f633d3eca135`).
 - **registry inventory (`prizeline-cli -- coverage`):** `458` definitions (`434` distinct names), `856` catalog printings, provenance status `359` `Verified` / `99` `Draft`, `568` admitted programs using `95` of `100` opcodes. external 147-deck / 453-card 2026 Standard pool coverage: **`453/453` (`100.00%`)** cards and **`147/147` (`100.00%`)** decks.
 
 ## 1. correctness gates (non-negotiable, block every release)
