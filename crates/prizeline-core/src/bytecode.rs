@@ -231,6 +231,14 @@ pub enum Condition {
         seat: RelSeat,
         filter: BoardFilter,
     },
+    /// Public playability check for deck evolution search: actor has a nonempty deck and at least
+    /// one board slot matching `target` (respecting `ignore_timing` and devolution locks) for
+    /// which the match catalog contains an evolution card matching `card`.
+    CanSearchEvolution {
+        target: BoardFilter,
+        card: CardFilter,
+        ignore_timing: bool,
+    },
 }
 
 /// Reactive trigger timing windows (pinned to Standard2026_02 deferral semantics).

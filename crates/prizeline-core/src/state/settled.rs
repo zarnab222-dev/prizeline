@@ -260,6 +260,17 @@ impl MatchState {
             if e.kind == EffectKind::None {
                 return Err(InvariantError::CapacityOutOfBounds("effect kind None"));
             }
+            if e.flags & !3 != 0 {
+                return Err(InvariantError::CapacityOutOfBounds("unsupported effect flags"));
+            }
+            if e.kind == EffectKind::CantUseAttackSlot
+                && (e.flags & 2) != 0
+                && spec.programs.get(e.param as usize).is_none()
+            {
+                return Err(InvariantError::CapacityOutOfBounds(
+                    "invalid CantUseAttackSlot program reference",
+                ));
+            }
             if matches!(e.kind, EffectKind::TurnDamageBoost | EffectKind::PreventDamageAndEffectsFromFilter) {
                 let valid = spec
                     .programs
@@ -317,7 +328,7 @@ impl MatchState {
                 kind: e.kind as u8,
                 subject_seat: e.subject_seat as u8,
                 expiry_phase: e.expiry_phase as u8,
-                flags: 0,
+                flags: e.flags,
                 reserved: [ex_lo, ex_hi, 0, 0, 0],
             };
             st.header.effect_len += 1;

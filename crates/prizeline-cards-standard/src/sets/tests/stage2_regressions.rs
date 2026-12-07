@@ -13,24 +13,27 @@ fn mega_lucario() -> SettledBoardSlot<'static> {
 }
 
 /// Salvatore evolves from the deck into an Ability-less evolution of a creature in play,
-/// including one that entered this turn, but never one that already evolved this turn.
+/// including one that entered or already evolved this turn (Advanced Manual §C-12), while
+/// blocking play when no creature on board has a catalog Ability-less evolution or after devolution.
 #[test]
-fn salvatore_evolves_into_abilityless_evolutions_except_after_an_evolution_this_turn() {
+fn salvatore_evolves_abilityless_targets_including_same_turn_evolutions_and_gates_playability() {
+    // 1. Newly entered Basic qualifies; Ability evolutions are skipped; same-turn hand evolution
+    //    (Dreepy -> Drakloak -> Dragapult ex) is legal under Salvatore.
     let mut pos = Position::vs(
-        mon("Scorbunny", &[]).entered(1),
+        mon("Dreepy", &[]).entered(1),
         mon("Mega Kangaskhan ex", &[]),
     );
     pos.board[1] = mon("Slowpoke", &[]).entered(3);
     pos.board[2] = mon("Marill", &[]).entered(1);
-    pos.hand[0] = cards(&["Raboot", "Salvatore"]);
-    pos.deck[0] = cards(&["Cinderace", "Slowking", "Azumarill ex", "Raboot"]);
+    pos.hand[0] = cards(&["Drakloak", "Salvatore"]);
+    pos.deck[0] = cards(&["Dragapult ex", "Slowking", "Azumarill ex"]);
     let mut g = pos.game();
     let mut fresh = g.fork();
     fresh.act(play("Salvatore"));
     assert_eq!(
         sorted(fresh.choices()),
-        ids(&["Raboot", "Slowking"]),
-        "Azumarill ex has an Ability"
+        ids(&["Slowking"]),
+        "Azumarill ex has an Ability and Dreepy has no Ability-less Stage 1"
     );
     fresh.act(choose("Slowking"));
     assert_eq!(fresh.slot_choices(), [1]);
@@ -42,12 +45,46 @@ fn salvatore_evolves_into_abilityless_evolutions_except_after_an_evolution_this_
         "a creature put into play this turn qualifies"
     );
     assert_eq!(fresh.slot(1).under_evolutions, [id("Slowpoke")]);
-    g.act(evolve("Raboot", 0));
+
+    g.act(evolve("Drakloak", 0));
     g.act(play("Salvatore"));
     assert_eq!(
-        g.choices(),
-        [id("Slowking")],
-        "Raboot already evolved this turn"
+        sorted(g.choices()),
+        ids(&["Dragapult ex", "Slowking"]),
+        "Drakloak evolved this turn may still evolve into Dragapult ex via Salvatore"
+    );
+    g.act(choose("Dragapult ex"));
+    assert_eq!(g.slot_choices(), [0]);
+    g.act(target(0));
+    g.settle();
+    assert_eq!(g.slot_def(0), Some(id("Dragapult ex")));
+
+    // 2. Stage-2-only board cannot play Salvatore even with a nonempty deck.
+    let mut no_target = Position::vs(
+        mon("Dragapult ex", &[]).under(&["Drakloak", "Dreepy"]),
+        mon("Mega Kangaskhan ex", &[]),
+    );
+    no_target.hand[0] = cards(&["Salvatore"]);
+    no_target.deck[0] = cards(&["Slowking"]);
+    assert!(
+        !no_target.game().legal(play("Salvatore")),
+        "Stage 2 cannot evolve; Salvatore must be unplayable"
+    );
+
+    // 3. Devolved creature (SLOT_CANT_EVOLVE_THIS_TURN) cannot be evolved by Salvatore.
+    let mut devolved = Position::vs(
+        mon("Slowking", &[]).under(&["Slowpoke"]),
+        mon("Mega Kangaskhan ex", &[]),
+    );
+    devolved.hand[0] = cards(&["Strange Timepiece", "Salvatore"]);
+    devolved.deck[0] = cards(&["Slowking"]);
+    let mut dg = devolved.game();
+    dg.act(play("Strange Timepiece"));
+    dg.act(target(0));
+    dg.settle();
+    assert!(
+        !dg.legal(play("Salvatore")),
+        "devolved Slowpoke is locked from evolving this turn"
     );
 }
 
@@ -493,4 +530,154 @@ fn lampent_on_a_full_bench_and_cinderace_on_an_empty_bench_never_shuffle() {
     assert_eq!(g.settle(), 0);
     assert_eq!(g.damage(OPP), 50);
     assert_eq!(g.view().active_seat, Seat::P1);
+}
+
+#[test]
+fn slowking_copying_duskull_come_and_get_you_benches_the_discarded_duskull() {
+    let mut pos = Position::vs(
+        pmon("SCR 58", &["Psychic Energy"; 2]).under(&["Slowpoke"]),
+        mon("Mega Kangaskhan ex", &[]),
+    );
+    pos.deck[0] = vec![printed("PRE 35")];
+    let mut g = pos.game();
+    g.act(ATTACK_0);
+    g.act(count(0)); // Come and Get You
+    assert_eq!(
+        g.choices(),
+        [printed("PRE 35").0],
+        "copied attack keeps Duskull's printed species for SameSpeciesAsSource"
+    );
+    g.act(Action::ChooseCardDef {
+        def_id: printed("PRE 35").0,
+    });
+    g.settle();
+    assert_eq!(g.slot_def(1), Some(printed("PRE 35").0));
+}
+
+#[test]
+fn memory_helix_riolu_lock_blocks_only_accelerating_stab_not_other_riolu_printings() {
+    let mut pos = Position::vs(
+        pmon("30C 66", &["Fighting Energy"; 2]),
+        mon("Mega Kangaskhan ex", &[]),
+    );
+    pos.board[1] = pmon("MEG 76", &[]);
+    pos.board[2] = pmon("SCR 81", &[]);
+    let mut g = pos.game();
+    // Attack ordinals: 0-1 Mew ex, 2-3 MEG 76 Riolu (slot 2 = Accelerating Stab), 4-5 SCR 81 Riolu (slot 4 = Jab).
+    g.act(Action::Attack { attack_idx: 2 });
+    assert_eq!(g.damage(OPP), 30);
+    g.act_p1(Action::EndTurn);
+    let legal = g.legal_actions();
+    assert!(
+        !legal.contains(&Action::Attack { attack_idx: 2 }),
+        "MEG 76 Accelerating Stab must be locked next turn"
+    );
+    assert!(
+        legal.contains(&Action::Attack { attack_idx: 4 }),
+        "SCR 81 Riolu's Jab is a different attack and must stay legal"
+    );
+}
+
+#[test]
+fn mew_ex_copying_seek_inspiration_into_accelerating_stab_locks_accelerating_stab_next_turn() {
+    let mut pos = Position::vs(
+        pmon("30C 66", &["Psychic Energy", "Fighting Energy"]),
+        mon("Mega Kangaskhan ex", &[]),
+    );
+    pos.board[1] = pmon("SCR 58", &[]).under(&["Slowpoke"]);
+    pos.board[2] = pmon("MEG 76", &[]);
+    pos.deck[0] = vec![printed("MEG 76")];
+    let mut g = pos.game();
+    // Borrow Slowking's Seek Inspiration (attack_idx 2), discard MEG 76 Riolu, run Accelerating Stab.
+    g.act(Action::Attack { attack_idx: 2 });
+    assert_eq!(g.damage(OPP), 30);
+    g.act_p1(Action::EndTurn);
+    assert!(
+        !g.legal(Action::Attack { attack_idx: 4 }),
+        "copied Accelerating Stab must lock Accelerating Stab via Memory Helix next turn"
+    );
+    assert!(
+        g.legal(Action::Attack { attack_idx: 2 }),
+        "Seek Inspiration itself remains legal"
+    );
+}
+
+#[test]
+fn settled_snapshot_round_trip_preserves_program_attack_lock_and_acerola_switch_shield() {
+    // 1. Program-keyed CantUseAttackSlot survives active_effects_view -> from_settled_main_snapshot.
+    let mut pos = Position::vs(
+        pmon("30C 66", &["Fighting Energy"; 2]),
+        mon("Mega Kangaskhan ex", &[]),
+    );
+    pos.board[1] = pmon("MEG 76", &[]);
+    pos.board[2] = pmon("SCR 81", &[]);
+    let mut g = pos.game();
+    g.act(Action::Attack { attack_idx: 2 });
+    g.act_p1(Action::EndTurn);
+    let effects = g.state.active_effects_view();
+    assert!(
+        effects.iter().any(|e| e.kind == EffectKind::CantUseAttackSlot && (e.flags & 2) != 0),
+        "program-id lock bit must be exported on SettledEffect"
+    );
+    let mut rebuilt = Position::vs(
+        pmon("30C 66", &["Fighting Energy"; 2]),
+        mon("Mega Kangaskhan ex", &[]),
+    );
+    rebuilt.turn = g.view().turn;
+    rebuilt.board[1] = pmon("MEG 76", &[]);
+    rebuilt.board[2] = pmon("SCR 81", &[]);
+    rebuilt.effects = effects;
+    let rg = rebuilt.game();
+    assert!(!rg.legal(Action::Attack { attack_idx: 2 }));
+    assert!(rg.legal(Action::Attack { attack_idx: 4 }));
+
+    // 2. Acerola's Mischief Trainer shield flag (bit 0) survives settled round trip across a switch.
+    let mut a_pos = Position::vs(mon("Mew ex", &[]), mon("Mega Kangaskhan ex", &["Psychic Energy"; 3]));
+    a_pos.board[1] = mon("Munkidori", &[]);
+    a_pos.hand[0] = cards(&["Acerola's Mischief", "Switch"]);
+    a_pos.prizes[1] = cards(&["Psychic Energy"; 2]);
+    let mut ag = a_pos.game();
+    ag.act(play("Acerola's Mischief"));
+    ag.act(target(0));
+    ag.settle();
+    let a_effects = ag.state.active_effects_view();
+    assert!(
+        a_effects.iter().any(|e| e.kind == EffectKind::PreventDamageAndEffectsFromFilter && (e.flags & 1) != 0),
+        "Acerola Trainer-shield persistence bit must be exported on SettledEffect"
+    );
+    let mut a_rebuilt = Position::vs(mon("Mew ex", &[]), mon("Mega Kangaskhan ex", &["Psychic Energy"; 3]));
+    a_rebuilt.turn = ag.view().turn;
+    a_rebuilt.board[1] = mon("Munkidori", &[]);
+    a_rebuilt.hand[0] = cards(&["Switch", "Switch"]);
+    a_rebuilt.prizes[1] = cards(&["Psychic Energy"; 2]);
+    a_rebuilt.effects = a_effects;
+    let mut arg = a_rebuilt.game();
+    // Switch Active -> Bench -> Active; shield must remain intact.
+    arg.act(play("Switch"));
+    arg.act(target(1));
+    arg.act(play("Switch"));
+    arg.act(target(1));
+    arg.act(Action::EndTurn);
+    arg.act_p1(ATTACK_0);
+    assert_eq!(arg.damage(0), 0, "Acerola shield persisted through settled round trip and switch");
+}
+
+#[test]
+fn devolving_same_turn_evolution_clears_evolved_this_turn_flag() {
+    let mut pos = Position::vs(
+        mon("Slowpoke", &[]).entered(1),
+        mon("Mega Kangaskhan ex", &[]),
+    );
+    pos.hand[0] = cards(&["Slowking", "Strange Timepiece"]);
+    let mut g = pos.game();
+    g.act(evolve("Slowking", 0));
+    assert!(g.slot(0).evolved_this_turn);
+    g.act(play("Strange Timepiece"));
+    g.act(target(0));
+    g.settle();
+    assert!(
+        !g.slot(0).evolved_this_turn,
+        "devolving must clear evolved_this_turn so native and FFI settled views agree"
+    );
+    assert!(g.slot(0).cant_evolve_this_turn);
 }

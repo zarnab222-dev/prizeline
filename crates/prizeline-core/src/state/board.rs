@@ -114,7 +114,8 @@ impl MatchState {
         self.board[slot].special_conditions = 0;
         self.board[slot].turn_entered = self.header.turn;
         self.board[slot].ability_used_mask = 0;
-        self.board[slot].flags |= SLOT_CANT_EVOLVE_THIS_TURN;
+        self.board[slot].flags =
+            (self.board[slot].flags & !SLOT_EVOLVED_THIS_TURN) | SLOT_CANT_EVOLVE_THIS_TURN;
         if rest != NONE_U8 {
             self.cards[rest as usize].prev = NONE_U8;
         }

@@ -159,6 +159,11 @@ pub fn render_condition(cond: Condition) -> String {
             if seat == RelSeat::Actor { "you" } else { "your opponent" },
             render_board_filter(filter),
         ),
+        Condition::CanSearchEvolution { target, card, .. } => format!(
+            "your deck is nonempty and you have {} that can evolve into {}",
+            render_board_filter(target),
+            render_card_filter(card),
+        ),
     }
 }
 

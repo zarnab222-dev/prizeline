@@ -686,11 +686,14 @@ impl MatchState {
             (PromptKind::VmChooseCount, Instr::LockChosenOppAttackSlot) => {
                 if let Action::ChooseCount { count } = action {
                     let opp = actor.opponent();
+                    let eff_source = self
+                        .resolve_host_slot(&frame_copy)
+                        .map_or(frame_copy.source_card, |s| self.board[s].root_card);
                     self.push_effect(Effect16 {
                         kind: crate::EffectKind::CantUseAttackSlot as u8,
                         subject_incarnation: self.board[active_slot(opp)].incarnation,
                         subject_seat: opp as u8,
-                        source_card: frame_copy.source_card,
+                        source_card: eff_source,
                         expiry_turn: self.header.turn.saturating_add(2),
                         expiry_phase: Phase::TurnStartDraw as u8,
                         param: u16::from(count),
@@ -943,7 +946,7 @@ impl MatchState {
             }
             (PromptKind::VmChooseCount, Instr::CopyLastDiscardedAttack {..}) => {
                 let Action::ChooseCount {count} = action else {unreachable!()};
-                self.execute_copied_definition(spec,actor,CardDefId(frame_copy.regs[0]),usize::from(count));
+                self.execute_copied_definition(spec,actor,CardDefId(frame_copy.regs[0]),frame_copy.flags[4],usize::from(count));
             }
             (PromptKind::VmChooseCount, Instr::CopyBenchAttack { .. } | Instr::CopyOppAttack {..} | Instr::CopyOppActiveAttackIfTera) => {
                 if let Action::ChooseCount { count } = action {

@@ -453,6 +453,35 @@ impl MatchState {
                     .count();
                 usize::from(hand_len) <= board_count
             }
+            Condition::CanSearchEvolution {
+                target,
+                card,
+                ignore_timing,
+            } => {
+                let src_species = source.map(|c| spec.def_of(c).species_id);
+                self.piles[deck_pile(seat)].len != 0
+                    && seat_slot_range(seat).any(|slot| {
+                        let body = self.board[slot];
+                        if !body.is_occupied()
+                            || body.flags & crate::state::SLOT_CANT_EVOLVE_THIS_TURN != 0
+                            || (!ignore_timing
+                                && (self.turn() <= 2 || body.turn_entered >= self.turn()))
+                            || !self.slot_matches_board_filter_from(spec, slot, target, src_species)
+                        {
+                            return false;
+                        }
+                        let root = spec.def_of(CardId(body.root_card));
+                        let next_stage = match root.stage {
+                            Some(Stage::Basic) => Stage::Stage1,
+                            Some(Stage::Stage1) => Stage::Stage2,
+                            _ => return false,
+                        };
+                        spec.card_defs.iter().any(|def| {
+                            def.matches_in(spec, card, src_species)
+                                && self.evolves_onto(spec, slot, def, next_stage)
+                        })
+                    })
+            }
         }
     }
 
@@ -474,14 +503,8 @@ impl MatchState {
             let body = self.board[slot];
             self.slot_matches_board_filter_from(spec, slot, target, self.vm_source_species(spec))
                 && (!chain_stage2 || spec.def_of(CardId(body.root_card)).is_basic_creature())
-                && ((ignore_timing
-                    && body.flags
-                        & (crate::state::SLOT_CANT_EVOLVE_THIS_TURN
-                            | crate::state::SLOT_EVOLVED_THIS_TURN)
-                        == 0)
-                    || (self.turn() > 2
-                        && body.turn_entered < self.turn()
-                        && body.flags & crate::state::SLOT_CANT_EVOLVE_THIS_TURN == 0))
+                && body.flags & crate::state::SLOT_CANT_EVOLVE_THIS_TURN == 0
+                && (ignore_timing || (self.turn() > 2 && body.turn_entered < self.turn()))
         } else {
             self.deck_evolution_base(spec, slot)
         }

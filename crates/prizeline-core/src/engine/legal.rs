@@ -377,15 +377,11 @@ impl MatchState {
                 return;
             }
             let pool = self.attached_energy_pool(spec, act);
-            for (i, (src_card, local_idx, maybe_atk)) in self
+            for (i, maybe_atk) in self
                 .attack_sources(spec, act)
-                .flat_map(|card| {
-                    let attacks = spec.def_of(card).attacks;
-                    [(card, 0u16, attacks[0]), (card, 1u16, attacks[1])]
-                })
+                .flat_map(|card| spec.def_of(card).attacks)
                 .enumerate()
             {
-                let species_key = (spec.def_of(src_card).species_id << 1) | local_idx;
                 if let Some(atk) = maybe_atk
                     && (turn > 1 || spec.format.allow_turn1_attack || atk.usable_turn_one_going_first)
                     && !self.has_lasting_effect(EffectKind::CantAttack, seat, act_slot.incarnation)
@@ -395,7 +391,7 @@ impl MatchState {
                             e.kind == EffectKind::CantUseAttackSlot as u8
                                 && e.subject_incarnation == act_slot.incarnation
                                 && if (e.flags & 2) != 0 {
-                                    e.param == species_key
+                                    atk.program == Some(crate::ProgramId(e.param))
                                 } else {
                                     e.param == i as u16
                                 }

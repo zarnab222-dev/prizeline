@@ -3,7 +3,7 @@
 use super::shared::*;
 use crate::author::{CardDraft, ability, attack, cost_c, pick, plain_attack, trigger};
 use crate::traits::TRAIT_FUTURE;
-use prizeline_core::RelSeat::{Actor, Opponent};
+use prizeline_core::RelSeat::Opponent;
 use prizeline_core::bytecode::{Comparison, DamageScale, HostLockKind, TopDeckRest};
 use prizeline_core::predicates::{CardPred, Predicates};
 use prizeline_core::spec::EnergyProvision;
@@ -401,8 +401,12 @@ fn salvatore_program(mut d: CardDraft, preds: &mut Predicates) -> Result<CardDra
         })
         .map_err(|e| BuildError::Verify(VerifyError::InvalidPredicate(e)))?;
     d.trainer = Some(checked(preds, |b| {
-        b.precondition(Condition::DeckNonEmpty(Actor))
-            .search_evolution(BoardFilter::Any, no_ability, true, false);
+        b.precondition(Condition::CanSearchEvolution {
+            target: BoardFilter::Any,
+            card: no_ability,
+            ignore_timing: true,
+        })
+        .search_evolution(BoardFilter::Any, no_ability, true, false);
     })?);
     Ok(d)
 }

@@ -444,24 +444,8 @@ impl MatchState {
                         && self.board[slot].is_occupied()
                         && !self.vm_effect_blocked(spec, slot)
                     {
-                        if kind == HostLockKind::CantUseAttackSlot
-                            && (frame_copy.flags[7] & 0x80) != 0
-                        {
-                            self.advance_vm_pc();
-                            continue;
-                        }
                         let atk_ordinal = usize::from((frame_copy.flags[7] & 0x7F).saturating_sub(1));
                         let atk_slot_param = atk_ordinal as u16;
-                        let (cant_use_param, cant_use_species_tag) = if kind == HostLockKind::CantUseAttackSlot
-                            && let Some(src_card) = self.attack_sources(spec, slot).nth(atk_ordinal / 2)
-                        {
-                            (
-                                (spec.def_of(src_card).species_id << 1) | ((atk_ordinal % 2) as u16),
-                                1u8,
-                            )
-                        } else {
-                            (atk_slot_param, 0u8)
-                        };
                         let (effect, param) = match kind {
                             HostLockKind::PreventDamageAndEffects => (
                                 crate::EffectKind::PreventDamageAndEffectsHost,
@@ -473,7 +457,7 @@ impl MatchState {
                             ),
                             HostLockKind::CantUseAttackSlot => (
                                 crate::EffectKind::CantUseAttackSlot,
-                                cant_use_param,
+                                frame_copy.program_id,
                             ),
                             HostLockKind::CantRetreatOppActive => (
                                 crate::EffectKind::CantRetreat,
@@ -492,17 +476,18 @@ impl MatchState {
                         let [lo,hi] = if matches!(kind, HostLockKind::PreventDamageAndEffectsFromFilter(_)) {frame_copy.pc.to_le_bytes()} else {[0;2]};
                         let effect_flags = if matches!(kind, HostLockKind::PreventDamageAndEffectsFromFilter(_)) {
                             u8::from(VmContext::from_u8(frame_copy.flags[3]) == VmContext::Main)
-                        } else if cant_use_species_tag != 0 {
+                        } else if kind == HostLockKind::CantUseAttackSlot {
                             2u8
                         } else {
                             0u8
                         };
+                        let eff_source = host_slot.map_or(frame_copy.source_card, |s| self.board[s].root_card);
                         self.push_effect(Effect16 {
                             reserved: [lo,hi,0,0,0],
                             flags: effect_flags,
                             kind: effect as u8,
                             subject_incarnation: self.board[slot].incarnation,
-                            source_card: frame_copy.source_card,
+                            source_card: eff_source,
                             subject_seat: slot_owner(slot) as u8,
                             expiry_turn: self.header.turn.saturating_add(u16::from(turns_ahead)),
                             expiry_phase: Phase::TurnStartDraw as u8,
@@ -513,11 +498,12 @@ impl MatchState {
                 }
                 Instr::AddTurnDamageBoost { .. } => {
                     let [lo, hi] = frame_copy.pc.to_le_bytes();
+                    let eff_source = host_slot.map_or(frame_copy.source_card, |s| self.board[s].root_card);
                     self.push_effect(Effect16 {
                         kind: crate::EffectKind::TurnDamageBoost as u8,
                         subject_seat: actor as u8,
                         param: frame_copy.program_id,
-                        source_card: frame_copy.source_card,
+                        source_card: eff_source,
                         reserved: [lo, hi, 0, 0, 0],
                         expiry_turn: self.header.turn.saturating_add(1),
                         expiry_phase: Phase::TurnStartDraw as u8,
@@ -982,11 +968,12 @@ impl MatchState {
                     } else {
                         actor.opponent()
                     };
+                    let eff_source = host_slot.map_or(frame_copy.source_card, |s| self.board[s].root_card);
                     self.push_effect(Effect16 {
                         subject_incarnation: 0,
                         expiry_turn: self.header.turn.saturating_add(turns_ahead as u16),
                         param: 0,
-                        source_card: frame_copy.source_card,
+                        source_card: eff_source,
                         kind: kind as u8,
                         subject_seat: target_seat as u8,
                         expiry_phase: Phase::TurnStartDraw as u8,
@@ -1224,15 +1211,17 @@ impl MatchState {
                     let owner = if frame_copy.flags[3] & VM_DISCARD_OPP != 0 {actor.opponent()} else {actor};
                     let last=self.piles[discard_pile(owner)].tail;
                     if recent && last != NONE_U8 && spec.def_of(CardId(last)).matches_in(spec,filter,self.vm_source_species(spec)) {
-                        let allow_copy = usize::from(self.header.frame_len) + 2 <= crate::MAX_FRAMES;
+                        let allow_copy = usize::from(self.header.frame_len) + 4 <= crate::MAX_FRAMES;
                         let mask=self.printed_attack_mask(spec,actor,host_slot,spec.def_of(CardId(last)),(frame_copy.flags[7] & 0x7F).checked_sub(1), allow_copy);
                         if mask.count_ones() > 1 {
-                            self.top_frame_mut().unwrap().regs[0]=spec.def_id_of(CardId(last)).0;
-                            self.top_frame_mut().unwrap().flags[5]=mask;
+                            let top = self.top_frame_mut().unwrap();
+                            top.regs[0] = spec.def_id_of(CardId(last)).0;
+                            top.flags[4] = last;
+                            top.flags[5] = mask;
                             self.prompt_vm(actor,PromptKind::VmChooseCount,2);
                             return;
                         } else if mask != 0 {
-                            self.execute_copied_definition(spec,actor,spec.def_id_of(CardId(last)),mask.trailing_zeros() as usize);
+                            self.execute_copied_definition(spec,actor,spec.def_id_of(CardId(last)),last,mask.trailing_zeros() as usize);
                             return;
                         }
                     }

@@ -276,16 +276,26 @@ impl MatchState {
             let Some(atk) = atk else { continue };
             let ok = match atk.program {
                 Some(pid) => {
-                    (allow_copy_attacks
-                        || !spec.program(pid).instrs.iter().any(|i| {
-                            matches!(
-                                i,
-                                Instr::CopyLastDiscardedAttack { .. }
-                                    | Instr::CopyBenchAttack { .. }
-                                    | Instr::CopyOppAttack { .. }
-                                    | Instr::CopyOppActiveAttackIfTera
-                            )
-                        }))
+                    let locked = host_slot.is_some_and(|s| {
+                        self.board[s].is_occupied()
+                            && self.effects[..self.header.effect_len as usize].iter().any(|e| {
+                                e.kind == crate::EffectKind::CantUseAttackSlot as u8
+                                    && (e.flags & 2) != 0
+                                    && e.subject_incarnation == self.board[s].incarnation
+                                    && e.param == pid.0
+                            })
+                    });
+                    !locked
+                        && (allow_copy_attacks
+                            || !spec.program(pid).instrs.iter().any(|i| {
+                                matches!(
+                                    i,
+                                    Instr::CopyLastDiscardedAttack { .. }
+                                        | Instr::CopyBenchAttack { .. }
+                                        | Instr::CopyOppAttack { .. }
+                                        | Instr::CopyOppActiveAttackIfTera
+                                )
+                            }))
                         && self.eval_attack_program_preconditions_inner(
                             spec, actor, host_slot, None, pid, attack_idx, true,
                         )
@@ -306,10 +316,12 @@ impl MatchState {
         src_slot: usize,
         idx: usize,
     ) {
+        let src_card = self.board[src_slot].root_card;
         self.execute_copied_definition(
             spec,
             actor,
-            spec.def_id_of(CardId(self.board[src_slot].root_card)),
+            spec.def_id_of(CardId(src_card)),
+            src_card,
             idx,
         );
     }
@@ -319,6 +331,7 @@ impl MatchState {
         spec: &MatchSpec,
         actor: Seat,
         def: CardDefId,
+        source_card: u8,
         idx: usize,
     ) {
         let atk = spec.def(def).attacks[idx].expect("copied attack");
@@ -339,7 +352,7 @@ impl MatchState {
                 caller.flags[0],
                 caller.flags[1],
                 caller.actor_incarnation,
-                caller.source_card,
+                source_card,
                 context,
             );
             self.top_frame_mut().expect("copied attack frame").flags[7] = caller.flags[7] | 0x80;

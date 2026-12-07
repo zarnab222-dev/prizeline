@@ -344,6 +344,7 @@ fn from_settled_round_trip_and_rejections() {
             expiry_phase: Phase::TurnStartDraw,
             param: 0,
             extra: 0,
+            flags: 0,
             source_slot: None,
         };
         let one = [effect];

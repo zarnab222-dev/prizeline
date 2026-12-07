@@ -920,6 +920,8 @@ pub struct SettledEffect {
     pub param: u16,
     /// Auxiliary 16-bit payload (e.g. defining instruction PC for `TurnDamageBoost`).
     pub extra: u16,
+    /// Effect modifier bits (bit 0: preserve Trainer shield on switch; bit 1: program-id lock).
+    pub flags: u8,
     /// Board slot of the creature that created the effect, when still in play.
     pub source_slot: Option<u8>,
 }
@@ -1091,6 +1093,7 @@ impl MatchState {
                 expiry_phase: Phase::from_u8(e.expiry_phase),
                 param: e.param,
                 extra: u16::from_le_bytes([e.reserved[0], e.reserved[1]]),
+                flags: e.flags,
                 source_slot: slot_of_card(e.source_card),
             })
     }

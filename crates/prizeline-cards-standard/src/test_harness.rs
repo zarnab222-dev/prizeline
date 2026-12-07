@@ -94,6 +94,7 @@ pub fn effect(kind: EffectKind, seat: Seat, slot: Option<usize>, param: u16) -> 
         expiry_phase: Phase::TurnStartDraw,
         param,
         extra: 0,
+        flags: 0,
         source_slot: None,
     }
 }

@@ -151,6 +151,10 @@ impl Predicates {
                 self.check_board(dst)?;
                 self.check_card(energy, PickDest::ActorHand)
             }
+            Condition::CanSearchEvolution { target, card, .. } => {
+                self.check_board(target)?;
+                self.check_card(card, PickDest::ActorHand)
+            }
             _ => Ok(()),
         }
     }

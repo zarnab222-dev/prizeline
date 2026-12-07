@@ -95,6 +95,7 @@ fn with_world<R>(
         expiry_phase: Phase::TurnStartDraw,
         param: 0,
         extra: 0,
+        flags: 0,
         source_slot: Some(0),
     }];
     let snap = SettledMainSnapshot {

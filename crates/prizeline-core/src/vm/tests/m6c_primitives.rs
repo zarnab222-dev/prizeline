@@ -1642,6 +1642,7 @@ fn m7a_audit_p2_multiply_done_u16_energy_filter_switch_tera_and_settled() {
             expiry_phase: Phase::TurnStartDraw,
             param: 30,
             extra: 0,
+            flags: 0,
             source_slot: Some(0),
         },
         crate::SettledEffect {
@@ -1652,6 +1653,7 @@ fn m7a_audit_p2_multiply_done_u16_energy_filter_switch_tera_and_settled() {
             expiry_phase: Phase::TurnStartDraw,
             param: 0,
             extra: 1,
+            flags: 0,
             source_slot: None,
         },
     ];
@@ -1725,6 +1727,7 @@ fn m7a_audit_p2_multiply_done_u16_energy_filter_switch_tera_and_settled() {
         expiry_phase: Phase::TurnStartDraw,
         param: 0,
         extra: 0,
+        flags: 0,
         source_slot: None,
     }];
     let bad_snap = crate::SettledMainSnapshot { effects: &bad_pc, ..snap };
@@ -2979,7 +2982,7 @@ fn wave5_ruling_fixes_and_unit_energy_discard() {
         st.verify_invariants().unwrap();
     }
 
-    // 3. Copied attack skips HostLockKind::CantUseAttackSlot on the copier.
+    // 3. Copied attack locks only its own ProgramId, leaving the copier's own attack legal.
     {
         let mut spec = expansion_spec(vec![
             Instr::DealActiveDamage { base: 30 },
@@ -3003,11 +3006,13 @@ fn wave5_ruling_fixes_and_unit_energy_discard() {
         }
         assert_eq!(st.board[9].damage, 30, "copied attack executed its damage");
         assert_eq!(st.active_seat(), Seat::P1);
-        // Direct use by P1 locks P1's own attack 0 on P1's next turn, while P0's copied use did NOT lock P0!
+        // Direct use by P1 locks P1's own attack 0 on P1's next turn, while P0's own copy attack stays legal.
         act(&mut st, &spec, Action::Attack { attack_idx: 0 });
         assert_eq!(st.active_seat(), Seat::P0);
         assert!(st.legal_actions(&spec).contains(&Action::Attack { attack_idx: 0 }));
-        act(&mut st, &spec, Action::EndTurn);
+        // Re-using copy attack on P0's next turn cannot re-copy the locked ProgramId(0).
+        act(&mut st, &spec, Action::Attack { attack_idx: 0 });
+        assert_eq!(st.board[9].damage, 30, "locked copied ProgramId(0) cannot be re-copied next turn");
         assert_eq!(st.active_seat(), Seat::P1);
         assert!(!st.legal_actions(&spec).contains(&Action::Attack { attack_idx: 0 }), "direct use locks slot");
         st.verify_invariants().unwrap();
