@@ -1000,6 +1000,11 @@ impl MatchState {
         self.header.flags[seat as usize]
     }
 
+    /// Seat that takes turn 1.
+    pub fn first_seat(&self) -> Seat {
+        Seat::from_u8(self.header.first_seat)
+    }
+
     /// Current Bench capacity of `seat`.
     pub fn bench_limit(&self, seat: Seat) -> u8 {
         self.header.bench_limit[seat as usize]

@@ -360,6 +360,28 @@ semantic_fields! {
     PromptAnnouncedSpecies => F5Num, F5NumValid;
     PromptHitCoin => F5Num, F5NumValid;
     PromptSealedRounds => F5Num, F5NumValid;
+    F2AbilityPresent => F2Int8;
+    F2ToolCount => F2Float16;
+    OwnPrizesTaken => F5Num, F5NumValid;
+    OppPrizesTaken => F5Num, F5NumValid;
+    OwnBoardPrizeValue => F5Num, F5NumValid;
+    OppBoardPrizeValue => F5Num, F5NumValid;
+    OwnSinglePrizeFrac => F5Num, F5NumValid;
+    OppSinglePrizeFrac => F5Num, F5NumValid;
+    TurnFirstPlayer => F5Num, F5NumValid;
+    TurnOwnBenchCount => F5Num, F5NumValid;
+    TurnOppBenchCount => F5Num, F5NumValid;
+    TurnOwnDeckSize => F5Num, F5NumValid;
+    TurnOwnHandSize => F5Num, F5NumValid;
+    TurnOwnDiscardSize => F5Num, F5NumValid;
+    SelectSelectedCount => F5Num, F5NumValid;
+    SelectMinRemaining => F5Num, F5NumValid;
+    SelectMaxRemaining => F5Num, F5NumValid;
+    SelectOrdered => F5Num, F5NumValid;
+    SelectLookingCount => F5Num, F5NumValid;
+    OppSummaryPrizesLeft => F5Num, F5NumValid;
+    OppUnseen => F5Num, F5NumValid;
+    OppListKnown => F5Num, F5NumValid;
 }
 
 /// `zone` column codes for `f1a/f1b/f2` rows.
@@ -389,6 +411,7 @@ pub struct AreaCodes {
     pub energy: i32,
     pub tool: i32,
     pub pre_evo: i32,
+    pub looking: i32,
 }
 
 /// `f5_token` codes.
@@ -473,13 +496,15 @@ pub const ENERGY_PROVIDES_FIELDS: [SemanticField; prizeline_core::Element::COUNT
 ];
 
 /// One schema field placement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FieldSlotSpec {
     pub semantic_field: SemanticField,
     pub array_id: ArrayId,
     pub col_idx: u16,
     /// Companion validity column in the paired valid array (`-1` = none).
     pub valid_col_idx: i16,
+    /// Multiplier applied when writing into floating-point arrays (`1.0` = raw).
+    pub scale: f32,
 }
 
 /// Static-zero mask-group flags (`StaticZeroGroup::mask_flag` bits).
@@ -503,7 +528,7 @@ pub struct StaticZeroGroup {
 }
 
 /// Complete runtime observation schema.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SchemaDescriptor {
     pub zone_codes: ZoneCodes,
     pub area_codes: AreaCodes,
@@ -532,13 +557,33 @@ impl SchemaDescriptor {
         let mut field_slots = Vec::with_capacity(SemanticField::COUNT);
         for &field in SemanticField::ALL {
             let arr = field.reference_array();
-            // RESOLUTION can reuse columns 0 and 1 (READOUT fields on a different row).
+            // Distinct F5 token rows share `F5Num` columns `0..31`.
             let col = match field {
                 SemanticField::PromptRemainingEnergyUnits => 0,
                 SemanticField::PromptRemainingEnergyCards => 1,
                 SemanticField::PromptAnnouncedSpecies => 2,
                 SemanticField::PromptHitCoin => 3,
                 SemanticField::PromptSealedRounds => 4,
+                SemanticField::OwnPrizesTaken => 6,
+                SemanticField::OppPrizesTaken => 7,
+                SemanticField::OwnBoardPrizeValue => 8,
+                SemanticField::OppBoardPrizeValue => 9,
+                SemanticField::OwnSinglePrizeFrac => 10,
+                SemanticField::OppSinglePrizeFrac => 11,
+                SemanticField::TurnFirstPlayer => 12,
+                SemanticField::TurnOwnBenchCount => 13,
+                SemanticField::TurnOppBenchCount => 14,
+                SemanticField::TurnOwnDeckSize => 15,
+                SemanticField::TurnOwnHandSize => 16,
+                SemanticField::TurnOwnDiscardSize => 17,
+                SemanticField::SelectSelectedCount => 18,
+                SemanticField::SelectMinRemaining => 19,
+                SemanticField::SelectMaxRemaining => 20,
+                SemanticField::SelectOrdered => 21,
+                SemanticField::SelectLookingCount => 22,
+                SemanticField::OppSummaryPrizesLeft => 23,
+                SemanticField::OppUnseen => 24,
+                SemanticField::OppListKnown => 25,
                 _ => {
                     let col = next_col[arr as usize];
                     next_col[arr as usize] += 1;
@@ -557,6 +602,7 @@ impl SchemaDescriptor {
                 array_id: arr,
                 col_idx: col,
                 valid_col_idx,
+                scale: 1.0,
             });
         }
         let f5_tokens = F5Tokens {
@@ -586,31 +632,31 @@ impl SchemaDescriptor {
             };
         };
         set(PromptKind::SetupActive, 1, selection_contexts.setup.0);
-        set(PromptKind::SetupBench, 2, selection_contexts.setup.1);
+        set(PromptKind::SetupBench, 1, selection_contexts.setup.1);
         set(PromptKind::MainAction, 0, 0);
-        set(PromptKind::PromoteBenched, 3, selection_contexts.promotion);
-        set(PromptKind::ChooseOpponentBenchSwitch, 3, selection_contexts.switch);
-        set(PromptKind::ChooseOwnBenchSwitch, 3, selection_contexts.switch);
-        set(PromptKind::ChooseDeckSearchCard, 4, 5);
-        set(PromptKind::ChooseTopDeckKeep, 4, selection_contexts.recon_context);
-        set(PromptKind::ChooseBenchSnipeTarget, 3, 13);
-        set(PromptKind::ChooseBenchCounterTarget, 3, selection_contexts.damage_counter.0);
-        set(PromptKind::ChooseOpponentEnergyDiscard, 3, 11);
-        set(PromptKind::ChooseOpponentEnergyCard, 5, 12);
-        set(PromptKind::ChooseRetreatEnergy, 5, 10);
-        set(PromptKind::ChooseMulliganDrawCount, 8, 15);
-        set(PromptKind::ChoosePrizeSlot, 6, 17);
-        set(PromptKind::VmChooseSlot, 3, selection_contexts.attach_target);
-        set(PromptKind::VmChooseCardDef, 4, selection_contexts.attach_card);
-        set(PromptKind::VmChooseCount, 9, selection_contexts.damage_counter.1);
-        set(PromptKind::VmConfirmTrigger, 7, 18);
-        set(PromptKind::DiscardExcessBench, 3, selection_contexts.switch);
+        set(PromptKind::PromoteBenched, 1, selection_contexts.promotion);
+        set(PromptKind::ChooseOpponentBenchSwitch, 1, selection_contexts.switch);
+        set(PromptKind::ChooseOwnBenchSwitch, 1, selection_contexts.switch);
+        set(PromptKind::ChooseDeckSearchCard, 1, 5);
+        set(PromptKind::ChooseTopDeckKeep, 1, selection_contexts.recon_context);
+        set(PromptKind::ChooseBenchSnipeTarget, 1, 13);
+        set(PromptKind::ChooseBenchCounterTarget, 1, selection_contexts.damage_counter.0);
+        set(PromptKind::ChooseOpponentEnergyDiscard, 1, 11);
+        set(PromptKind::ChooseOpponentEnergyCard, 2, 28);
+        set(PromptKind::ChooseRetreatEnergy, 4, 30);
+        set(PromptKind::ChooseMulliganDrawCount, 8, 38);
+        set(PromptKind::ChoosePrizeSlot, 1, 17);
+        set(PromptKind::VmChooseSlot, 1, selection_contexts.attach_target);
+        set(PromptKind::VmChooseCardDef, 1, selection_contexts.attach_card);
+        set(PromptKind::VmChooseCount, 8, 38);
+        set(PromptKind::VmConfirmTrigger, 9, 41);
+        set(PromptKind::DiscardExcessBench, 1, selection_contexts.switch);
         set(
             PromptKind::ChooseEndEffect,
-            4,
+            1,
             selection_contexts.attach_card,
         );
-        set(PromptKind::ChooseTrigger, 4, selection_contexts.attach_card);
+        set(PromptKind::ChooseTrigger, 1, selection_contexts.attach_card);
 
         let col = |f: SemanticField| {
             field_slots
@@ -722,6 +768,7 @@ impl SchemaDescriptor {
                 energy: 8,
                 tool: 9,
                 pre_evo: 10,
+                looking: 12,
             },
             f5_tokens,
             selection_contexts,
@@ -755,7 +802,7 @@ impl SchemaDescriptor {
             },
             prompt_codes,
             retreat_bench_prompt: PromptCode {
-                select_type: 3,
+                select_type: 1,
                 context: selection_contexts.switch,
             },
             array_widths: ArrayId::ALL.map(ArrayId::reference_width),
@@ -800,6 +847,9 @@ impl SchemaDescriptor {
                 return Err(EnvError::InvalidArg("two fields share one column"));
             }
             used[a][c] = true;
+            if !slot.scale.is_finite() || slot.scale <= 0.0 {
+                return Err(EnvError::InvalidArg("field scale must be finite and positive"));
+            }
             if slot.valid_col_idx >= 0 {
                 let Some(valid) = valid_array_of(slot.array_id) else {
                     return Err(EnvError::InvalidArg("valid column on an array without validity"));
@@ -842,14 +892,14 @@ pub const fn valid_array_of(arr: ArrayId) -> Option<ArrayId> {
     }
 }
 
-/// `(array, col, (valid_array, valid_col))` placement of one semantic field.
-pub(crate) type FieldLoc = (ArrayId, u16, Option<(ArrayId, u16)>);
+/// `(array, col, (valid_array, valid_col), scale)` placement of one semantic field.
+pub(crate) type FieldLoc = (ArrayId, u16, Option<(ArrayId, u16)>, f32);
 
 /// Resolved O(1) field lookup built once per pool.
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedSchema {
     pub desc: SchemaDescriptor,
-    /// `(array, col, valid_array_col)` per `SemanticField`.
+    /// `(array, col, valid_array_col, scale)` per `SemanticField`.
     pub lookup: Vec<Option<FieldLoc>>,
 }
 
@@ -861,7 +911,7 @@ impl ResolvedSchema {
             let valid = (s.valid_col_idx >= 0)
                 .then(|| valid_array_of(s.array_id).map(|v| (v, s.valid_col_idx as u16)))
                 .flatten();
-            lookup[s.semantic_field as usize] = Some((s.array_id, s.col_idx, valid));
+            lookup[s.semantic_field as usize] = Some((s.array_id, s.col_idx, valid, s.scale));
         }
         let card = SemanticField::SelectContextCard as usize;
         if lookup[card].is_none() {
@@ -892,7 +942,7 @@ fn inferred_context_card(desc: &SchemaDescriptor, lookup: &[Option<FieldLoc>]) -
         SemanticField::SelectEffectExtId,
     ] {
         match lookup[field as usize] {
-            Some((ArrayId::F5Id, col, _)) => free[col as usize] = false,
+            Some((ArrayId::F5Id, col, _, _)) => free[col as usize] = false,
             _ => return None,
         }
     }
@@ -910,7 +960,7 @@ fn inferred_context_card(desc: &SchemaDescriptor, lookup: &[Option<FieldLoc>]) -
         return None;
     };
     (col < valid_width && valid_free[col as usize])
-        .then_some((ArrayId::F5Id, col, Some((ArrayId::F5IdValid, col))))
+        .then_some((ArrayId::F5Id, col, Some((ArrayId::F5IdValid, col)), 1.0))
 }
 
 #[cfg(test)]
@@ -938,13 +988,13 @@ mod tests {
             }
         };
         let reference = SchemaDescriptor::reference_v4();
-        assert_eq!(loc(reference.clone()), Some((ArrayId::F5Id, 2, Some((ArrayId::F5IdValid, 2)))));
+        assert_eq!(loc(reference.clone()), Some((ArrayId::F5Id, 2, Some((ArrayId::F5IdValid, 2)), 1.0)));
 
         let mut d = reference.clone();
         trainer_ids(&mut d, 3);
-        assert_eq!(loc(d.clone()), Some((ArrayId::F5Id, 2, Some((ArrayId::F5IdValid, 2)))));
+        assert_eq!(loc(d.clone()), Some((ArrayId::F5Id, 2, Some((ArrayId::F5IdValid, 2)), 1.0)));
         trainer_ids(&mut d, 2);
-        assert_eq!(loc(d.clone()), Some((ArrayId::F5Id, 3, Some((ArrayId::F5IdValid, 3)))));
+        assert_eq!(loc(d.clone()), Some((ArrayId::F5Id, 3, Some((ArrayId::F5IdValid, 3)), 1.0)));
 
         // Two free columns: ambiguous.
         d.array_widths[ArrayId::F5Id as usize] = 5;

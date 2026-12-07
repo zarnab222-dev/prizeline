@@ -192,6 +192,8 @@ fn card_row(zone: i32, owner: i32, ext_id: i32) -> CardRow {
         zone,
         owner,
         parent: None,
+        count: 1,
+        raw_index: 0,
     }
 }
 
@@ -359,13 +361,13 @@ fn known_deck_tops_become_positioned_named_rows_after_the_buckets() {
     assert_eq!(native.hidden.len(), 8);
     assert_eq!(rows(&native), expect);
     assert!(native.hidden[5..].iter().all(|h| h.evidence && h.count == 1));
-    assert_eq!(native.hidden_at, [0, 1, 2, 3, 4], "bucket references are unchanged");
+    assert_eq!(native.hidden_at, [0, 1, 2, 3, 4, 5, 6, 7], "bucket and known-top references are unchanged");
     assert!(native.hidden[..5].iter().all(|h| h.deck_pos == 0));
     // Snapshot: empty buckets drop, named deck tops follow the kept buckets in order.
     let snap = RowPlan::snapshot(&buckets, &known, &[], &[], 2);
     assert_eq!(snap.hidden.len(), 7);
     assert_eq!(rows(&snap), expect);
-    assert_eq!(snap.hidden_at, [0, 1, 2, 2, 3]);
+    assert_eq!(snap.hidden_at, [0, 1, 2, 2, 3, 4, 5, 6]);
 }
 
 #[test]

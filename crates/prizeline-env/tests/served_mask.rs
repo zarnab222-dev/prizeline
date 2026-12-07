@@ -234,6 +234,12 @@ fn reference_mask(
         }
         let seen_src: Vec<Option<usize>> = (0..n1b).filter(|&k| stays[k]).map(Some).collect();
         g.rebuild(Family::F1b, &seen_src);
+        if look_count > 0 {
+            let cur_deck = g.get(S::TurnOwnDeckSize, 2);
+            g.set(S::TurnOwnDeckSize, 2, cur_deck + look_count as f64);
+            let cur_look = g.get(S::SelectLookingCount, SELECTION_ROW);
+            g.set(S::SelectLookingCount, SELECTION_ROW, cur_look - look_count as f64);
+        }
     }
 
     // 3. Selection context and damage budget, from the cells as they now stand.

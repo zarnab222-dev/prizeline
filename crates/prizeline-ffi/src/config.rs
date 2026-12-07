@@ -13,9 +13,19 @@ pub(crate) fn flag(v: u8) -> Result<bool> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn schema(
     g: &mut Guard<'_>,
     ptr: *const PrizelineSchemaDescriptorC,
+) -> Result<SchemaDescriptor> {
+    schema_with_scales(g, ptr, std::ptr::null(), 0)
+}
+
+pub(crate) fn schema_with_scales(
+    g: &mut Guard<'_>,
+    ptr: *const PrizelineSchemaDescriptorC,
+    scales_ptr: *const f32,
+    n_scales: u32,
 ) -> Result<SchemaDescriptor> {
     let c = g.one(ptr)?;
     let mut s = SchemaDescriptor::reference_v4();
@@ -53,7 +63,7 @@ pub(crate) fn schema(
         tool,
         pre_evo,
         _,
-        _,
+        looking,
     ] = c.area_codes;
     s.area_codes = AreaCodes {
         deck,
@@ -66,6 +76,7 @@ pub(crate) fn schema(
         energy,
         tool,
         pre_evo,
+        looking,
     };
     let [
         readout,
@@ -154,7 +165,6 @@ pub(crate) fn schema(
         (PromptKind::PromoteBenched, promotion),
         (PromptKind::ChooseTopDeckKeep, c.recon_context),
         (PromptKind::ChooseBenchCounterTarget, d0),
-        (PromptKind::VmChooseCount, d1),
         (PromptKind::VmChooseSlot, attach_target),
         (PromptKind::VmChooseCardDef, attach_card),
     ] {
@@ -176,16 +186,26 @@ pub(crate) fn schema(
         .ok()
         .filter(|&i| i < ArrayId::F4Int8.reference_width())
         .ok_or(invalid("eligible column out of range"))?;
-    s.field_slots = g
-        .read(c.field_slots_ptr, c.field_slots_len as usize)?
+    let raw_slots = g.read(c.field_slots_ptr, c.field_slots_len as usize)?;
+    let scales: Option<&[f32]> = if n_scales == 0 {
+        None
+    } else if n_scales != c.field_slots_len {
+        return Err(invalid("field scale count disagrees with field_slots_len"));
+    } else {
+        Some(g.read(scales_ptr, n_scales as usize)?)
+    };
+    s.field_slots = raw_slots
         .iter()
-        .map(|f| {
+        .enumerate()
+        .map(|(i, f)| {
+            let scale = scales.map_or(1.0, |v| v[i]);
             Ok(FieldSlotSpec {
                 semantic_field: SemanticField::from_u16(f.semantic_field)
                     .ok_or(invalid("unknown semantic field"))?,
                 array_id: array(f.array_id)?,
                 col_idx: f.col_idx,
                 valid_col_idx: f.valid_col_idx,
+                scale,
             })
         })
         .collect::<Result<_>>()?;

@@ -146,12 +146,13 @@ fn create<R>(
     reg: *mut c_void,
     cfg: *const PrizelinePoolConfigC,
     schema: *const PrizelineSchemaDescriptorC,
+    scales: (*const f32, u32),
     vocab: *const PrizelineVocabMapC,
     make: impl FnOnce(CardPool, SchemaDescriptor, VocabRemap, prizeline_env::PoolConfig) -> Result<R>,
 ) -> Result<R> {
     REG.with(reg, |r| {
         let cfg = config::config(g.one(cfg)?)?;
-        let schema = config::schema(g, schema)?;
+        let schema = config::schema_with_scales(g, schema, scales.0, scales.1)?;
         let vocab = config::vocab(g, vocab, r.card_defs.len())?;
         make(r.clone(), schema, vocab, cfg)
     })
@@ -166,10 +167,24 @@ pub unsafe extern "C" fn prizeline_pool_create(
     vocab: *const PrizelineVocabMapC,
     out: *mut *mut c_void,
 ) -> i32 {
+    unsafe { prizeline_pool_create_scaled(reg, cfg, schema, std::ptr::null(), 0, vocab, out) }
+}
+/// # Safety
+/// All nonempty buffers must satisfy the crate-level allocation and access contract.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prizeline_pool_create_scaled(
+    reg: *mut c_void,
+    cfg: *const PrizelinePoolConfigC,
+    schema: *const PrizelineSchemaDescriptorC,
+    scales_ptr: *const f32,
+    n_scales: u32,
+    vocab: *const PrizelineVocabMapC,
+    out: *mut *mut c_void,
+) -> i32 {
     unsafe {
         boundary(|g| {
             let out = g.output(out, 1)?;
-            out.set(create(g, reg, cfg, schema, vocab, |r, s, v, c| {
+            out.set(create(g, reg, cfg, schema, (scales_ptr, n_scales), vocab, |r, s, v, c| {
                 let cards = r.match_cards();
                 POOLS.insert(Pool {
                     env: VecEnvPool::new(r, s, v.clone(), c)?,
@@ -191,10 +206,24 @@ pub unsafe extern "C" fn prizeline_search_create(
     vocab: *const PrizelineVocabMapC,
     out: *mut *mut c_void,
 ) -> i32 {
+    unsafe { prizeline_search_create_scaled(reg, cfg, schema, std::ptr::null(), 0, vocab, out) }
+}
+/// # Safety
+/// All nonempty buffers must satisfy the crate-level allocation and access contract.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prizeline_search_create_scaled(
+    reg: *mut c_void,
+    cfg: *const PrizelinePoolConfigC,
+    schema: *const PrizelineSchemaDescriptorC,
+    scales_ptr: *const f32,
+    n_scales: u32,
+    vocab: *const PrizelineVocabMapC,
+    out: *mut *mut c_void,
+) -> i32 {
     unsafe {
         boundary(|g| {
             let out = g.output(out, 1)?;
-            out.set(create(g, reg, cfg, schema, vocab, |r, s, v, c| {
+            out.set(create(g, reg, cfg, schema, (scales_ptr, n_scales), vocab, |r, s, v, c| {
                 let format = r.format;
                 let card_defs = r.card_defs.clone();
                 SEARCH.insert(Search {

@@ -217,6 +217,7 @@ impl MatchState {
                         self.push_frame(Frame32 {
                             actor_seat: seat as u8,
                             resume_tag: ResumeTag::TrainerHammerDiscardSlot as u8,
+                            source_card: frame.source_card,
                             ..Frame32::default()
                         });
                         self.await_prompt(seat, PromptKind::ChooseOpponentEnergyDiscard);
@@ -608,6 +609,7 @@ impl MatchState {
                     self.push_frame(Frame32 {
                         actor_seat: seat as u8,
                         resume_tag: ResumeTag::TopDeckSplit as u8,
+                        source_card: source.0,
                         ..Frame32::default()
                     });
                     self.await_prompt(seat, PromptKind::ChooseTopDeckKeep);
@@ -617,6 +619,7 @@ impl MatchState {
                 self.push_frame(Frame32 {
                     actor_seat: seat as u8,
                     resume_tag: ResumeTag::TrainerSwitchOpp as u8,
+                    source_card: source.0,
                     ..Frame32::default()
                 });
                 self.await_prompt(seat, PromptKind::ChooseOpponentBenchSwitch);
@@ -625,6 +628,7 @@ impl MatchState {
                 self.push_frame(Frame32 {
                     actor_seat: seat as u8,
                     resume_tag: ResumeTag::TrainerHammerFlip as u8,
+                    source_card: source.0,
                     ..Frame32::default()
                 });
                 self.await_chance(ChanceKind::CoinFlipHammer, 2);
@@ -727,7 +731,8 @@ impl MatchState {
                 }
             }
             PromptKind::ChooseOpponentEnergyDiscard => {
-                let _ = self.pop_frame();
+                let prev = self.pop_frame();
+                let source_card = prev.map_or(NONE_U8, |f| f.source_card);
                 if let Action::ChooseSlot { slot } = action {
                     let target = slot as usize;
                     let mut defs = [CardDefId(0); MAX_CARDS];
@@ -736,6 +741,7 @@ impl MatchState {
                         let mut frame = Frame32 {
                             actor_seat: chooser as u8,
                             resume_tag: ResumeTag::TrainerHammerDiscardCard as u8,
+                            source_card,
                             ..Frame32::default()
                         };
                         frame.flags[0] = slot;
@@ -825,6 +831,7 @@ impl MatchState {
                         }
                         frame.flags[1] = frame.flags[1].saturating_sub(1);
                         frame.flags[2] = frame.flags[2].saturating_sub(1);
+                        frame.flags[4] = frame.flags[4].saturating_add(1);
                         let can_continue = frame.flags[1] > 0
                             && (!is_bench || self.first_empty_bench_slot(chooser).is_some());
                         if can_continue {

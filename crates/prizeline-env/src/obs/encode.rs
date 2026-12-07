@@ -63,6 +63,8 @@ pub(super) struct CardRow {
     pub(super) zone: i32,
     pub(super) owner: i32,
     pub(super) parent: Option<usize>,
+    pub(super) count: u8,
+    pub(super) raw_index: i32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -78,6 +80,7 @@ pub(super) struct F4Row {
     pub(super) src: Option<RowRef>,
     pub(super) tgt: Option<RowRef>,
     pub(super) attack_id: i32,
+    pub(super) count: Option<i32>,
     pub(super) number: Option<i32>,
     pub(super) ordinal: Option<i32>,
 }
@@ -111,13 +114,22 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn read_field(&self, row: usize, field: S, cur: (i32, bool)) -> (i32, bool) {
-        if let Some((arr, col, valid)) = self.schema.lookup[field as usize] {
-            let v = self.get_i32(arr, row, col as usize);
-            let ok = valid.map_or(cur.1, |(va, vc)| self.get_i32(va, row, vc as usize) != 0);
-            (v, ok)
+    /// Return `cur` unless a `StaticZeroGroup` cleared the mapped cell (or its
+    /// validity bit) to zero, avoiding float truncation / double-scaling on
+    /// scaled numeric columns.
+    fn preserve_unless_zeroed(&self, row: usize, field: S, cur: (i32, bool)) -> (i32, bool) {
+        let Some((arr, col, valid, _)) = self.schema.lookup[field as usize] else {
+            return cur;
+        };
+        let val_zero = match &self.cells[arr as usize] {
+            Cells::Int(c) => c[row * self.schema.width(arr) + col as usize] == 0,
+            Cells::Float(c) => c[row * self.schema.width(arr) + col as usize] == 0.0,
+        };
+        let ok = valid.map_or(cur.1, |(va, vc)| self.get_i32(va, row, vc as usize) != 0);
+        if val_zero && (!ok || cur.0 != 0) {
+            (0, ok)
         } else {
-            cur
+            (cur.0, ok)
         }
     }
 
@@ -131,8 +143,9 @@ impl<'a> Writer<'a> {
 
     #[inline]
     fn set(&mut self, row: usize, field: S, v: f64) {
-        if let Some((arr, col, valid)) = self.schema.lookup[field as usize] {
-            self.put(arr, row, col as usize, v);
+        if let Some((arr, col, valid, scale)) = self.schema.lookup[field as usize] {
+            let val = if arr.dtype().is_float() { v * f64::from(scale) } else { v };
+            self.put(arr, row, col as usize, val);
             if let Some((varr, vcol)) = valid {
                 self.put(varr, row, vcol as usize, 1.0);
             }
@@ -141,8 +154,13 @@ impl<'a> Writer<'a> {
 
     /// Overwrite a field and its validity bit: an invalid field reads zero.
     fn assign(&mut self, row: usize, field: S, v: f64, is_valid: bool) {
-        if let Some((arr, col, valid)) = self.schema.lookup[field as usize] {
-            self.put(arr, row, col as usize, if is_valid { v } else { 0.0 });
+        if let Some((arr, col, valid, scale)) = self.schema.lookup[field as usize] {
+            let val = if is_valid {
+                if arr.dtype().is_float() { v * f64::from(scale) } else { v }
+            } else {
+                0.0
+            };
+            self.put(arr, row, col as usize, val);
             if let Some((varr, vcol)) = valid {
                 self.put(varr, row, vcol as usize, b(is_valid));
             }
@@ -163,6 +181,7 @@ struct OptionRows<'a> {
     known_top: Vec<KnownTop>,
     code: PromptCode,
     effect_ext: i32,
+    context_card_ext: i32,
     f4: Vec<F4Row>,
     slot_row: [usize; MAX_BOARD_SLOTS],
 }
@@ -189,13 +208,15 @@ fn option_rows<'a>(
     let viewer = dv.viewer;
     let opp = viewer.opponent();
     let rel = |seat: Seat| if seat == viewer { 0 } else { 1 };
-    // ---- F2 bodies: viewer's Active, Bench, then opponent's.
+    // ---- F2 bodies: viewer's revealed Active, Bench, then opponent's.
     let mut bodies: Vec<(usize, &VisibleBoardSlotRefs)> = Vec::with_capacity(MAX_BOARD_SLOTS);
     let mut slot_row = [usize::MAX; MAX_BOARD_SLOTS];
     for seat in [viewer, opp] {
         let act = active_slot(seat);
         for slot in act..act + 9 {
-            if let Some(body) = &vis.board[slot] {
+            if let Some(body) = &vis.board[slot]
+                && body.root.is_some()
+            {
                 slot_row[slot] = bodies.len();
                 bodies.push((slot, body));
             }
@@ -204,31 +225,129 @@ fn option_rows<'a>(
 
     // ---- Prompt code and effect source (pre-mask).
     let prompt = st.prompt_kind();
-    let code: PromptCode = if dv.map.retreat_sub_prompt {
+    let mut code: PromptCode = if dv.map.retreat_sub_prompt {
         d.retreat_bench_prompt
     } else {
         d.prompt_codes[prompt as usize]
     };
+    if prompt == PromptKind::VmChooseSlot && st.prompt_remaining_damage_counters(dv.spec).is_some() {
+        code.context = d.selection_contexts.damage_counter.0;
+    } else if st.is_top_deck_split_prompt(dv.spec) {
+        code.context = d.selection_contexts.recon_context;
+    }
+    let opp_energy_discard = st.is_opp_energy_discard_card_prompt(dv.spec);
+    if opp_energy_discard {
+        code.select_type = 4;
+    }
     let effect_ext = vis.prompt_effect_source.map_or(0, |r| r.ext_id);
+    let is_fetch_attach = d.overrides.energy_fetch_attach_ext_id >= 0
+        && effect_ext != 0
+        && effect_ext == d.overrides.energy_fetch_attach_ext_id;
+    let fetch_stage2 = is_fetch_attach
+        && prompt == PromptKind::VmChooseCardDef
+        && st.prompt_selection_bounds(dv.spec).is_some_and(|(_, _, sel, _)| sel >= 1);
+    let fetch_stage3 = is_fetch_attach
+        && prompt == PromptKind::VmChooseSlot
+        && !vis.own_revealed.is_empty();
+    let context_card_ext = if fetch_stage3 {
+        vis.own_revealed.first().map_or(0, |r| r.ext_id)
+    } else {
+        0
+    };
 
     // ---- F1b seen cards.
     let z = d.zone_codes;
     let mut cards: Vec<CardRow> = Vec::with_capacity(64);
-    let mut push_all = |list: &[VisibleCardRef], src, zone, owner, parent| {
-        for &r in list {
+    let push_all = |cards: &mut Vec<CardRow>,
+                    list: &[VisibleCardRef],
+                    src,
+                    zone,
+                    owner,
+                    parent| {
+        for (raw_i, &r) in list.iter().enumerate() {
             cards.push(CardRow {
                 r,
                 src,
                 zone,
                 owner,
                 parent,
+                count: 1,
+                raw_index: raw_i as i32,
             });
         }
     };
-    push_all(&vis.own_hand, CardSrc::OwnHand, z.hand, 0, None);
+    let push_grouped = |cards: &mut Vec<CardRow>,
+                        list: &[VisibleCardRef],
+                        src,
+                        zone,
+                        owner,
+                        parent| {
+        let start = cards.len();
+        for (raw_i, &r) in list.iter().enumerate() {
+            if let Some(existing) = cards[start..].iter_mut().find(|c| c.r.def_id == r.def_id) {
+                existing.count = existing.count.saturating_add(1);
+            } else {
+                cards.push(CardRow {
+                    r,
+                    src,
+                    zone,
+                    owner,
+                    parent,
+                    count: 1,
+                    raw_index: raw_i as i32,
+                });
+            }
+        }
+    };
+    push_grouped(&mut cards, &vis.own_hand, CardSrc::OwnHand, z.hand, 0, None);
     let look_owner = vis.revealed_deck_owner.map_or(0, rel);
-    push_all(&vis.own_revealed, CardSrc::OwnLooking, z.looking, look_owner, None);
+    let mut fetch_stage2_cards: Vec<VisibleCardRef> = Vec::new();
+    if fetch_stage2 {
+        for &choice in &dv.map.options {
+            let AdapterChoice::Native(Action::ChooseCardDef { def_id }) = choice else {
+                continue;
+            };
+            if fetch_stage2_cards.iter().any(|r| r.def_id == def_id) {
+                continue;
+            }
+            if let Some(&r) = vis.own_revealed.iter().find(|r| r.def_id == def_id) {
+                fetch_stage2_cards.push(r);
+            }
+        }
+    } else if fetch_stage3 {
+        // The held attachment card moves to F1a as a named deck row below.
+    } else if vis.revealed_deck_owner.is_some() {
+        // Active full deck search: emit one row per distinct offered card in option order.
+        let look_start = cards.len();
+        for &choice in &dv.map.options {
+            let AdapterChoice::Native(Action::ChooseCardDef { def_id }) = choice else {
+                continue;
+            };
+            if cards[look_start..].iter().any(|c| c.r.def_id == def_id) {
+                continue;
+            }
+            if let Some((raw_i, &r)) = vis
+                .own_revealed
+                .iter()
+                .enumerate()
+                .find(|(_, r)| r.def_id == def_id)
+            {
+                cards.push(CardRow {
+                    r,
+                    src: CardSrc::OwnLooking,
+                    zone: z.looking,
+                    owner: look_owner,
+                    parent: None,
+                    count: 1,
+                    raw_index: raw_i as i32,
+                });
+            }
+        }
+    } else {
+        push_all(&mut cards, &vis.own_revealed, CardSrc::OwnLooking, z.looking, look_owner, None);
+    }
     push_all(
+        &mut cards,
         &vis.group_selection,
         CardSrc::HeldSearchChoice,
         z.looking,
@@ -239,49 +358,55 @@ fn option_rows<'a>(
         .into_iter()
         .flatten()
     {
-        push_all(&[card], CardSrc::HeldSearchChoice, z.looking, 0, None);
+        push_all(&mut cards, &[card], CardSrc::HeldSearchChoice, z.looking, 0, None);
     }
     for seat in [viewer, viewer.opponent()] {
         for (_, _, group) in &vis.known_prize_groups[seat as usize] {
-            push_all(group, CardSrc::KnownPrize, z.prizes, rel(seat), None);
+            push_all(&mut cards, group, CardSrc::KnownPrize, z.prizes, rel(seat), None);
         }
         for &(_, card) in &vis.known_prizes[seat as usize] {
-            push_all(&[card], CardSrc::KnownPrize, z.prizes, rel(seat), None);
+            push_all(&mut cards, &[card], CardSrc::KnownPrize, z.prizes, rel(seat), None);
         }
     }
-    push_all(&vis.opp_revealed_hand, CardSrc::OppHand, z.hand, 1, None);
+    let emit_opp_hand = !vis.opp_revealed_hand.is_empty() && st.is_opp_hand_pick_prompt(dv.spec);
+    if emit_opp_hand {
+        push_all(&mut cards, &vis.opp_revealed_hand, CardSrc::OppHand, z.hand, 1, None);
+    }
     if let Some((r, owner)) = vis.stadium {
-        push_all(&[r], CardSrc::Stadium, z.stadium, rel(owner), None);
+        push_all(&mut cards, &[r], CardSrc::Stadium, z.stadium, rel(owner), None);
         if let Some(partner) = vis.stadium_partner {
-            push_all(&[partner], CardSrc::Stadium, z.stadium, rel(owner), None);
+            push_all(&mut cards, &[partner], CardSrc::Stadium, z.stadium, rel(owner), None);
         }
     }
     for (i, &(slot, body)) in bodies.iter().enumerate() {
         let owner = rel(prizeline_core::state::slot_owner(slot));
-        push_all(&body.under_evolutions, CardSrc::PreEvo(slot), z.attached, owner, Some(i));
-        push_all(&body.attached_energy, CardSrc::Energy(slot), z.attached, owner, Some(i));
-        push_all(&body.attached_tools, CardSrc::Tool(slot), z.attached, owner, Some(i));
+        push_all(&mut cards, &body.under_evolutions, CardSrc::PreEvo(slot), z.attached, owner, Some(i));
+        push_all(&mut cards, &body.attached_energy, CardSrc::Energy(slot), z.attached, owner, Some(i));
+        push_all(&mut cards, &body.attached_tools, CardSrc::Tool(slot), z.attached, owner, Some(i));
     }
-    push_all(&vis.own_discard, CardSrc::OwnDiscard, z.discard, 0, None);
-    push_all(&vis.opp_discard, CardSrc::OppDiscard, z.discard, 1, None);
-    push_all(&vis.own_lost, CardSrc::OwnLost, z.discard, 0, None);
-    push_all(&vis.opp_lost, CardSrc::OppLost, z.discard, 1, None);
+    push_grouped(&mut cards, &vis.own_discard, CardSrc::OwnDiscard, z.discard, 0, None);
+    push_grouped(&mut cards, &vis.opp_discard, CardSrc::OppDiscard, z.discard, 1, None);
+    push_all(&mut cards, &vis.own_lost, CardSrc::OwnLost, z.discard, 0, None);
+    push_all(&mut cards, &vis.opp_lost, CardSrc::OppLost, z.discard, 1, None);
 
     // ---- F1a anonymous hidden-zone counts (cards already emitted elsewhere excluded).
-    let opp_hand_anon = vis.opp_hand_len.saturating_sub(vis.opp_revealed_hand.len() as u8);
+    let opp_hand_emitted = if emit_opp_hand { vis.opp_revealed_hand.len() as u8 } else { 0 };
+    let opp_hand_anon = vis.opp_hand_len.saturating_sub(opp_hand_emitted);
     let known_prize_count = |seat: Seat| {
         let i = seat as usize;
         (vis.known_prizes[i].len() + vis.known_prize_groups[i].iter().map(|g| g.2.len()).sum::<usize>()) as u8
     };
+    let own_deck_named = vis.own_deck_known_top.len()
+        + if fetch_stage2 { fetch_stage2_cards.len() } else { 0 };
     let hidden = [
-        (z.deck, 0, vis.own_deck_len.saturating_sub(vis.own_deck_known_top.len() as u8)),
+        (z.deck, 0, vis.own_deck_len.saturating_sub(own_deck_named as u8)),
         (z.prizes, 0, vis.own_prizes_len - known_prize_count(viewer)),
         (z.hand, 1, opp_hand_anon),
         (z.deck, 1, vis.opp_deck_len.saturating_sub(vis.opp_deck_known_top.len() as u8)),
         (z.prizes, 1, vis.opp_prizes_len - known_prize_count(viewer.opponent())),
     ];
     let pending_len = vis.own_pending_top.len();
-    let known_top: Vec<KnownTop> = vis
+    let mut known_top: Vec<KnownTop> = vis
         .own_pending_top
         .iter()
         .enumerate()
@@ -303,6 +428,24 @@ fn option_rows<'a>(
                 }),
         )
         .collect();
+    let fetch_f1a_start = hidden.len() + known_top.len();
+    if fetch_stage2 {
+        for r in &fetch_stage2_cards {
+            known_top.push(KnownTop {
+                ext_id: r.ext_id,
+                owner: 0,
+                position: 0,
+            });
+        }
+    } else if fetch_stage3
+        && let Some(&r) = vis.own_revealed.first()
+    {
+        known_top.push(KnownTop {
+            ext_id: r.ext_id,
+            owner: 0,
+            position: 0,
+        });
+    }
     // ---- F4 options.
     let own_act = active_slot(viewer);
     let body_ref = |slot| board_row(&slot_row, slot);
@@ -332,7 +475,7 @@ fn option_rows<'a>(
         let row = match choice {
             AdapterChoice::VirtualRetreat => F4Row {
                 ty: t.retreat,
-                area: a.active,
+                area: 0,
                 src: body_ref(own_act),
                 ..F4Row::default()
             },
@@ -345,7 +488,7 @@ fn option_rows<'a>(
                 },
                 Action::PlayBasicToBench { def_id } | Action::PlayTrainer { def_id } => F4Row {
                     ty: t.play,
-                    area: a.hand,
+                    area: 0,
                     src: hand_card(def_id),
                     ..F4Row::default()
                 },
@@ -385,7 +528,7 @@ fn option_rows<'a>(
                 },
                 Action::Retreat { bench_slot } => F4Row {
                     ty: t.retreat,
-                    area: a.bench,
+                    area: 0,
                     src: body_ref(own_act),
                     tgt: body_ref(bench_slot as usize),
                     ..F4Row::default()
@@ -403,7 +546,7 @@ fn option_rows<'a>(
                         });
                     F4Row {
                         ty: t.attack,
-                        area: a.active,
+                        area: 0,
                         src: body_ref(own_act),
                         attack_id,
                         ..F4Row::default()
@@ -481,6 +624,7 @@ fn option_rows<'a>(
                         PromptKind::ChooseRetreatEnergy | PromptKind::ChooseOpponentEnergyCard => {
                             &[&on_host]
                         }
+                        _ if emit_opp_hand => &[&|s| s == CardSrc::OppHand],
                         _ => &[
                             &on_host,
                             &looking,
@@ -492,23 +636,53 @@ fn option_rows<'a>(
                             &|s| s == CardSrc::OppHand,
                         ],
                     };
-                    let src = preds
-                        .iter()
-                        .find_map(|p| card_ref(&|c| c.r.def_id == def_id && p(c.src)));
-                    let (ty, area) = match src.map(|r| cards[r.idx].src) {
-                        Some(CardSrc::Energy(_)) => (t.energy_card, a.energy),
-                        Some(CardSrc::Tool(_)) => (t.tool_card, a.tool),
-                        Some(CardSrc::OwnHand | CardSrc::OppHand) => (t.card, a.hand),
-                        Some(CardSrc::OwnDiscard | CardSrc::OppDiscard) => (t.card, a.trash),
-                        Some(CardSrc::OwnLooking) | None => (t.card, a.deck),
-                        Some(_) => (t.card, a.trash),
-                    };
-                    F4Row {
-                        ty,
-                        area,
-                        src,
-                        tgt: fixed_destination,
-                        ..F4Row::default()
+                    if fetch_stage2 {
+                        let f1a_idx = fetch_stage2_cards
+                            .iter()
+                            .position(|r| r.def_id == def_id)
+                            .map(|k| RowRef {
+                                fam: Family::F1a,
+                                idx: fetch_f1a_start + k,
+                            });
+                        F4Row {
+                            ty: t.card,
+                            area: a.deck,
+                            src: f1a_idx,
+                            ..F4Row::default()
+                        }
+                    } else {
+                        let src = preds
+                            .iter()
+                            .find_map(|p| card_ref(&|c| c.r.def_id == def_id && p(c.src)));
+                        if prompt == PromptKind::ChooseRetreatEnergy || opp_energy_discard {
+                            F4Row {
+                                ty: t.energy,
+                                area: host_slot.map_or(0, slot_area),
+                                src: host_slot.and_then(body_ref),
+                                tgt: src,
+                                count: Some(1),
+                                ..F4Row::default()
+                            }
+                        } else {
+                            let (ty, area) = match src.map(|r| cards[r.idx].src) {
+                                Some(CardSrc::Energy(_)) => (t.energy_card, a.energy),
+                                Some(CardSrc::Tool(_)) => (t.tool_card, a.tool),
+                                Some(CardSrc::OwnHand | CardSrc::OppHand) => (t.card, a.hand),
+                                Some(CardSrc::OwnDiscard | CardSrc::OppDiscard) => (t.card, a.trash),
+                                Some(CardSrc::OwnLooking | CardSrc::HeldSearchChoice) => {
+                                    (t.card, a.looking)
+                                }
+                                None => (t.card, a.deck),
+                                Some(_) => (t.card, a.trash),
+                            };
+                            F4Row {
+                                ty,
+                                area,
+                                src,
+                                tgt: fixed_destination,
+                                ..F4Row::default()
+                            }
+                        }
                     }
                 }
                 Action::ChooseCount { count } if prompt == PromptKind::VmConfirmTrigger => F4Row {
@@ -553,6 +727,7 @@ fn option_rows<'a>(
         known_top,
         code,
         effect_ext,
+        context_card_ext,
         f4,
         slot_row,
     }
@@ -588,27 +763,54 @@ pub(crate) fn legal_options(
     rows.f4
         .iter()
         .map(|r| {
-            let mut target = r.tgt.map(|t| body(t.idx));
-            let index = match r.src {
-                Some(RowRef {
-                    fam: Family::F1b,
-                    idx,
-                }) => {
+            let mut target = r.tgt.filter(|t| t.fam == Family::F2).map(|t| body(t.idx));
+            let index = match (r.src, r.tgt) {
+                (
+                    Some(RowRef { fam: Family::F2, idx: host }),
+                    Some(RowRef { fam: Family::F1b, idx: card }),
+                ) => {
+                    target = Some(body(host));
+                    rows.cards[card].raw_index
+                }
+                (
+                    Some(RowRef {
+                        fam: Family::F1b,
+                        idx,
+                    }),
+                    _,
+                ) => {
                     let card = &rows.cards[idx];
                     target = target.or_else(|| card.parent.map(body));
-                    rows.cards[..idx]
-                        .iter()
-                        .filter(|c| c.src == card.src)
-                        .count() as i32
+                    card.raw_index
                 }
-                Some(RowRef {
-                    fam: Family::F2,
-                    idx,
-                }) => body(idx).1,
+                (
+                    Some(RowRef {
+                        fam: Family::F2,
+                        idx,
+                    }),
+                    _,
+                ) => body(idx).1,
+                (
+                    Some(RowRef {
+                        fam: Family::F1a,
+                        idx,
+                    }),
+                    _,
+                ) => r
+                    .ordinal
+                    .unwrap_or_else(|| idx.saturating_sub(rows.hidden.len()) as i32),
                 _ => r.ordinal.or(r.number).unwrap_or(0),
             };
             let (in_play_area, in_play_index) = target.unwrap_or((-1, -1));
-            let area = if r.src.is_some() { r.area } else { -1 };
+            let area = if r.ty == d.f4_types.play {
+                d.area_codes.hand
+            } else if r.ty == d.f4_types.attack {
+                d.area_codes.active
+            } else if r.src.is_some() {
+                r.area
+            } else {
+                -1
+            };
             let area = if r.ty == d.f4_types.retreat { -1 } else { area };
             let index = if area == -1 && r.number.is_none() {
                 -1
@@ -661,6 +863,7 @@ pub(crate) fn encode_decision(
         known_top,
         code,
         effect_ext,
+        context_card_ext,
         mut f4,
         slot_row,
     } = option_rows(d, vocab, dv, &vis);
@@ -719,7 +922,7 @@ pub(crate) fn encode_decision(
         (tk.prize_race, 0),
         (tk.turn_state, 0),
         (tk.selection, 0),
-        (tk.opponent_summary, 1),
+        (tk.opponent_summary, 0),
         (tk.player_state, 0),
         (tk.player_state, 1),
         (tk.turn_history, 0),
@@ -779,8 +982,15 @@ pub(crate) fn encode_decision(
         w.set(i, S::F2HasRuleBox, b(meta.rule_box));
         w.set(i, S::F2IsTera, b(meta.tera));
         w.set(i, S::F2AbilityUsed, b(body.ability_used_mask != 0));
+        let has_ability = def.ability.is_some()
+            || def.trigger.is_some()
+            || def.passive != prizeline_core::PassiveEffect::None
+            || def.second_passive.is_some()
+            || def.hand_bench_condition.is_some();
+        w.set(i, S::F2AbilityPresent, b(has_ability));
         w.set(i, S::F2EnteredThisTurn, b(body.turn_entered == st.turn()));
         w.set(i, S::F2HasTool, b(!body.attached_tools.is_empty()));
+        w.set(i, S::F2ToolCount, body.attached_tools.len() as f64);
         w.set(i, S::F2EvolutionDepth, body.under_evolutions.len() as f64);
         // Effective HP: printed HP plus Tool / Stadium modifiers in play.
         let max_hp = f64::from(st.effective_hp(spec, slot));
@@ -842,7 +1052,7 @@ pub(crate) fn encode_decision(
         w.set(i, S::F1bParentRow, abs(c.parent.map(|idx| RowRef { fam: Family::F2, idx })));
         w.set(i, S::F1bZone, f64::from(c.zone));
         w.set(i, S::F1bOwner, f64::from(c.owner));
-        w.set(i, S::F1bMultiplicity, 1.0);
+        w.set(i, S::F1bMultiplicity, f64::from(c.count));
         w.set(i, S::F1bEvidenceBacked, 1.0);
         w.set(i, S::F1bSupertype, f64::from(meta.supertype));
         w.set(i, S::F1bTrainerKind, f64::from(meta.trainer_kind));
@@ -875,13 +1085,14 @@ pub(crate) fn encode_decision(
             let local = slot.checked_sub(active_slot(st.allocation_owner(spec)?))?;
             counts.get(local).copied()
         });
-        w.set(i, S::F4MaskCount, b(selected.is_some()));
+        let opt_count = selected.map(i32::from).or(r.count);
+        w.set(i, S::F4MaskCount, b(opt_count.is_some()));
         w.set(i, S::F4MaskNumber, b(r.number.is_some()));
-        w.set(i, S::F4MaskOrdinal, b(r.ordinal.is_some()));
+        w.set(i, S::F4MaskOrdinal, 1.0);
         w.set(i, S::F4Selected, b(selected.is_some_and(|n| n > 0)));
-        w.set(i, S::F4Count, f64::from(selected.unwrap_or(1)));
+        w.set(i, S::F4Count, f64::from(opt_count.unwrap_or(0)));
         w.set(i, S::F4Number, f64::from(r.number.unwrap_or(0)));
-        w.set(i, S::F4OptionOrdinal, f64::from(r.ordinal.unwrap_or(0)));
+        w.set(i, S::F4OptionOrdinal, f64::from(r.ordinal.unwrap_or(i as i32)));
         // Every emitted option is legal by construction.
         w.put(ArrayId::F4Int8, i, eligible, 1.0);
     }
@@ -904,11 +1115,11 @@ pub(crate) fn encode_decision(
         select_type: code.select_type,
         context: code.context,
         effect: effect_ext,
-        card: 0,
+        card: context_card_ext,
         valid_type: true,
         valid_context: true,
         valid_effect: effect_ext != 0,
-        valid_card: false,
+        valid_card: context_card_ext != 0,
         remain_damage: remain.map_or(0, i32::from),
         valid_remain_damage: remain.is_some(),
     };
@@ -927,11 +1138,54 @@ pub(crate) fn encode_decision(
     w.set(r, S::ReadoutDecisionIndex, f64::from(dv.dec_idx));
     // PRIZE_RACE.
     let r = 1;
+    let board_prize_stats = |seat: Seat| -> (f64, f64) {
+        let mut total_prize = 0u32;
+        let mut n_creatures = 0u32;
+        let mut n_single = 0u32;
+        for &(slot, body) in &bodies {
+            if prizeline_core::state::slot_owner(slot) != seat {
+                continue;
+            }
+            if let Some(root) = body.root {
+                let pv = u32::from(vocab.meta(root.def_id).prize_value);
+                total_prize += pv;
+                n_creatures += 1;
+                if pv == 1 {
+                    n_single += 1;
+                }
+            }
+        }
+        let frac = if n_creatures > 0 {
+            f64::from(n_single) / f64::from(n_creatures)
+        } else {
+            0.0
+        };
+        (f64::from(total_prize), frac)
+    };
+    let (own_bpv, own_1pf) = board_prize_stats(viewer);
+    let (opp_bpv, opp_1pf) = board_prize_stats(opp);
+    let starting_prizes = spec.format.prizes_per_seat;
     w.set(r, S::OwnPrizesLeft, f64::from(vis.own_prizes_len));
     w.set(r, S::OppPrizesLeft, f64::from(vis.opp_prizes_len));
+    w.set(r, S::OwnPrizesTaken, f64::from(starting_prizes.saturating_sub(vis.own_prizes_len)));
+    w.set(r, S::OppPrizesTaken, f64::from(starting_prizes.saturating_sub(vis.opp_prizes_len)));
+    w.set(r, S::OwnBoardPrizeValue, own_bpv);
+    w.set(r, S::OppBoardPrizeValue, opp_bpv);
+    w.set(r, S::OwnSinglePrizeFrac, own_1pf);
+    w.set(r, S::OppSinglePrizeFrac, opp_1pf);
     // TURN_STATE.
     let r = 2;
     w.set(r, S::TurnNumber, f64::from(st.turn()));
+    w.set(r, S::TurnFirstPlayer, b(st.first_seat() == viewer));
+    w.set(r, S::TurnOwnBenchCount, bench_count(viewer));
+    w.set(r, S::TurnOppBenchCount, bench_count(opp));
+    w.set(
+        r,
+        S::TurnOwnDeckSize,
+        (usize::from(vis.own_deck_len) + plan.moved_look_count) as f64,
+    );
+    w.set(r, S::TurnOwnHandSize, vis.own_hand.len() as f64);
+    w.set(r, S::TurnOwnDiscardSize, vis.own_discard.len() as f64);
     w.set(r, S::EnergyAttachedThisTurn, b(flags & SEAT_FLAG_ENERGY_ATTACHED != 0));
     w.set(r, S::SupporterPlayedThisTurn, b(flags & SEAT_FLAG_SUPPORTER_PLAYED != 0));
     w.set(r, S::RetreatedThisTurn, b(flags & SEAT_FLAG_RETREATED != 0));
@@ -945,6 +1199,7 @@ pub(crate) fn encode_decision(
     for (field, v, valid) in [
         (S::SelectType, sel.select_type, sel.valid_type),
         (S::SelectContext, sel.context, sel.valid_context),
+        (S::SelectContextCard, sel.card, sel.valid_card),
         (S::SelectEffectExtId, sel.effect, sel.valid_effect),
         (S::RemainDamageCounter, sel.remain_damage, sel.valid_remain_damage),
     ] {
@@ -953,15 +1208,39 @@ pub(crate) fn encode_decision(
             w.set(r, field, f64::from(v));
         }
     }
-    w.set(r, S::SelectMin, b(!dv.map.can_submit()));
-    w.set(r, S::SelectMax, 1.0);
-    w.set(r, S::SelectOptionCount, dv.map.option_count() as f64);
+    let (sel_min, sel_max, sel_selected, sel_ordered) = st
+        .prompt_selection_bounds(spec)
+        .unwrap_or((u8::from(!dv.map.can_submit()), 1, 0, false));
+    let looking_count = plan
+        .seen
+        .iter()
+        .filter(|&&k| cards[k].zone == z.looking && cards[k].owner == 0)
+        .count();
+    w.set(r, S::SelectMin, f64::from(sel_min));
+    w.set(r, S::SelectMax, f64::from(sel_max));
+    w.set(r, S::SelectOptionCount, dv.map.options.len() as f64);
+    w.set(r, S::SelectSelectedCount, f64::from(sel_selected));
+    w.set(r, S::SelectMinRemaining, f64::from(sel_min.saturating_sub(sel_selected)));
+    w.set(r, S::SelectMaxRemaining, f64::from(sel_max.saturating_sub(sel_selected)));
+    w.set(r, S::SelectOrdered, b(sel_ordered));
+    w.set(r, S::SelectLookingCount, looking_count as f64);
     // OPPONENT_SUMMARY.
     let r = 4;
     w.set(r, S::OppHandCount, f64::from(vis.opp_hand_len));
     w.set(r, S::OppDeckCount, f64::from(vis.opp_deck_len));
     w.set(r, S::OppDiscardCount, vis.opp_discard.len() as f64);
     w.set(r, S::OppBenchCount, bench_count(opp));
+    w.set(r, S::OppSummaryPrizesLeft, f64::from(vis.opp_prizes_len));
+    w.set(
+        r,
+        S::OppUnseen,
+        f64::from(
+            u16::from(vis.opp_hand_len)
+                + u16::from(vis.opp_deck_len)
+                + u16::from(vis.opp_prizes_len),
+        ),
+    );
+    w.set(r, S::OppListKnown, 0.0);
     // PLAYER_STATE x2.
     let ps = [
         (
@@ -1051,14 +1330,14 @@ pub(crate) fn encode_decision(
         };
         let mut sel = sel;
         (sel.select_type, sel.valid_type) =
-            w.read_field(SELECTION_ROW, S::SelectType, (sel.select_type, sel.valid_type));
+            w.preserve_unless_zeroed(SELECTION_ROW, S::SelectType, (sel.select_type, sel.valid_type));
         (sel.context, sel.valid_context) =
-            w.read_field(SELECTION_ROW, S::SelectContext, (sel.context, sel.valid_context));
+            w.preserve_unless_zeroed(SELECTION_ROW, S::SelectContext, (sel.context, sel.valid_context));
         (sel.card, sel.valid_card) =
-            w.read_field(SELECTION_ROW, S::SelectContextCard, (sel.card, sel.valid_card));
+            w.preserve_unless_zeroed(SELECTION_ROW, S::SelectContextCard, (sel.card, sel.valid_card));
         (sel.effect, sel.valid_effect) =
-            w.read_field(SELECTION_ROW, S::SelectEffectExtId, (sel.effect, sel.valid_effect));
-        (sel.remain_damage, sel.valid_remain_damage) = w.read_field(
+            w.preserve_unless_zeroed(SELECTION_ROW, S::SelectEffectExtId, (sel.effect, sel.valid_effect));
+        (sel.remain_damage, sel.valid_remain_damage) = w.preserve_unless_zeroed(
             SELECTION_ROW,
             S::RemainDamageCounter,
             (sel.remain_damage, sel.valid_remain_damage),

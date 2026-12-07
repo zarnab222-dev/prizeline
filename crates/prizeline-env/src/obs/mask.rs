@@ -266,11 +266,14 @@ pub(super) struct RowPlan {
     pub(super) hidden: Vec<HiddenRow>,
     /// Emitted F1b rows, as native card-row indices.
     pub(super) seen: Vec<usize>,
-    /// Emitted F1a index of each native bucket. A dropped bucket resolves to
-    /// the last kept row before it, or `-1` (the row preceding F1a) if none.
-    pub(super) hidden_at: [i64; 5],
+    /// Emitted F1a index of each native hidden row (the five buckets followed
+    /// by any named rows). A dropped bucket resolves to the last kept row
+    /// before it, or `-1` (the row preceding F1a) if none.
+    pub(super) hidden_at: Vec<i64>,
     /// Emitted `(family, index)` of each native card row.
     pub(super) seen_at: Vec<(Family, usize)>,
+    /// Number of viewer `ZONE_LOOKING` rows moved from F1b to F1a by `top_look`.
+    pub(super) moved_look_count: usize,
 }
 
 impl RowPlan {
@@ -306,8 +309,9 @@ impl RowPlan {
                 .chain(known.iter().map(|k| HiddenRow::known_top(k, deck_zone)))
                 .collect(),
             seen: (0..n_cards).collect(),
-            hidden_at: [0, 1, 2, 3, 4],
+            hidden_at: (0..(hidden.len() + known.len()) as i64).collect(),
             seen_at: (0..n_cards).map(|i| (Family::F1b, i)).collect(),
+            moved_look_count: 0,
         }
     }
 
@@ -323,10 +327,11 @@ impl RowPlan {
         deck_zone: i32,
     ) -> Self {
         let mut plan = Self {
-            hidden: Vec::with_capacity(hidden.len() + card_ext.len()),
+            hidden: Vec::with_capacity(hidden.len() + known.len() + card_ext.len()),
             seen: Vec::with_capacity(card_ext.len()),
-            hidden_at: [-1; 5],
+            hidden_at: Vec::with_capacity(hidden.len() + known.len()),
             seen_at: Vec::with_capacity(card_ext.len()),
+            moved_look_count: 0,
         };
         for (i, &(zone, owner, count)) in hidden.iter().enumerate() {
             if count > 0 {
@@ -340,9 +345,12 @@ impl RowPlan {
                     deck_pos: 0,
                 });
             }
-            plan.hidden_at[i] = plan.hidden.len() as i64 - 1;
+            plan.hidden_at.push(plan.hidden.len() as i64 - 1);
         }
-        plan.hidden.extend(known.iter().map(|k| HiddenRow::known_top(k, deck_zone)));
+        for k in known {
+            plan.hidden_at.push(plan.hidden.len() as i64);
+            plan.hidden.push(HiddenRow::known_top(k, deck_zone));
+        }
         for (i, (&ext_id, &named)) in card_ext.iter().zip(to_deck).enumerate() {
             if named {
                 plan.seen_at.push((Family::F1a, plan.hidden.len()));
@@ -355,6 +363,7 @@ impl RowPlan {
                     evidence: true,
                     deck_pos: 0,
                 });
+                plan.moved_look_count += 1;
             } else {
                 plan.seen_at.push((Family::F1b, plan.seen.len()));
                 plan.seen.push(i);
@@ -390,6 +399,30 @@ pub(super) fn snapshot_plan(
     if top_look {
         for r in f4.iter_mut() {
             if r.src.as_ref().is_some_and(offered) {
+                r.area = d.area_codes.deck;
+            }
+        }
+    }
+    let fetch_ov = d.overrides.energy_fetch_attach_ext_id;
+    if code.context == d.selection_contexts.attach_target
+        && fetch_ov >= 0
+        && effect_ext != 0
+        && effect_ext == fetch_ov
+        && !known.is_empty()
+    {
+        // Attach-target stage of energy-fetch-and-attach: rewrite board-target
+        // card options into attach options referencing the named deck card row.
+        let attach_ref = RowRef {
+            fam: Family::F1a,
+            idx: hidden.len() + known.len() - 1,
+        };
+        for r in f4.iter_mut() {
+            if r.ty == d.f4_types.card
+                && (r.area == d.area_codes.active || r.area == d.area_codes.bench)
+            {
+                r.tgt = r.src;
+                r.src = Some(attach_ref);
+                r.ty = d.f4_types.attach;
                 r.area = d.area_codes.deck;
             }
         }

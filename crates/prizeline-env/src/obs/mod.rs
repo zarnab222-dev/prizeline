@@ -167,6 +167,6 @@ impl ObsPacker {
 
     /// Placement `(array, col)` of a semantic field, if mapped.
     pub fn field(&self, f: crate::schema::SemanticField) -> Option<(ArrayId, usize)> {
-        self.schema.lookup[f as usize].map(|(a, c, _)| (a, c as usize))
+        self.schema.lookup[f as usize].map(|(a, c, _, _)| (a, c as usize))
     }
 }

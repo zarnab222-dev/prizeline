@@ -139,6 +139,21 @@ fn malformed_schema_and_buffers() {
     field.array_id = 0;
     schema.field_slots_ptr = &field;
     assert_eq!(decode(&schema), 0);
+    // Scaled schema constructor validates count, finiteness, and positivity without changing slot stride.
+    let decode_scaled = |s: &PrizelineSchemaDescriptorC, ptr: *const f32, n: u32| unsafe {
+        boundary(|g| config::schema_with_scales(g, s, ptr, n).map(|_| ()))
+    };
+    let good = [0.5f32];
+    let bad_zero = [0.0f32];
+    let bad_neg = [-1.0f32];
+    let bad_nan = [f32::NAN];
+    let two = [1.0f32, 0.5f32];
+    assert_eq!(decode_scaled(&schema, good.as_ptr(), 1), 0);
+    assert_eq!(decode_scaled(&schema, null(), 0), 0);
+    assert_eq!(decode_scaled(&schema, two.as_ptr(), 2), -1);
+    assert_eq!(decode_scaled(&schema, bad_zero.as_ptr(), 1), -1);
+    assert_eq!(decode_scaled(&schema, bad_neg.as_ptr(), 1), -1);
+    assert_eq!(decode_scaled(&schema, bad_nan.as_ptr(), 1), -1);
     let mut zero = PrizelineStaticZeroGroupC {
         token_filter: -1,
         ..Default::default()

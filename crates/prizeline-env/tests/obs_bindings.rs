@@ -6,10 +6,10 @@ mod common;
 
 use common::{Game, card};
 use prizeline_core::{
-    AbilityDef, Action, AttackEffect, CardDefId, CardFilter, CompiledProgram, Condition, Instr,
-    MAX_BOARD_SLOTS, MAX_CARDS, MatchSpec, MatchState, PassiveEffect, Phase, PickDest, PickZone,
-    ProgramId, PromptKind, RelSeat, Seat, SettledBoardSlot, SettledMainSnapshot, SimpleEffect,
-    StepOutcome, TriggerDef, TriggerKind,
+    AbilityDef, Action, AttackEffect, CardDef, CardDefId, CardFilter, CompiledProgram, Condition,
+    Element, Instr, MAX_BOARD_SLOTS, MAX_CARDS, MatchSpec, MatchState, PassiveEffect, Phase,
+    PickDest, PickZone, ProgramId, PromptKind, RelSeat, Seat, SettledBoardSlot,
+    SettledMainSnapshot, SimpleEffect, StepOutcome, TriggerDef, TriggerKind,
 };
 use prizeline_env::fixtures::{
     FX_BASIC_DRAWER, FX_BASIC_FIRE, FX_BASIC_WATER, FX_FIRE_ENERGY, FX_ITEM_COIN_DISCARD,
@@ -430,12 +430,19 @@ fn f4_confirm_trigger_uses_yes_no_types_and_reports_effect_source() {
         f64::from(card(FX_BASIC_DRAWER).1)
     );
     assert_eq!(valid(&p, &o, S::SelectEffectExtId, sel), 1.0);
-    // The native row names no context card. The served mask names the effect
-    // source as both card and effect and hides this entity prompt's context.
+    // VmConfirmTrigger is a yes/no text prompt (`select_type = 9`): native keeps
+    // `SelectEffectExtId` + `SelectContext` and leaves `SelectContextCard` unset.
+    assert_eq!(cell(&p, &o, S::SelectType, sel), 9.0);
     assert_eq!(cell(&p, &o, S::SelectContextCard, sel), 0.0);
     assert_eq!(valid(&p, &o, S::SelectContextCard, sel), 0.0);
     assert_eq!(valid(&p, &o, S::SelectContext, sel), 1.0);
-    let p = packer(&pool, ObsMode::ServedLiveMasked(LiveMaskConfig::default()));
+    // Under ServedLiveMasked, `text_context_masks` either keeps the (card, effect)
+    // pair and hides context (`draw0 < p0`), or drops (card, effect) and keeps context.
+    let pair_cfg = LiveMaskConfig {
+        text_context_masks: [(1, 1), (1, 1), (0, 1)],
+        ..LiveMaskConfig::default()
+    };
+    let p = packer(&pool, ObsMode::ServedLiveMasked(pair_cfg));
     let o = encode(&p, &spec, &st, &ext);
     for field in [S::SelectContextCard, S::SelectEffectExtId] {
         assert_eq!(cell(&p, &o, field, sel), f64::from(card(FX_BASIC_DRAWER).1), "{field:?}");
@@ -443,6 +450,17 @@ fn f4_confirm_trigger_uses_yes_no_types_and_reports_effect_source() {
     }
     assert_eq!(cell(&p, &o, S::SelectContext, sel), 0.0);
     assert_eq!(valid(&p, &o, S::SelectContext, sel), 0.0);
+    let ctx_cfg = LiveMaskConfig {
+        text_context_masks: [(0, 1), (1, 1), (0, 1)],
+        ..LiveMaskConfig::default()
+    };
+    let p = packer(&pool, ObsMode::ServedLiveMasked(ctx_cfg));
+    let o = encode(&p, &spec, &st, &ext);
+    for field in [S::SelectContextCard, S::SelectEffectExtId] {
+        assert_eq!(cell(&p, &o, field, sel), 0.0, "{field:?}");
+        assert_eq!(valid(&p, &o, field, sel), 0.0, "{field:?}");
+    }
+    assert_eq!(valid(&p, &o, S::SelectContext, sel), 1.0);
 }
 
 #[test]
@@ -566,7 +584,7 @@ fn f1a_counts_exclude_emitted_cards_and_looking_rows_carry_owner() {
                     vis.opp_hand_len as usize,
                     "opp hand double-counted"
                 );
-                revealed_hand_seen += usize::from(opp_hand_rows > 0);
+                revealed_hand_seen += usize::from(!vis.opp_revealed_hand.is_empty());
                 let want_owner = vis
                     .revealed_deck_owner
                     .map_or(0.0, |s| f64::from(u8::from(s != viewer)));
@@ -736,5 +754,373 @@ fn guess_rows_include_intentional_miss_and_only_announce_species() {
     for seed in 0..8 {
         let sampled = st.clone_with_permuted_hidden(&spec, Seat::P1, seed);
         assert_eq!(obs, encode(&p, &spec, &sampled, &ext));
+    }
+}
+
+#[test]
+fn round1_audit_regressions_retreat_fetch_opphand_scaled_and_micro_prizes() {
+    use prizeline_core::FormatConfig;
+    use prizeline_env::fixtures::{FX_ITEM_SEARCH, FX_SUPPORTER_REFRESH};
+
+    // P1 #2: ChooseRetreatEnergy with more hand rows than bodies never panics in legal_options
+    // and distinguishes attached energy choices.
+    {
+        let mut pool = synthetic_card_pool();
+        pool.card_defs[FX_BASIC_FIRE.0 as usize].retreat_cost = 1;
+        let (d0, d1) = (deck_fire(), deck_water());
+        let decks = match_decks(&d0, &d1);
+        let (mut r0, mut r1) = (d0, d1);
+        let take = |v: &mut Vec<u16>, d: CardDefId| -> Ref {
+            let i = v.iter().position(|&x| x == d.0).unwrap();
+            v.remove(i);
+            card(d)
+        };
+        let a0 = take(&mut r0, FX_BASIC_FIRE);
+        let e0 = [take(&mut r0, FX_FIRE_ENERGY), take(&mut r0, FX_WATER_ENERGY)];
+        let b0 = take(&mut r0, FX_BASIC_DRAWER);
+        let hand0 = [
+            take(&mut r0, FX_BASIC_FIRE),
+            take(&mut r0, FX_ITEM_SEARCH),
+            take(&mut r0, FX_ITEM_COIN_DISCARD),
+            take(&mut r0, FX_SUPPORTER_REFRESH),
+        ];
+        let a1 = take(&mut r1, FX_BASIC_WATER);
+        let r0: Vec<Ref> = r0.into_iter().map(|d| card(CardDefId(d))).collect();
+        let r1: Vec<Ref> = r1.into_iter().map(|d| card(CardDefId(d))).collect();
+        let mut slots = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        slots[0] = SettledBoardSlot { root: Some(a0), attached_energy: &e0, turn_entered: 1, ..Default::default() };
+        slots[1] = SettledBoardSlot { root: Some(b0), turn_entered: 1, ..Default::default() };
+        slots[9] = SettledBoardSlot { root: Some(a1), turn_entered: 1, ..Default::default() };
+        let snap = SettledMainSnapshot {
+            run_seed: 9,
+            episode_id: 0,
+            turn: 3,
+            first_seat: Seat::P0,
+            active_seat: Seat::P0,
+            flags: [0, 0],
+            bench_limit: [5, 5],
+            ability_group_used: [0, 0],
+            effects: &[],
+            stadium: None,
+            stadium_partner: None,
+            second_attack_only: false,
+            board_slots: &slots,
+            hand: [&hand0, &r1[..6]],
+            discard: [&[], &[]],
+            lost: [&[], &[]],
+            deck: [&r0[6..], &r1[12..]],
+            prizes: [&r0[..6], &r1[6..12]],
+        };
+        let mut vocab = VocabRemap::identity(&pool.card_defs);
+        vocab.card_def_to_ext = synthetic_vocab().card_def_to_ext;
+        let mut sp = prizeline_env::SearchPool::new(
+            pool,
+            SchemaDescriptor::reference_v4(),
+            vocab,
+            ActionAdapter::NativeDirect,
+            ObsMode::NativePlayerView,
+        )
+        .unwrap();
+        let root = sp.begin_live_main(1, &decks, &snap).unwrap();
+        let col = sp
+            .get_legal_actions(root)
+            .unwrap()
+            .options
+            .iter()
+            .position(|&c| c == prizeline_env::AdapterChoice::Native(Action::Retreat { bench_slot: 1 }))
+            .unwrap() as i32;
+        let mut out = common::buffers(1, common::BIG_CAPS, false);
+        let recs = sp.step_many(&[root], &[col], &[false], &[1], Some(&mut out.view())).unwrap();
+        let opts = sp.legal_options(recs[0].child_id).unwrap();
+        assert_eq!(opts.len(), 2);
+        assert_ne!(opts[0].index, opts[1].index, "distinct retreat energies must have distinct indices");
+    }
+
+    // P1 #3 & #6: fetch-attach stage 2 deducts named F1a rows from own-deck bucket and gives
+    // distinct legal_options indices.
+    {
+        let mut pool = synthetic_card_pool();
+        let pid = ProgramId(pool.programs.len() as u16);
+        pool.programs.push(CompiledProgram::from_instrs(
+            vec![Condition::DeckNonEmpty(RelSeat::Actor)],
+            vec![
+                Instr::PickFromZone {
+                    zone_owner: RelSeat::Actor,
+                    src: PickZone::Deck,
+                    filter: CardFilter::BasicEnergy,
+                    min: 0,
+                    max: 2,
+                    distinct_elements: true,
+                    dest: PickDest::SplitHandAndAttach,
+                    reveal_public: true,
+                },
+                Instr::Halt,
+            ],
+        ));
+        pool.card_defs[FX_ITEM_COIN_DISCARD.0 as usize].trainer_effect = None;
+        pool.card_defs[FX_ITEM_COIN_DISCARD.0 as usize].trainer_program = Some(pid);
+        let layout = Layout {
+            slots: vec![
+                (0, FX_BASIC_FIRE, vec![], vec![], 0),
+                (9, FX_BASIC_WATER, vec![], vec![], 0),
+            ],
+            stadium: None,
+            hand0: vec![FX_ITEM_COIN_DISCARD],
+        };
+        let (spec, mut st, ext) = world(&pool, &layout);
+        // Ensure both fire and water energy exist in deck, then advance to stage 2 (pick 1st energy).
+        let out = st.apply_action(&spec, Action::PlayTrainer { def_id: FX_ITEM_COIN_DISCARD }).unwrap();
+        settle(&spec, &mut st, out);
+        let first_e = st
+            .legal_actions(&spec)
+            .as_slice()
+            .iter()
+            .find_map(|a| match *a {
+                Action::ChooseCardDef { def_id } => Some(def_id),
+                _ => None,
+            })
+            .expect("energy option");
+        let out = st.apply_action(&spec, Action::ChooseCardDef { def_id: first_e }).unwrap();
+        settle(&spec, &mut st, out);
+        assert_eq!(st.prompt_kind(), PromptKind::VmChooseCardDef);
+        let mut desc = SchemaDescriptor::reference_v4();
+        desc.overrides.energy_fetch_attach_ext_id = card(FX_ITEM_COIN_DISCARD).1;
+        let mut vocab = VocabRemap::identity(&pool.card_defs);
+        vocab.card_def_to_ext = synthetic_vocab().card_def_to_ext;
+        let p = ObsPacker::new(desc.clone(), vocab, pool.card_defs.len(), ObsMode::NativePlayerView, ActionAdapter::NativeDirect).unwrap();
+        let vis = st.visible_card_refs(&spec, Seat::P0, &ext);
+        let o = encode(&p, &spec, &st, &ext);
+        let n1a = o.counts[Family::F1a as usize] as usize;
+        let own_deck_sum: usize = (0..n1a)
+            .filter(|&r| {
+                cell(&p, &o, S::F1aZone, r) == f64::from(desc.zone_codes.deck)
+                    && cell(&p, &o, S::F1aOwner, r) == 0.0
+            })
+            .map(|r| cell(&p, &o, S::F1aMultiplicity, r) as usize)
+            .sum();
+        assert_eq!(own_deck_sum, usize::from(vis.own_deck_len), "stage-2 named F1a rows must not double-count deck");
+        // Build a 60-card deck for P0 containing three distinct Basic Energy elements
+        // (Fire, Water, Grass) so Stage 2 has >=2 distinct offered energy choices.
+        let grass_energy = CardDefId(pool.card_defs.len() as u16);
+        pool.card_defs.push(CardDef::basic_energy(
+            grass_energy,
+            grass_energy.0,
+            Element::Grass,
+        ));
+        let mut d0 = deck_fire();
+        let mut replaced = 0usize;
+        for slot in &mut d0 {
+            if *slot == FX_FIRE_ENERGY.0 && replaced < 4 {
+                *slot = grass_energy.0;
+                replaced += 1;
+            }
+        }
+        assert_eq!(replaced, 4);
+        let d1 = deck_water();
+        let decks = match_decks(&d0, &d1);
+        let (mut r0, mut r1) = (d0, d1);
+        let take = |v: &mut Vec<u16>, d: CardDefId| -> Ref {
+            let i = v.iter().position(|&x| x == d.0).unwrap();
+            v.remove(i);
+            card(d)
+        };
+        let a0 = take(&mut r0, FX_BASIC_FIRE);
+        let h0 = [take(&mut r0, FX_ITEM_COIN_DISCARD)];
+        let a1 = take(&mut r1, FX_BASIC_WATER);
+        let r0: Vec<Ref> = r0.into_iter().map(|d| card(CardDefId(d))).collect();
+        let r1: Vec<Ref> = r1.into_iter().map(|d| card(CardDefId(d))).collect();
+        let mut slots = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        slots[0] = SettledBoardSlot { root: Some(a0), turn_entered: 1, ..Default::default() };
+        slots[9] = SettledBoardSlot { root: Some(a1), turn_entered: 1, ..Default::default() };
+        let snap = SettledMainSnapshot {
+            run_seed: 9,
+            episode_id: 0,
+            turn: 3,
+            first_seat: Seat::P0,
+            active_seat: Seat::P0,
+            flags: [0, 0],
+            bench_limit: [5, 5],
+            ability_group_used: [0, 0],
+            effects: &[],
+            stadium: None,
+            stadium_partner: None,
+            second_attack_only: false,
+            board_slots: &slots,
+            hand: [&h0, &r1[..6]],
+            discard: [&[], &[]],
+            lost: [&[], &[]],
+            deck: [&r0[6..], &r1[12..]],
+            prizes: [&r0[..6], &r1[6..12]],
+        };
+        let mut vocab2 = VocabRemap::identity(&pool.card_defs);
+        let mut ext_map = synthetic_vocab().card_def_to_ext;
+        ext_map.push(card(grass_energy).1);
+        vocab2.card_def_to_ext = ext_map;
+        let mut sp = prizeline_env::SearchPool::new(
+            pool,
+            desc.clone(),
+            vocab2,
+            ActionAdapter::NativeDirect,
+            ObsMode::NativePlayerView,
+        )
+        .unwrap();
+        let root = sp.begin_live_main(1, &decks, &snap).unwrap();
+        let play_col = sp
+            .get_legal_actions(root)
+            .unwrap()
+            .options
+            .iter()
+            .position(|&c| c == prizeline_env::AdapterChoice::Native(Action::PlayTrainer { def_id: FX_ITEM_COIN_DISCARD }))
+            .unwrap() as i32;
+        let mut out = common::buffers(1, common::BIG_CAPS, false);
+        let recs = sp.step_many(&[root], &[play_col], &[false], &[1], Some(&mut out.view())).unwrap();
+        let s1 = recs[0].child_id;
+        let recs2 = sp.step_many(&[s1], &[0], &[false], &[2], Some(&mut out.view())).unwrap();
+        let opts = sp.legal_options(recs2[0].child_id).unwrap();
+        let card_opts: Vec<_> = opts.iter().filter(|o| o.kind == desc.f4_types.card).collect();
+        assert!(
+            card_opts.len() >= 2,
+            "expected >=2 distinct stage-2 energy choices, got {}",
+            card_opts.len()
+        );
+        let indices: Vec<i32> = card_opts.iter().map(|o| o.index).collect();
+        let mut uniq = indices.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(indices.len(), uniq.len(), "stage-2 fetch options must have distinct indices");
+    }
+
+    // P1 #4: opponent-hand discard prompt with overlapping card in viewer's hand binds to OppHand.
+    {
+        let mut pool = synthetic_card_pool();
+        let pid = ProgramId(pool.programs.len() as u16);
+        pool.programs.push(CompiledProgram::from_instrs(
+            vec![],
+            vec![
+                Instr::RevealOppHand { active: true },
+                Instr::PickFromZone {
+                    zone_owner: RelSeat::Opponent,
+                    src: PickZone::Hand,
+                    filter: CardFilter::Any,
+                    min: 1,
+                    max: 1,
+                    distinct_elements: false,
+                    dest: PickDest::ZoneOwnerDiscard,
+                    reveal_public: true,
+                },
+                Instr::RevealOppHand { active: false },
+                Instr::Halt,
+            ],
+        ));
+        pool.card_defs[FX_ITEM_COIN_DISCARD.0 as usize].trainer_effect = None;
+        pool.card_defs[FX_ITEM_COIN_DISCARD.0 as usize].trainer_program = Some(pid);
+        let layout = Layout {
+            slots: vec![
+                (0, FX_BASIC_FIRE, vec![], vec![], 0),
+                (9, FX_BASIC_WATER, vec![], vec![], 0),
+            ],
+            stadium: None,
+            hand0: vec![FX_ITEM_COIN_DISCARD, FX_BASIC_WATER, FX_WATER_ENERGY],
+        };
+        let (spec, mut st, ext) = world(&pool, &layout);
+        let out = st.apply_action(&spec, Action::PlayTrainer { def_id: FX_ITEM_COIN_DISCARD }).unwrap();
+        settle(&spec, &mut st, out);
+        assert_eq!(st.prompt_kind(), PromptKind::VmChooseCardDef);
+        let p = packer(&pool, ObsMode::NativePlayerView);
+        let o = encode(&p, &spec, &st, &ext);
+        let f1b_off = offset(&o, Family::F1b);
+        let n4 = o.counts[Family::F4 as usize] as usize;
+        assert!(n4 > 0);
+        for r in 0..n4 {
+            let src = cell(&p, &o, S::F4SrcRow, r) as usize - f1b_off;
+            assert_eq!(cell(&p, &o, S::F1bOwner, src), 1.0, "opp-hand pick must bind to opponent row, not own hand");
+        }
+    }
+
+    // P1 #5: scaled RemainDamageCounter is not truncated or double-scaled in ServedLiveMasked.
+    {
+        let mut pool = synthetic_card_pool();
+        pool.card_defs[FX_BASIC_FIRE.0 as usize].attacks[1] = Some(prizeline_core::AttackDef {
+            usable_turn_one_going_first: false,
+            cost: prizeline_core::EnergyCost::colorless(0),
+            base_damage: 0,
+            effect: AttackEffect::DistributeBenchCounters { counters: 3 },
+            program: None,
+        });
+        let layout = Layout {
+            slots: vec![
+                (0, FX_BASIC_FIRE, vec![FX_FIRE_ENERGY], vec![], 0),
+                (9, FX_BASIC_WATER, vec![], vec![], 0),
+                (10, FX_BASIC_FIRE, vec![], vec![], 0),
+            ],
+            stadium: None,
+            hand0: vec![],
+        };
+        let (spec, mut st, ext) = world(&pool, &layout);
+        let out = st.apply_action(&spec, Action::Attack { attack_idx: 1 }).unwrap();
+        settle(&spec, &mut st, out);
+        let mut desc = SchemaDescriptor::reference_v4();
+        desc.field_slots
+            .iter_mut()
+            .find(|s| s.semantic_field == S::RemainDamageCounter)
+            .unwrap()
+            .scale = 0.5;
+        let mut vocab = VocabRemap::identity(&pool.card_defs);
+        vocab.card_def_to_ext = synthetic_vocab().card_def_to_ext;
+        let p_nat = ObsPacker::new(desc.clone(), vocab.clone(), pool.card_defs.len(), ObsMode::NativePlayerView, ActionAdapter::NativeDirect).unwrap();
+        let cfg = LiveMaskConfig {
+            mask_flags: 0,
+            snapshot_belief: false,
+            selection_context: false,
+            damage_budget: false,
+            unknown_opponent_rate: (0, 1),
+            ..LiveMaskConfig::default()
+        };
+        let p_msk = ObsPacker::new(desc, vocab, pool.card_defs.len(), ObsMode::ServedLiveMasked(cfg), ActionAdapter::NativeDirect).unwrap();
+        let on = encode(&p_nat, &spec, &st, &ext);
+        let om = encode(&p_msk, &spec, &st, &ext);
+        assert_eq!(cell(&p_nat, &on, S::RemainDamageCounter, 3), 1.5);
+        assert_eq!(cell(&p_msk, &om, S::RemainDamageCounter, 3), 1.5);
+    }
+
+    // P1 #7: 2-prize format starts with 0 prizes taken for both seats.
+    {
+        let mut pool = synthetic_card_pool();
+        pool.format = FormatConfig {
+            prizes_per_seat: 2,
+            ..FormatConfig::STANDARD_2026_02
+        };
+        let (d0, d1) = (deck_fire(), deck_water());
+        let spec = pool.match_spec(&match_decks(&d0, &d1)).unwrap();
+        let r0: Vec<Ref> = d0.iter().map(|&d| card(CardDefId(d))).collect();
+        let r1: Vec<Ref> = d1.iter().map(|&d| card(CardDefId(d))).collect();
+        let mut slots = [SettledBoardSlot::default(); MAX_BOARD_SLOTS];
+        slots[0] = SettledBoardSlot { root: Some(r0[0]), turn_entered: 1, ..Default::default() };
+        slots[9] = SettledBoardSlot { root: Some(r1[0]), turn_entered: 1, ..Default::default() };
+        let snap = SettledMainSnapshot {
+            run_seed: 1,
+            episode_id: 0,
+            turn: 1,
+            first_seat: Seat::P0,
+            active_seat: Seat::P0,
+            flags: [0, 0],
+            bench_limit: [5, 5],
+            ability_group_used: [0, 0],
+            effects: &[],
+            stadium: None,
+            stadium_partner: None,
+            second_attack_only: false,
+            board_slots: &slots,
+            hand: [&r0[1..7], &r1[1..7]],
+            discard: [&[], &[]],
+            lost: [&[], &[]],
+            deck: [&r0[9..], &r1[9..]],
+            prizes: [&r0[7..9], &r1[7..9]],
+        };
+        let (st, ext) = MatchState::from_settled_main_snapshot(&spec, &snap).unwrap();
+        let p = packer(&pool, ObsMode::NativePlayerView);
+        let o = encode(&p, &spec, &st, &ext);
+        assert_eq!(cell(&p, &o, S::OwnPrizesTaken, 1), 0.0);
+        assert_eq!(cell(&p, &o, S::OppPrizesTaken, 1), 0.0);
     }
 }

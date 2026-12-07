@@ -413,8 +413,125 @@ impl MatchState {
         }
     }
 
+    /// True when the pending prompt is choosing which card to keep from a
+    /// top-of-deck split (`SimpleEffect::TopDeckSplit` or `Instr::TopDeckSplit`).
+    pub fn is_top_deck_split_prompt(&self, spec: &MatchSpec) -> bool {
+        if self.phase() != Phase::AwaitPrompt {
+            return false;
+        }
+        match PromptKind::from_u8(self.header.prompt_kind) {
+            PromptKind::ChooseTopDeckKeep => true,
+            PromptKind::VmChooseCardDef => {
+                let Some(frame) = self.top_frame() else {
+                    return false;
+                };
+                ResumeTag::from_u8(frame.resume_tag) == ResumeTag::VmExec
+                    && matches!(
+                        spec.program(ProgramId(frame.program_id)).instrs.get(frame.pc as usize),
+                        Some(Instr::TopDeckSplit { .. })
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    /// True when the pending prompt is picking a card from the opponent's hand
+    /// (`Instr::PickFromZone { zone_owner: Opponent, src: Hand, .. }`).
+    pub fn is_opp_hand_pick_prompt(&self, spec: &MatchSpec) -> bool {
+        if self.phase() != Phase::AwaitPrompt
+            || PromptKind::from_u8(self.header.prompt_kind) != PromptKind::VmChooseCardDef
+        {
+            return false;
+        }
+        let Some(frame) = self.top_frame() else {
+            return false;
+        };
+        ResumeTag::from_u8(frame.resume_tag) == ResumeTag::VmExec
+            && matches!(
+                spec.program(ProgramId(frame.program_id)).instrs.get(frame.pc as usize),
+                Some(Instr::PickFromZone {
+                    zone_owner: RelSeat::Opponent,
+                    src: PickZone::Hand,
+                    ..
+                })
+            )
+    }
+
+    /// True when the pending prompt is choosing an attached energy card on an
+    /// already-selected opposing host (`Instr::DiscardOppEnergy`).
+    pub fn is_opp_energy_discard_card_prompt(&self, spec: &MatchSpec) -> bool {
+        if self.phase() != Phase::AwaitPrompt
+            || PromptKind::from_u8(self.header.prompt_kind) != PromptKind::VmChooseCardDef
+        {
+            return false;
+        }
+        let Some(frame) = self.top_frame() else {
+            return false;
+        };
+        ResumeTag::from_u8(frame.resume_tag) == ResumeTag::VmExec
+            && matches!(
+                spec.program(ProgramId(frame.program_id)).instrs.get(frame.pc as usize),
+                Some(Instr::DiscardOppEnergy { .. })
+            )
+    }
+
+    /// Selection bounds `(min_count, max_count, selected_count, ordered)` for
+    /// multi-pick or bounded prompts (`None` for single-choice / main prompts).
+    pub fn prompt_selection_bounds(&self, spec: &MatchSpec) -> Option<(u8, u8, u8, bool)> {
+        if self.phase() != Phase::AwaitPrompt && self.phase() != Phase::SetupChooseBench {
+            return None;
+        }
+        match PromptKind::from_u8(self.header.prompt_kind) {
+            PromptKind::SetupBench => {
+                let seat = self.chooser();
+                let limit = self.bench_limit(seat);
+                let placed = (0..usize::from(limit))
+                    .filter(|&k| self.board[crate::bench_slot(seat, k)].is_occupied())
+                    .count() as u8;
+                let mut basics_in_hand = 0u8;
+                let mut cur = self.piles[crate::hand_pile(seat)].head;
+                while cur != NONE_U8 {
+                    if spec.def_of(CardId(cur)).is_basic_creature() {
+                        basics_in_hand = basics_in_hand.saturating_add(1);
+                    }
+                    cur = self.cards[cur as usize].next;
+                }
+                let max = limit
+                    .saturating_sub(placed)
+                    .min(basics_in_hand)
+                    .saturating_add(placed)
+                    .max(1);
+                Some((0, max, placed, false))
+            }
+            PromptKind::ChooseDeckSearchCard => {
+                let frame = self.top_frame()?;
+                let selected = frame.flags[4];
+                let min = frame.flags[2].saturating_add(selected);
+                let max = frame.flags[1].saturating_add(selected);
+                Some((min, max, selected, false))
+            }
+            PromptKind::VmChooseCardDef => {
+                let frame = self.top_frame()?;
+                if ResumeTag::from_u8(frame.resume_tag) != ResumeTag::VmExec {
+                    return None;
+                }
+                match spec.program(ProgramId(frame.program_id)).instrs.get(frame.pc as usize)? {
+                    Instr::PickFromZone { dest, .. } => Some((
+                        frame.flags[5],
+                        frame.flags[6],
+                        frame.flags[4],
+                        *dest == PickDest::ActorTopDeckOrdered,
+                    )),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// Physical source card of the effect that raised the pending prompt, when
-    /// its frame records one (VM programs, optional triggers, deck searches).
+    /// its frame records one (VM programs, optional triggers, deck searches,
+    /// top-deck splits, and trainer switch/hammer prompts).
     pub(crate) fn prompt_effect_source(&self) -> Option<CardId> {
         if self.phase() != Phase::AwaitPrompt {
             return None;
@@ -426,6 +543,10 @@ impl MatchState {
                 | ResumeTag::VmConfirmTrigger
                 | ResumeTag::DeckSearchHand
                 | ResumeTag::DeckSearchBench
+                | ResumeTag::TopDeckSplit
+                | ResumeTag::TrainerSwitchOpp
+                | ResumeTag::TrainerHammerDiscardSlot
+                | ResumeTag::TrainerHammerDiscardCard
         )
         .then_some(CardId(frame.source_card))
         .filter(|c| c.0 < self.header.card_count)
