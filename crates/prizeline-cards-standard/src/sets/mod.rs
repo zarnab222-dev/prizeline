@@ -1,13 +1,14 @@
 //! The Standard card registry: one module per official expansion code.
 //!
-//! Each `sets/<code>.rs` module declares its expansion's cards with one `define_set!`
+//! Each `sets/YYYY-<code>.rs` module declares its expansion's cards with one `define_set!`
 //! declaration per canonical printing, in collector-number order. A declaration carries the
 //! printing's registry metadata, its `ruling_ref` provenance (citing the exact `SET/NUM`
 //! printing), its functionally identical reprints (from any set code), and its independently
 //! authored engine behavior.
 //!
 //! To add a card, add its declaration to the module of its canonical printing's set. A new
-//! expansion gets a new module and a row in [`SETS`] (release order).
+//! expansion gets a new `sets/YYYY-<code>.rs` file (prefixed by English release year) and a
+//! row in [`SETS`] (release order).
 
 use crate::author::CardDraft;
 use crate::{PrintingAlias, StandardCardEntry};
@@ -76,31 +77,53 @@ macro_rules! define_set {
     };
 }
 
-mod asc;
-mod blk;
-mod c30;
-mod cri;
-mod dlr;
-mod dri;
-mod energy;
-mod jtg;
-mod meg;
-mod mep;
-mod pbl;
-mod pfl;
-mod por;
-mod pre;
-mod scr;
-mod sfa;
-mod shared;
-mod ssp;
+#[path = "2023-svi.rs"]
 mod svi;
+#[path = "2023-svp.rs"]
 mod svp;
+#[path = "2024-tef.rs"]
 mod tef;
+#[path = "2024-twm.rs"]
+mod twm;
+#[path = "2024-sfa.rs"]
+mod sfa;
+#[path = "2024-scr.rs"]
+mod scr;
+#[path = "2024-ssp.rs"]
+mod ssp;
+#[path = "2025-pre.rs"]
+mod pre;
+#[path = "2025-jtg.rs"]
+mod jtg;
+#[path = "2025-dri.rs"]
+mod dri;
+#[path = "2025-blk.rs"]
+mod blk;
+#[path = "2025-wht.rs"]
+mod wht;
+#[path = "2025-meg.rs"]
+mod meg;
+#[path = "2025-mee.rs"]
+mod energy;
+#[path = "2025-mep.rs"]
+mod mep;
+#[path = "2025-pfl.rs"]
+mod pfl;
+#[path = "2026-asc.rs"]
+mod asc;
+#[path = "2026-por.rs"]
+mod por;
+#[path = "2026-cri.rs"]
+mod cri;
+#[path = "2026-pbl.rs"]
+mod pbl;
+#[path = "2026-30c.rs"]
+mod c30;
+#[path = "2026-dlr.rs"]
+mod dlr;
+mod shared;
 #[cfg(test)]
 mod tests;
-mod twm;
-mod wht;
 
 /// Authors one canonical printing of a set; `None` when the printing is not in that set.
 pub(crate) type AuthorFn = fn(&StandardCardEntry) -> Option<Result<CardDraft, BuildError>>;

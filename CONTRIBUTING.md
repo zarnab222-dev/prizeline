@@ -5,7 +5,7 @@ small, checkable PRs are easiest to review: one card, one rules fix with a faili
 ## adding a Standard card
 
 1. check existing printings via `cargo run -p prizeline-cli -- export-catalog`.
-2. add the canonical printing, reprints, and `author_card` arm in [`crates/prizeline-cards-standard/src/sets/<code>.rs`](crates/prizeline-cards-standard/src/sets/mod.rs) (see [`src/sets/blk.rs`](crates/prizeline-cards-standard/src/sets/blk.rs) and [`src/author.rs`](crates/prizeline-cards-standard/src/author.rs)). cite the exact `SET/NUM` printing and paraphrase the effect in `ruling_ref`.
+2. add the canonical printing, reprints, and `define_set!` entry in [`crates/prizeline-cards-standard/src/sets/YYYY-<code>.rs`](crates/prizeline-cards-standard/src/sets/mod.rs) (see [`src/sets/2025-blk.rs`](crates/prizeline-cards-standard/src/sets/2025-blk.rs) and [`src/author.rs`](crates/prizeline-cards-standard/src/author.rs)). cite the exact `SET/NUM` printing and paraphrase the effect in `ruling_ref`.
 3. test decklist import (canonical + aliases) and in-game ruling edge cases; never hard-code numeric `CardDefId`s.
 4. if a printed rule needs a new engine primitive, add it cleanly to `prizeline-core` + `prizeline-dsl` and test it on `prizeline-cards-micro` first rather than approximating the card.
 

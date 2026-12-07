@@ -6,11 +6,11 @@
 //!
 //! # Layout
 //!
-//! - [`sets`]: one module per official expansion code (`sets/twm.rs`, `sets/c30.rs` for `30C`,
-//!   `sets/energy.rs` for `MEE`, ...), each declaring its cards with `define_set!`: one
-//!   declaration per canonical printing (registry entry, provenance, reprints, authored behavior).
-//!   `sets/shared.rs` holds the entry constructors and authoring helpers used by several sets;
-//!   `sets/tests/` holds the behavior suites, grouped by deck archetype.
+//! - [`sets`]: one module per official expansion code, prefixed uniformly by English release
+//!   year (`sets/2024-twm.rs`, `sets/2025-mee.rs`, `sets/2026-30c.rs`, ...), each declaring
+//!   its cards with `define_set!`: one declaration per canonical printing (registry entry,
+//!   provenance, reprints, authored behavior). `sets/shared.rs` holds entry constructors and
+//!   authoring helpers; `sets/tests/` holds behavior suites.
 //! - [`author`]: `CardDraft`, the builder helpers, and pool compilation
 //!   ([`compile_standard_card_pool`]).
 //! - [`worlds_2026`]: the pinned 42-printing 2026 Worlds finals pool and its `MatchSpec`.
@@ -18,9 +18,9 @@
 //!
 //! # Adding a card or set
 //!
-//! Add the card's `define_set!` declaration to the `sets/<code>.rs` module of its canonical
+//! Add the card's `define_set!` declaration to the `sets/YYYY-<code>.rs` module of its canonical
 //! printing (listing identical reprints there) and add tests under `sets/tests/`. A new
-//! expansion is a new `sets/<code>.rs` module plus a row in [`sets::SETS`].
+//! expansion is a new `sets/YYYY-<code>.rs` file plus a row in [`sets::SETS`].
 //!
 //! Dense [`CardDefId`](prizeline_core::CardDefId) order is the 42 pinned Worlds printings
 //! first, then every other canonical printing in set release order and collector-number
