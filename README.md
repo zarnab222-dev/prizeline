@@ -9,25 +9,25 @@ a zero-dependency Rust rules engine, vectorized RL environment, and imperfect-in
 
 priority order: **rules fidelity, then information safety, then speed.**
 
-> **status at `32f7abf` (2026-12-06).** pre-release, building in public. `809` workspace tests pass across `17` test binaries with `0` clippy warnings (`cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings`, **measurement**, local run; no CI yet). the Standard registry holds **`370` card definitions** (`353` distinct names) covering **`667` printings** (`271` `Verified`, `99` `Draft`), compiled into `453` verified programs using `77` of `83` VM opcodes (see [card coverage](#card-coverage)). nothing is published to crates.io yet.
+> **status at `a70c11b` (2026-12-06).** pre-release, building in public. `1,032` workspace tests pass across `18` test binaries with `0` clippy warnings (`cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings`, **measurement**, local run; CI workflow in [.github/workflows/ci.yml](.github/workflows/ci.yml)). the Standard registry holds **`458` card definitions** (`434` distinct names) covering **`856` printings** (`359` `Verified`, `99` `Draft`), compiled into `568` verified programs using `95` of `100` VM opcodes (see [card coverage](#card-coverage)). nothing is published to crates.io yet.
 
 ## card coverage
 
-live registry inventory is machine-checkable via `cargo run -p prizeline-cli -- coverage` (**measurement** at `32f7abf`):
+live registry inventory is machine-checkable via `cargo run -p prizeline-cli -- coverage` (**measurement** at `a70c11b`):
 
 | metric | count | notes |
 |---|---:|---|
-| **canonical definitions** | `370` | `353` distinct names (`234` Pokémon, `112` Trainers, `24` Energy) |
-| **supported printings** | `667` | canonical printings + reprint aliases (Basic Energy also imports by name from any set) |
-| **provenance status** | `271` `Verified` / `99` `Draft` | every entry passes static verification and carries a `SET/NUM` citation; `Draft` promotion is open work |
-| **verified bytecode programs** | `453` | exercises `77 / 83` VM opcodes |
+| **canonical definitions** | `458` | `434` distinct names (`295` Pokémon, `139` Trainers, `24` Energy) |
+| **supported printings** | `856` | canonical printings + reprint aliases (Basic Energy also imports by name from any set) |
+| **provenance status** | `359` `Verified` / `99` `Draft` | every entry passes static verification and carries a `SET/NUM` citation; `workspace_policy` caps legacy `Draft` entries at `<= 99` |
+| **verified bytecode programs** | `568` | exercises `95 / 100` VM opcodes |
 
-**by set (canonical definitions):** `DRI` `43`, `TWM` `38`, `MEG` `37`, `JTG` `33`, `ASC` `27`, `POR` `26`, `TEF` `24`, `PFL` `21`, `SSP` `20`, `PBL` `18`, `CRI` `17`, `SCR` `16`, `PRE` `11`, `DLR` `10`, `MEE` `8`, `SFA` `8`, `WHT` `5`, `30C` `2`, `BLK` `2`, `SVI` `2`, `MEP` `1`, `SVP` `1`.
+**by set (canonical definitions, organized in [`crates/prizeline-cards-standard/src/sets/`](crates/prizeline-cards-standard/src/sets) as `YYYY-<code>.rs`):** `TWM` `51`, `DRI` `48`, `MEG` `46`, `JTG` `38`, `ASC` `33`, `SSP` `32`, `POR` `31`, `TEF` `28`, `PBL` `25`, `PFL` `24`, `CRI` `21`, `SCR` `20`, `PRE` `15`, `DLR` `11`, `SFA` `11`, `MEE` `8`, `WHT` `5`, `30C` `4`, `BLK` `3`, `SVI` `2`, `MEP` `1`, `SVP` `1`.
 
 **2026 Standard tournament-pool progress (measurement, external 147-deck / 453-card Limitless-weighted pool):**
-- **unique pool cards covered:** `369 / 453` (**`81.46%`**; `84` cards remaining)
-- **deck-slot coverage:** `8,490 / 8,820` unweighted slots (**`96.26%`**), **`97.49%`** weighted by Limitless meta points
-- **complete playable decklists:** `65 / 147` (**`44.22%`**) covering **`74.39%`** (`6,775.5 / 9,108.0`) of Limitless meta points across `43 / 98` archetype families
+- **unique pool cards covered:** `453 / 453` (**`100.00%`**; `0` missing; `5` additional canonical definitions are out-of-pool pre-evolutions)
+- **deck-slot coverage:** `8,820 / 8,820` unweighted slots (**`100.00%`**), **`100.00%`** weighted by Limitless meta points
+- **complete playable decklists:** `147 / 147` (**`100.00%`**) covering **`100.00%`** (`9,108.0 / 9,108.0`) of Limitless meta points across `98 / 98` archetype families
 - the two pinned 2026 World Championships Masters Finals lists under [`crates/prizeline-cards-standard/decks`](crates/prizeline-cards-standard/decks) import and play end to end. the broader 147-deck Limitless pool lives outside this repository, so treat the tournament-pool percentages above as author measurements. unsupported printings fail import explicitly rather than guessing.
 
 ## key properties
@@ -104,18 +104,18 @@ flowchart TD
 | [`prizeline-core`](crates/prizeline-core) | `MatchState`, rules kernel (`advance`, `legal_actions`, `apply_action`, `apply_chance`), bytecode VM, `PlayerView`, replay/rewind, exact puzzle solver | no |
 | [`prizeline-dsl`](crates/prizeline-dsl) | `ProgramBuilder`, static admission verifier, `ProgramRegistry` + opcode saturation, IR text renderer | no |
 | [`prizeline-cards-micro`](crates/prizeline-cards-micro) | synthetic card set, slow independent reference oracle, `10` tactical puzzles | no |
-| [`prizeline-cards-standard`](crates/prizeline-cards-standard) | Standard registry (`370` definitions, `667` printings), Limitless/PTCGL decklist parser & validator, `12` Worlds 2026 tactical puzzles, IP firewall | **yes, only here** |
+| [`prizeline-cards-standard`](crates/prizeline-cards-standard) | Standard registry (`458` definitions, `856` printings across `sets/YYYY-<code>.rs`), Limitless/PTCGL decklist parser & validator, `12` Worlds 2026 tactical puzzles, IP firewall & workspace policy | **yes, only here** |
 | [`prizeline-env`](crates/prizeline-env) | `VecEnvPool`, `ObsPacker`, `SearchPool`, action adapters (`#![forbid(unsafe_code)]`) | no |
 | [`prizeline-ffi`](crates/prizeline-ffi) | `extern "C"` handles for registry, vectorized pool, and search pool | no |
 | [`prizeline-cli`](crates/prizeline-cli) | `soak`, `bench-env`, `bench-undo`, `coverage`, `export-catalog` | no |
 
 ## measured results
 
-every row is a **measurement** pinned in [docs/BENCHMARKS.md](docs/BENCHMARKS.md) on one host (AMD Ryzen 7 5800X, Windows 11 Pro N `10.0.26300`, `rustc 1.100.1`, `--release`, `RulesetVersion::Standard2026_02`). these rows were recorded at earlier commits and have not been re-run at `32f7abf`.
+every row is a **measurement** pinned in [docs/BENCHMARKS.md](docs/BENCHMARKS.md) on one host (AMD Ryzen 7 5800X, Windows 11 Pro N `10.0.26300`, `rustc 1.100.1`, `--release`, `RulesetVersion::Standard2026_02`).
 
 | workload | result | pins | command (`cargo run --release -p prizeline-cli -- ...`) |
 |---|---|---|---|
-| random-play soak over Standard pool | `1,000,000` games in `34.94 s` (`28,624` games/s, `4.775M` dec/s); `6.70M` invariant checks & `9,968` noninterference checks, `0` failures; `144/144` defs exercised | `7dedde7`, `12` threads, seed `20261206` | `soak --corpus standard-all --games 1000000 --threads 12 --seed 20261206 --decision-limit 512 --verify-every 32 --noninterference-every 1000` |
+| random-play soak over full 2026 Standard pool | `1,000,000` games in `126.57 s` (`7,901` games/s, `1.336M` dec/s, alongside background GPU load); `6.77M` invariant checks & `30,176` noninterference checks, `0` failures/leaks; **`458/458`** defs exercised | `a70c11b`, `8` threads, seed `20261206` | `soak --corpus standard-all --games 1000000 --threads 8 --seed 20261206 --decision-limit 512 --verify-every 32 --noninterference-every 1000` |
 | vectorized pool, Worlds 2026 Finals, random masked policy | `187,289` dec/s (`groups=1, split`) · `229,687` dec/s (`groups=2, fused`); identical trace hash `41fe4e39897de30e` | `c9f07b9`, `256` slots, `12` threads, seed `202602`, `3.0 s` | `bench-env --workload worlds2026 --slots 256 --threads 12 --groups 2 --api fused --obs-mode masked --seconds 3` |
 | single-core snapshot restore vs undo journal | `~7.0M–7.7M` dec/s (micro), `~3.0M–3.7M` dec/s (Worlds Finals); snapshots retained pending 3rd launch | `274a9a6`, seed `202602`, 1 pinned core | `bench-undo` |
 
