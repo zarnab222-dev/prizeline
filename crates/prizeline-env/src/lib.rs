@@ -43,7 +43,7 @@ pub use schema::{
     AreaCodes, ArrayId, DType, F4Types, F5Tokens, Family, FieldSlotSpec, OverrideExtIds,
     PromptCode, SchemaDescriptor, SelectionContexts, SemanticField, StaticZeroGroup, ZoneCodes,
 };
-pub use search::{SearchPool, SearchRecord, crn_subnonce};
+pub use search::{MAX_SEARCH_THREADS, SearchPool, SearchRecord, crn_subnonce};
 pub use vocab::{CardObsMeta, VocabRemap};
 
 /// Runtime error. `code()` gives the stable C-ABI status code.

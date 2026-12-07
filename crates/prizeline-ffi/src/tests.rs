@@ -391,6 +391,16 @@ fn search_n_workers_threads_match_sequential() {
             let recs: Vec<_> = recs.iter().map(|r| format!("{r:?}")).collect();
             outs.push((recs, buf, format!("{m:?}")));
         }
+        let excessive = PrizelinePoolConfigC {
+            n_workers: (prizeline_env::MAX_SEARCH_THREADS as u32) + 1,
+            ..config_c(1, 1)
+        };
+        let mut rejected = null_mut();
+        assert_eq!(
+            prizeline_search_create(reg, &excessive, &schema_c(), &vocab, &mut rejected),
+            PRIZELINE_ERR_INVALID_ARG
+        );
+        assert!(rejected.is_null());
         assert_eq!(prizeline_search_destroy(par), 0);
         assert_eq!(prizeline_search_destroy(seq), 0);
         assert_eq!(prizeline_pool_destroy(pool), 0);

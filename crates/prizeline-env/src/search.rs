@@ -38,6 +38,10 @@ use crate::{CardPool, EnvError};
 /// Parallel rounds smaller than this run inline on the calling thread.
 const PAR_MIN: usize = 8;
 
+/// Upper bound on `SearchPool` threads so a malformed FFI `n_workers` cannot
+/// trigger an infallible capacity allocation abort before thread spawn.
+pub const MAX_SEARCH_THREADS: usize = 256;
+
 /// Per-call result for one `step_many` entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SearchRecord {
@@ -386,8 +390,8 @@ impl SearchPool {
         obs_mode: ObsMode,
         threads: usize,
     ) -> Result<Self, EnvError> {
-        if threads == 0 {
-            return Err(EnvError::InvalidArg("threads must be >= 1"));
+        if threads == 0 || threads > MAX_SEARCH_THREADS {
+            return Err(EnvError::InvalidArg("threads must be in 1..=MAX_SEARCH_THREADS"));
         }
         let vocab = vocab.validated(cards.card_defs.len())?;
         let shared = Arc::new(Shared {
