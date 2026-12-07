@@ -1,18 +1,11 @@
-//! Shared test harness for Standard card behavior and provenance tests.
-//!
-//! Avoids duplicating `Position` / `Game` setup boilerplate across card shards.
-//! Prefer `by_printing(set, num)` whenever a card name has multiple printings.
+//! Settled-position fixtures (`Position` → `Game`) and card lookups for the Standard
+//! behavior suites. Use `printed("SET NUM")` when a card name has several printings.
 
 #![allow(dead_code)]
 
-use crate::{
-    CardVerificationStatus, PrintingAlias, PrintingId, StandardCardEntry,
-    compile_standard_card_pool, resolve_printing, worlds_2026::card_def_id,
-};
+use crate::{compile_standard_card_pool, worlds_2026::card_def_id};
 use prizeline_core::{
-    Action, BoardSlotView, CardDef, CardDefId, FormatConfig, MAX_BOARD_SLOTS, MatchSpec,
-    MatchState, Phase, PlayerView, Seat, SettledBoardSlot, SettledEffect, SettledMainHistory,
-    SettledMainSnapshot, StepOutcome, active_slot,
+    CardDef, FormatConfig, MAX_BOARD_SLOTS, MatchSpec, MatchState, PlayerView, SettledMainSnapshot,
 };
 
 pub const OPP: usize = active_slot(Seat::P1);
@@ -25,6 +18,15 @@ pub const HEADS: u16 = 1;
 pub const TAILS: u16 = 0;
 pub type Card = (CardDefId, i32);
 pub type Board<'a> = [SettledBoardSlot<'a>; MAX_BOARD_SLOTS];
+
+#[allow(unused_imports)]
+pub use crate::{PrintingId, lookup_card, parse_and_validate_standard_deck, resolve_printing};
+#[allow(unused_imports)]
+pub use prizeline_core::{
+    Action, BoardSlotView, COND_ASLEEP, COND_BURNED, COND_CONFUSED, COND_PARALYZED, COND_POISONED,
+    CardDefId, EffectKind, Element, Phase, PromptKind, Seat, SettledBoardSlot, SettledEffect,
+    SettledMainHistory, StepOutcome, active_slot, bench_slot,
+};
 
 pub fn id(name: &str) -> CardDefId {
     card(name).0
@@ -49,6 +51,127 @@ pub fn by_printing(set: &str, number: &str) -> Card {
     let idx = resolve_printing(&PrintingId::new(set, number))
         .unwrap_or_else(|| panic!("missing fixture printing {set}-{number}"));
     (CardDefId(idx as u16), 0)
+}
+
+/// Sorted defs of `names` (multiset compare against sorted zone contents).
+pub fn ids(names: &[&str]) -> Vec<CardDefId> {
+    sorted(names.iter().map(|n| id(n)).collect())
+}
+
+/// `names` as a `'static` card list; test fixtures only, so the leak is harmless.
+pub fn leak(names: &[&str]) -> &'static [Card] {
+    Box::leak(cards(names).into_boxed_slice())
+}
+
+/// `name` in play since turn 1 with Energy `energy` (by name) attached.
+pub fn mon(name: &str, energy: &[&str]) -> SettledBoardSlot<'static> {
+    slot_card(card(name), leak(energy))
+}
+
+/// Card for printing `"SET NUM"` (for names with several distinct printings).
+pub fn printed(printing: &str) -> Card {
+    let (set, number) = printing.split_once(' ').expect("\"SET NUM\"");
+    by_printing(set, number)
+}
+
+/// `mon` for printing `"SET NUM"`.
+pub fn pmon(printing: &str, energy: &[&str]) -> SettledBoardSlot<'static> {
+    slot_card(printed(printing), leak(energy))
+}
+
+/// Compiled def of `name`.
+pub fn def_of(name: &str) -> CardDef {
+    compile_standard_card_pool().unwrap().card_defs[id(name).0 as usize]
+}
+
+/// Lasting effect `kind` on `seat` (bound to `slot` when set) through turn 10.
+pub fn effect(kind: EffectKind, seat: Seat, slot: Option<usize>, param: u16) -> SettledEffect {
+    SettledEffect {
+        kind,
+        subject_seat: seat,
+        subject_slot: slot.map(|s| s as u8),
+        expiry_turn: 10,
+        expiry_phase: Phase::TurnStartDraw,
+        param,
+        extra: 0,
+        source_slot: None,
+    }
+}
+
+/// Fixture edits for a board slot.
+pub trait SlotExt: Sized {
+    fn tools(self, names: &[&str]) -> Self;
+    fn under(self, names: &[&str]) -> Self;
+    fn under_card(self, card: Card) -> Self;
+    fn dmg(self, damage: u16) -> Self;
+    fn entered(self, turn: u16) -> Self;
+    fn cond(self, conditions: u8) -> Self;
+}
+
+impl SlotExt for SettledBoardSlot<'static> {
+    fn tools(mut self, names: &[&str]) -> Self {
+        self.attached_tools = leak(names);
+        self
+    }
+    fn under(mut self, names: &[&str]) -> Self {
+        self.under_evolutions = leak(names);
+        self
+    }
+    fn under_card(mut self, card: Card) -> Self {
+        self.under_evolutions = Box::leak(Box::new([card]));
+        self
+    }
+    fn dmg(mut self, damage: u16) -> Self {
+        self.damage = damage;
+        self
+    }
+    fn entered(mut self, turn: u16) -> Self {
+        self.turn_entered = turn;
+        self
+    }
+    fn cond(mut self, conditions: u8) -> Self {
+        self.special_conditions = conditions;
+        self
+    }
+}
+
+pub fn attach(name: &str, slot: usize) -> Action {
+    Action::AttachEnergy {
+        def_id: id(name),
+        slot: slot as u8,
+    }
+}
+
+pub fn tool(name: &str, slot: usize) -> Action {
+    Action::AttachTool {
+        def_id: id(name),
+        slot: slot as u8,
+    }
+}
+
+pub fn evolve(name: &str, slot: usize) -> Action {
+    Action::Evolve {
+        def_id: id(name),
+        slot: slot as u8,
+    }
+}
+
+pub fn bench(name: &str) -> Action {
+    Action::PlayBasicToBench { def_id: id(name) }
+}
+
+pub fn ability(slot: usize) -> Action {
+    Action::UseAbility { slot: slot as u8 }
+}
+
+pub fn retreat(slot: usize) -> Action {
+    Action::Retreat {
+        bench_slot: slot as u8,
+    }
+}
+
+pub fn count(count: u8) -> Action {
+    Action::ChooseCount { count }
 }
 
 pub fn sorted<T: Ord>(mut v: Vec<T>) -> Vec<T> {
@@ -119,50 +242,6 @@ pub fn target(slot: usize) -> Action {
     Action::ChooseSlot { slot: slot as u8 }
 }
 
-/// Assert every entry in a shard is `Verified`, resolves by printing, cites its
-/// Limitless printing URL, and every alias resolves to its canonical entry.
-pub fn assert_shard_verified(entries: &[StandardCardEntry], aliases: &[PrintingAlias]) {
-    let pool = compile_standard_card_pool().unwrap();
-    for entry in entries {
-        let idx = resolve_printing(&PrintingId::new(
-            entry.canonical_set,
-            entry.canonical_number,
-        ))
-        .unwrap_or_else(|| {
-            panic!(
-                "missing canonical printing {}-{}",
-                entry.canonical_set, entry.canonical_number
-            )
-        });
-        assert_eq!(pool.card_defs[idx].id, CardDefId(idx as u16));
-        assert_eq!(entry.provenance.status, CardVerificationStatus::Verified);
-        assert!(
-            entry.provenance.ruling.source.contains(&format!(
-                "{}/{}",
-                entry.canonical_set, entry.canonical_number
-            )),
-            "citation {:?} must reference {}/{}",
-            entry.provenance.ruling.source,
-            entry.canonical_set,
-            entry.canonical_number
-        );
-        assert!(!entry.provenance.ruling.note.trim().is_empty());
-        assert!(!pool.card_text[idx].trim().is_empty());
-    }
-    for a in aliases {
-        let from = resolve_printing(&PrintingId::new(a.set, a.number))
-            .unwrap_or_else(|| panic!("alias {}-{} did not resolve", a.set, a.number));
-        let to = resolve_printing(&PrintingId::new(a.canonical_set, a.canonical_number))
-            .unwrap_or_else(|| {
-                panic!(
-                    "alias target {}-{} did not resolve",
-                    a.canonical_set, a.canonical_number
-                )
-            });
-        assert_eq!(from, to, "alias {}-{} target mismatch", a.set, a.number);
-    }
-}
-
 /// Zone that absorbs filler cards so each seat's list reaches the format deck size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pad {
@@ -222,6 +301,19 @@ impl<'a> Position<'a> {
             pad: Pad::Deck,
             patch_defs: None,
         }
+    }
+
+    /// `on` an otherwise empty board with the two given Actives.
+    pub fn vs(active: SettledBoardSlot<'a>, opponent: SettledBoardSlot<'a>) -> Self {
+        let mut board = empty_board();
+        board[0] = active;
+        board[OPP] = opponent;
+        Self::on(board)
+    }
+
+    /// `new` by card names.
+    pub fn duel(active: &str, opponent: &str) -> Self {
+        Self::new(card(active), card(opponent))
     }
 
     pub fn new(active: Card, opponent: Card) -> Self {
@@ -295,9 +387,15 @@ impl<'a> Position<'a> {
                 .map(|c| c.0)
                 .collect()
         });
-        let spec =
-            MatchSpec::with_predicates(format, pool.card_defs, pool.programs, pool.predicates, &decks[0], &decks[1])
-                .unwrap();
+        let spec = MatchSpec::with_predicates(
+            format,
+            pool.card_defs,
+            pool.programs,
+            pool.predicates,
+            &decks[0],
+            &decks[1],
+        )
+        .unwrap();
         let snapshot = SettledMainSnapshot {
             run_seed: self.run_seed,
             episode_id: 0,
@@ -376,19 +474,22 @@ impl Game {
     }
 
     /// Resolve every pending chance node: single-outcome nodes (shuffles) take outcome 0,
-    /// two-outcome coin flips consume `coins` in order.
-    pub fn resolve(&mut self, coins: &[u16]) {
+    /// two-outcome coin flips consume `coins` in order. Returns how many shuffles ran.
+    pub fn resolve(&mut self, coins: &[u16]) -> usize {
         let mut coins = coins.iter().copied();
+        let mut shuffles = 0;
         while self.state.phase() == Phase::AwaitChance {
             let is_coin = self.state.snapshot().apply_chance(&self.spec, 1).is_ok();
             let outcome = if is_coin {
                 coins.next().expect("unexpected coin flip")
             } else {
+                shuffles += 1;
                 0
             };
             self.chance(outcome);
         }
         assert_eq!(coins.next(), None, "unused coin outcomes");
+        shuffles
     }
 
     pub fn fork(&self) -> Self {
@@ -432,4 +533,145 @@ impl Game {
     pub fn energy(&self, slot: usize) -> Vec<CardDefId> {
         sorted(self.slot(slot).attached_energy)
     }
+
+    pub fn hand(&self) -> Vec<CardDefId> {
+        self.view().own_hand
+    }
+
+    pub fn discard(&self) -> Vec<CardDefId> {
+        self.view().own_discard
+    }
+
+    pub fn deck_len(&self) -> u8 {
+        self.view().own_deck_len
+    }
+
+    /// Sorted defs offered by the open `ChooseCardDef` prompt.
+    pub fn choices(&self) -> Vec<CardDefId> {
+        sorted(
+            self.legal_actions()
+                .into_iter()
+                .filter_map(|a| match a {
+                    Action::ChooseCardDef { def_id } => Some(def_id),
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
+
+    /// Sorted slots offered by the open `ChooseSlot` prompt.
+    pub fn slot_choices(&self) -> Vec<usize> {
+        sorted(
+            self.legal_actions()
+                .into_iter()
+                .filter_map(|a| match a {
+                    Action::ChooseSlot { slot } => Some(usize::from(slot)),
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
+
+    /// Defs P0 publicly revealed by searches, in event order.
+    pub fn revealed(&self) -> Vec<CardDefId> {
+        self.view()
+            .public_events
+            .iter()
+            .filter_map(|e| match *e {
+                prizeline_core::PublicEvent::SearchReveal {
+                    seat: Seat::P0,
+                    def_id,
+                } => Some(def_id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn conditions(&self, slot: usize) -> u8 {
+        self.slot(slot).special_conditions
+    }
+
+    pub fn tools(&self, slot: usize) -> Vec<CardDefId> {
+        self.slot(slot).attached_tools
+    }
+}
+
+/// Totals over a `random_play` run.
+#[derive(Debug, Default)]
+pub struct PlayStats {
+    pub attacks: usize,
+    pub trainers: usize,
+    pub abilities: usize,
+    pub checks: usize,
+}
+
+/// Canary: decklists `p0`/`p1` validate, admit into a Standard `MatchSpec`, and every one
+/// of `episodes` uniformly random legal games (`seeds` = match seed, choice key) from
+/// `new_initial` (alternating first seat) terminates within 100k steps with invariants after every step and per-viewer noninterference (hidden
+/// permutation leaves the view unchanged) every `check_every` steps.
+pub fn random_play(
+    p0: &str,
+    p1: &str,
+    seeds: [u64; 2],
+    episodes: u64,
+    check_every: usize,
+) -> PlayStats {
+    use prizeline_core::{RngDomain, keyed_bounded};
+    let [seed, choice_key] = seeds;
+    let ids = |text: &str| {
+        let deck = parse_and_validate_standard_deck(text).expect("decklist validates");
+        crate::worlds_2026::resolved_deck_def_ids(&deck)
+    };
+    let pool = compile_standard_card_pool().unwrap();
+    let spec = MatchSpec::with_predicates(
+        FormatConfig::STANDARD_2026_02,
+        pool.card_defs,
+        pool.programs,
+        pool.predicates,
+        &ids(p0),
+        &ids(p1),
+    )
+    .expect("decks admitted");
+    let mut stats = PlayStats::default();
+    for episode in 0..episodes {
+        let first = if episode % 2 == 0 { Seat::P0 } else { Seat::P1 };
+        let mut st = MatchState::new_initial(&spec, seed, episode, first);
+        let mut out = st.advance(&spec);
+        let mut ctr = 0u64;
+        for step in 0usize.. {
+            assert!(step < 100_000, "episode {episode} step cap");
+            st.verify_invariants()
+                .unwrap_or_else(|e| panic!("ep {episode} step {step}: {e:?}"));
+            if step % check_every == 0 {
+                for viewer in [Seat::P0, Seat::P1] {
+                    let perm =
+                        st.clone_with_permuted_hidden(&spec, viewer, episode * 131 + step as u64);
+                    assert_eq!(
+                        st.player_view(&spec, viewer),
+                        perm.player_view(&spec, viewer),
+                        "noninterference ep {episode} step {step}"
+                    );
+                    stats.checks += 1;
+                }
+            }
+            match out {
+                StepOutcome::Terminal { .. } => break,
+                StepOutcome::Chance { .. } => out = st.sample_chance(&spec).expect("chance").1,
+                StepOutcome::Decision { .. } => {
+                    let legal = st.legal_actions(&spec);
+                    let n = legal.len() as u64;
+                    let i = keyed_bounded(choice_key, episode, RngDomain::DrawChoice, &mut ctr, n);
+                    let a = legal.as_slice()[i as usize];
+                    match a {
+                        Action::Attack { .. } => stats.attacks += 1,
+                        Action::PlayTrainer { .. } => stats.trainers += 1,
+                        Action::UseAbility { .. } => stats.abilities += 1,
+                        _ => {}
+                    }
+                    out = st.apply_action(&spec, a).expect("legal action");
+                }
+            }
+        }
+    }
+    stats
 }
