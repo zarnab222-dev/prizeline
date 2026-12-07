@@ -213,6 +213,15 @@ fn standard_registry_provenance_programs_and_aliases_are_valid() {
     let all = all_standard_cards();
     assert_eq!(pool.card_defs.len(), all.len());
 
+    let draft_count = all
+        .iter()
+        .filter(|e| e.provenance.status != CardVerificationStatus::Verified)
+        .count();
+    assert!(
+        draft_count <= 99,
+        "new cards must be Verified; legacy Draft count must not exceed 99 (got {draft_count})"
+    );
+
     for entry in all {
         let name = entry.canonical_name;
         let idx = resolve_printing(&PrintingId::new(
