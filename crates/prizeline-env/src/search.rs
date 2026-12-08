@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 
 use prizeline_core::{
@@ -66,6 +66,8 @@ struct Node {
     ext: Arc<[i32; MAX_CARDS]>,
     adapter_state: AdapterState,
     rollout_step: u32,
+    /// Adapter column map, a pure function of the immutable fields above.
+    map: OnceLock<ActionMap>,
 }
 
 /// Derive the nonce of the `k`-th chance node resolved within one rollout step.
@@ -114,6 +116,10 @@ impl Shared {
             .build_map_for_state(n.adapter_state, &n.st, &n.spec, &n.st.legal_actions(&n.spec))
     }
 
+    fn map_of<'a>(&self, n: &'a Node) -> &'a ActionMap {
+        n.map.get_or_init(|| self.legal_map(n))
+    }
+
     fn step_child(&self, it: &StepItem, encode: bool) -> ChildOut {
         let parent = &*it.parent;
         let spec = Arc::clone(&parent.spec);
@@ -137,13 +143,14 @@ impl Shared {
                 k += 1;
             }
         }
-        let child = Node {
+        let mut child = Node {
             ctx: parent.ctx,
             st,
             spec,
             ext: Arc::clone(&parent.ext),
             adapter_state,
             rollout_step: parent.rollout_step + 1,
+            map: OnceLock::new(),
         };
 
         let mut rec = SearchRecord {
@@ -223,6 +230,7 @@ impl Shared {
                 );
                 obs = Some((viewer, enc));
             }
+            child.map = OnceLock::from(map);
         }
         ChildOut {
             node: Arc::new(child),
@@ -450,6 +458,7 @@ impl SearchPool {
             ext: Arc::new(deck_ext_ids),
             adapter_state,
             rollout_step: 0,
+            map: OnceLock::new(),
         }))
     }
 
@@ -508,19 +517,18 @@ impl SearchPool {
 
     /// Adapter column map at a decision node (empty for terminal nodes).
     pub fn get_legal_actions(&self, id: i64) -> Result<ActionMap, EnvError> {
-        Ok(self.shared.legal_map(self.node(id)?))
+        Ok(self.shared.map_of(self.node(id)?).clone())
     }
 
     /// Legal columns using the same visible rows and external ids as the encoder.
     pub fn legal_options(&self, id: i64) -> Result<Vec<crate::obs::LegalOption>, EnvError> {
         let n = self.node(id)?;
-        let map = self.get_legal_actions(id)?;
         let view = DecisionView {
             st: &n.st,
             spec: &n.spec,
             ext: &n.ext,
             viewer: n.st.chooser(),
-            map: &map,
+            map: self.shared.map_of(n),
             key: MaskKey::default(),
             dec_idx: n.rollout_step,
         };
@@ -544,7 +552,7 @@ impl SearchPool {
             return Err(EnvError::InvalidArg("step_many input lengths differ"));
         }
 
-        // Validate: distinct parents (up to the first unknown id) share one map.
+        // Validate: distinct parents (up to the first unknown id) share one cached map.
         let mut parents: Vec<Arc<Node>> = Vec::new();
         let mut parent_of: HashMap<i64, usize> = HashMap::new();
         let mut parent_idx = Vec::with_capacity(n);
@@ -565,17 +573,32 @@ impl SearchPool {
             parent_idx.push(k);
         }
         let parents = Arc::new(parents);
-        let mut maps = {
-            let (shared, parents) = (Arc::clone(&self.shared), Arc::clone(&parents));
-            self.workers.run(parents.len(), move |k| shared.legal_map(&parents[k]))
-        };
+        // Children cache their map at creation; only roots are still unset.
+        let pending: Arc<Vec<usize>> = Arc::new(
+            (0..parents.len())
+                .filter(|&k| parents[k].map.get().is_none())
+                .collect(),
+        );
+        let mut panics: Vec<Option<_>> = (0..parents.len()).map(|_| None).collect();
+        if !pending.is_empty() {
+            let (shared, parents, todo) = (
+                Arc::clone(&self.shared),
+                Arc::clone(&parents),
+                Arc::clone(&pending),
+            );
+            let results = self.workers.run(pending.len(), move |j| {
+                shared.map_of(&parents[todo[j]]);
+            });
+            for (&k, r) in pending.iter().zip(results) {
+                panics[k] = r.err();
+            }
+        }
         let mut choices = Vec::with_capacity(n);
         for (i, &k) in parent_idx.iter().enumerate() {
-            if maps[k].is_err() {
-                let Err(payload) = maps.swap_remove(k) else { unreachable!() };
+            if let Some(payload) = panics[k].take() {
                 resume_unwind(payload);
             }
-            let Ok(map) = &maps[k] else { unreachable!() };
+            let map = parents[k].map.get().expect("parent map computed");
             let a = actions[i];
             if a < -1 || (a >= 0 && a as usize >= map.visible_count()) {
                 return Err(EnvError::InvalidAction { slot: i, action: a });
