@@ -1,9 +1,9 @@
 mod model;
 mod search;
 
+use crate::paired::{self, mean};
 use prizeline_cards_micro::tier_0a_match_spec;
 use prizeline_cards_standard::worlds_2026::build_worlds_2026_match_spec;
-use prizeline_core::{RngDomain, keyed_u64};
 use search::{Corpus, Counts, DEPTH, SEED, STATE_BYTES, Worker};
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
@@ -278,12 +278,7 @@ fn measure(launch: u64, windows: usize, window_ms: u64) {
         Corpus::new(NAMES[1], build_worlds_2026_match_spec().0),
     ]
     .map(|corpus| Fixture::prepare(corpus, launch, target));
-    let mut order: Vec<_> = (0..windows).map(|i| i % 2 == 0).collect();
-    for i in (1..windows).rev() {
-        let r = keyed_u64(41, launch, RngDomain::DrawChoice, i as u64);
-        order.swap(i, (r % (i as u64 + 1)) as usize);
-    }
-    for (window, b_first) in order.into_iter().enumerate() {
+    for (window, b_first) in paired::order(windows, 41, launch).into_iter().enumerate() {
         let first = fixtures.each_mut().map(|f| f.time(b_first));
         let second = fixtures.each_mut().map(|f| f.time(!b_first));
         let (a, b) = if b_first {
@@ -296,31 +291,11 @@ fn measure(launch: u64, windows: usize, window_ms: u64) {
         }
     }
     for fixture in fixtures {
-        let (lo, hi) = bootstrap(&fixture.logs);
+        let (lo, hi) = paired::bootstrap(&fixture.logs, SEED);
         println!(
             "launch_gmean {} {:.12} window_bootstrap95=[{lo:.6},{hi:.6}]",
             fixture.corpus.name,
             mean(&fixture.logs).exp()
         );
     }
-}
-
-fn mean(values: &[f64]) -> f64 {
-    values.iter().sum::<f64>() / values.len() as f64
-}
-
-// Percentile bootstrap of paired log throughput ratios, conditional on this launch.
-fn bootstrap(logs: &[f64]) -> (f64, f64) {
-    let mut samples = [0.0_f64; 2000];
-    for (i, value) in samples.iter_mut().enumerate() {
-        let sum: f64 = (0..logs.len())
-            .map(|j| {
-                let draw = keyed_u64(SEED, i as u64, RngDomain::DrawChoice, j as u64);
-                logs[(draw % logs.len() as u64) as usize]
-            })
-            .sum();
-        *value = (sum / logs.len() as f64).exp();
-    }
-    samples.sort_unstable_by(f64::total_cmp);
-    (samples[49], samples[1949])
 }

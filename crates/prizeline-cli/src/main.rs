@@ -1,6 +1,7 @@
 mod bench_env;
 mod bench_search;
 mod bench_undo;
+mod paired;
 mod soak;
 
 use prizeline_cards_micro::TIER_0A_TARGET_MAX_NODES;

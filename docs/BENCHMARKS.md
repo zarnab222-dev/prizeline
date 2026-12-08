@@ -116,6 +116,7 @@ receipts for the counts quoted in `README.md`. correctness and inventory only; t
 ### experimental hygiene
 - **frozen workload:** pin CPU SKU, core count, thread affinity, compiler flags, Rust toolchain, ruleset revision, deck pair, model checkpoint hashes, seeds, and exact definition of a *decision* vs *turn* vs *VM instruction*.
 - **measurement protocol:** paired randomized ordering across variants, warmup followed by `10 × 30s` windows per variant repeated across independent process launches. report raw per-run values, paired ratios, intervals across independent launches, completed games, decisions/game, and truncation rate.
+- **paired cli mode:** `bench-search` and `bench-env` accept `--windows N [--order-seed U64] [--flush-llc-mb MB] [--vs "<B flags>"]`: two independently built variants run fixed equal work per window in balanced randomized AB/BA order, a read-only LLC scrub runs before every timed segment (outside timing), and each window prints raw seconds, throughput, B/A ratio, and both state digests; the summary reports the paired gmean B/A ratio with a 2,000-resample window bootstrap 95% CI. omitting `--vs` is an A/A null check and exits non-zero on any digest mismatch. without `--windows` the single-pass output is unchanged.
 
 ### pre-registered optimization gates
 

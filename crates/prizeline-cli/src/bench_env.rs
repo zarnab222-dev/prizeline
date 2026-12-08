@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use crate::paired;
 use prizeline_core::{RngDomain, keyed_u64};
 use prizeline_env::{
     CardPool, EnvError, FinishedGame, ObsMode, OutBuffers, OutMeta, PoolConfig, SchemaDescriptor,
@@ -7,7 +8,7 @@ use prizeline_env::{
 };
 
 const TRACE_TICKS: usize = 8;
-const USAGE: &str = "bench-env [--workload micro|worlds2026] [--slots N] [--threads W] [--groups 1|2] [--api split|fused] [--obs-mode native|masked] [--seconds S] [--seed U64] [--ctde-priv]";
+const USAGE: &str = "bench-env [--workload micro|worlds2026] [--slots N] [--threads W] [--groups 1|2] [--api split|fused] [--obs-mode native|masked] [--seconds S] [--seed U64] [--ctde-priv] [--windows N [--order-seed U64] [--flush-llc-mb MB] [--vs \"<B flags>\"]]";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Api {
@@ -298,8 +299,142 @@ impl Driver {
 }
 
 pub fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
-    let opts = Options::parse(args)?;
-    benchmark(&opts).map(|_| ())
+    let (paired, rest) = paired::split_args(args)?;
+    let a = Options::parse(rest.iter().cloned())?;
+    match paired {
+        None => benchmark(&a).map(|_| ()),
+        Some(p) => {
+            let b = Options::parse(rest.into_iter().chain(p.vs.iter().cloned()))?;
+            run_paired(&p, &a, &b)
+        }
+    }
+}
+
+impl Driver {
+    /// Digest of every slot's current record (batch row zeroed, as in the
+    /// trace), live observation row, and game counter. Read-only; computed
+    /// outside timing.
+    fn state_digest(&self) -> u64 {
+        let mut h = 0;
+        for lane in &self.lanes {
+            for local in 0..lane.buf.n {
+                let mut record = lane.buf.record(local);
+                let row = if record[rec::LIVE] == 1 {
+                    lane.buf.row_digest(record[rec::BATCH_ROW] as usize)
+                } else {
+                    0
+                };
+                record[rec::BATCH_ROW] = 0;
+                h = record
+                    .into_iter()
+                    .fold(mix(mix(h, row), lane.games[local]), |h, v| mix(h, v as u64));
+            }
+        }
+        h
+    }
+
+    fn trace_hash(&self) -> u64 {
+        self.lanes
+            .iter()
+            .flat_map(|l| &l.trace)
+            .copied()
+            .fold(0, mix)
+    }
+
+    /// One fixed-work paired window of `ticks` ticks under `api`.
+    fn window(&mut self, api: Api, ticks: u64) -> Result<paired::Sample, String> {
+        let mut stats = Stats::default();
+        let start = Instant::now();
+        for _ in 0..ticks {
+            self.tick(&mut stats, api, false)
+                .map_err(|e| e.to_string())?;
+        }
+        let seconds = start.elapsed().as_secs_f64();
+        Ok(paired::Sample {
+            seconds,
+            rate: stats.decisions as f64 / seconds,
+            digest: mix(mix(self.state_digest(), stats.decisions), stats.games),
+        })
+    }
+}
+
+fn config_json(opts: &Options, driver: &Driver) -> String {
+    format!(
+        r#"{{"workload":"{}","api":"{}","slots":{},"threads":{},"groups":{},"obs_mode":"{}","ctde_priv":{},"seed":{},"trace_hash":"{:016x}"}}"#,
+        opts.workload,
+        api_name(opts.api),
+        opts.config.n_slots,
+        opts.config.n_workers,
+        opts.config.n_groups,
+        obs_name(opts),
+        opts.config.ctde_priv,
+        opts.seed,
+        driver.trace_hash(),
+    )
+}
+
+fn api_name(api: Api) -> &'static str {
+    match api {
+        Api::Split => "split",
+        Api::Fused => "fused",
+    }
+}
+
+fn obs_name(opts: &Options) -> &'static str {
+    if matches!(opts.config.obs_mode, ObsMode::NativePlayerView) {
+        "native"
+    } else {
+        "masked"
+    }
+}
+
+/// Interleaved paired windows over two independently built pools that advance
+/// in lockstep (equal ticks per window), so A/A state digests match per window.
+/// `--seconds` is the per-variant timed budget, split over windows after a
+/// `TRACE_TICKS` calibration.
+fn run_paired(p: &paired::Paired, a_opts: &Options, b_opts: &Options) -> Result<(), String> {
+    let mut a = Driver::new(a_opts)?;
+    let mut b = Driver::new(b_opts)?;
+    let mut wall = [0.0f64; 2];
+    for ((driver, opts), w) in [(&mut a, a_opts), (&mut b, b_opts)]
+        .into_iter()
+        .zip(&mut wall)
+    {
+        for trace in [true, false] {
+            let start = Instant::now();
+            for _ in 0..TRACE_TICKS {
+                driver
+                    .tick(&mut Stats::default(), opts.api, trace)
+                    .map_err(|e| e.to_string())?;
+            }
+            *w = start.elapsed().as_secs_f64();
+        }
+    }
+    let per_tick = wall[0].max(wall[1]) / TRACE_TICKS as f64;
+    let per_window = a_opts.seconds.as_secs_f64() / p.windows as f64;
+    let ticks = ((per_window / per_tick).ceil() as u64).max(1);
+    let (gmean, lo, hi, mut equal) = paired::drive(p, "dec_s", |is_b, _| {
+        if is_b {
+            b.window(b_opts.api, ticks)
+        } else {
+            a.window(a_opts.api, ticks)
+        }
+    })?;
+    equal &= a.trace_hash() == b.trace_hash();
+    let git_field = option_env!("PRIZELINE_GIT_REV")
+        .filter(|rev| (7..=64).contains(&rev.len()) && rev.bytes().all(|c| c.is_ascii_hexdigit()))
+        .map(|rev| format!(r#""git_rev":"{rev}","#))
+        .unwrap_or_default();
+    println!(
+        r#"{{{}"ruleset":"{:?}","ticks_per_window":{},"a":{},"b":{},{}}}"#,
+        git_field,
+        a.pool_ruleset,
+        ticks,
+        config_json(a_opts, &a),
+        config_json(b_opts, &b),
+        paired::summary_fields(p, gmean, lo, hi, equal),
+    );
+    paired::check_aa(p, equal)
 }
 
 fn benchmark(opts: &Options) -> Result<u64, String> {
@@ -310,12 +445,7 @@ fn benchmark(opts: &Options) -> Result<u64, String> {
             .tick(&mut Stats::default(), api, true)
             .map_err(|e| e.to_string())?;
     }
-    let hash = driver
-        .lanes
-        .iter()
-        .flat_map(|l| &l.trace)
-        .copied()
-        .fold(0, mix);
+    let hash = driver.trace_hash();
     let mut stats = Stats::default();
     let start = Instant::now();
     loop {
@@ -345,11 +475,7 @@ fn benchmark(opts: &Options) -> Result<u64, String> {
     } else {
         "post_run_sync_probe"
     };
-    let obs = if matches!(opts.config.obs_mode, ObsMode::NativePlayerView) {
-        "native"
-    } else {
-        "masked"
-    };
+    let obs = obs_name(opts);
     let deck_corpus = if opts.workload == "micro" {
         "tier 0a Volt vs Tide"
     } else {
@@ -370,10 +496,7 @@ fn benchmark(opts: &Options) -> Result<u64, String> {
         driver.pool_ruleset,
         opts.workload,
         deck_corpus,
-        match api {
-            Api::Split => "split",
-            Api::Fused => "fused",
-        },
+        api_name(api),
         opts.config.n_slots,
         opts.config.n_workers,
         opts.config.n_groups,
@@ -441,6 +564,42 @@ mod tests {
         assert_eq!(sync, benchmark(&opts).unwrap());
         opts.seed += 1;
         assert_ne!(sync, benchmark(&opts).unwrap());
+    }
+
+    #[test]
+    fn paired_windows_aa_and_api_variants_share_digests() {
+        let base = "--workload micro --slots 4 --threads 2 --seconds 0.01 --obs-mode native";
+        let parse = |extra: &str| {
+            Options::parse(
+                format!("{base} {extra}")
+                    .split_whitespace()
+                    .map(String::from),
+            )
+            .unwrap()
+        };
+        let p = |vs: &str| paired::Paired {
+            windows: 3,
+            order_seed: 41,
+            flush_llc_mb: 1,
+            vs: vs.split_whitespace().map(String::from).collect(),
+        };
+        run_paired(&p(""), &parse(""), &parse("")).unwrap();
+        // Group count and API do not change trajectories, only timing.
+        run_paired(&p("--groups 2"), &parse(""), &parse("--groups 2")).unwrap();
+        let mut a = Driver::new(&parse("")).unwrap();
+        let mut b = Driver::new(&parse("--groups 2 --api fused")).unwrap();
+        for _ in 0..3 {
+            let (sa, sb) = (
+                a.window(Api::Split, 5).unwrap(),
+                b.window(Api::Fused, 5).unwrap(),
+            );
+            assert_eq!(sa.digest, sb.digest);
+        }
+        let mut c = Driver::new(&parse("--seed 7")).unwrap();
+        assert_ne!(
+            a.window(Api::Split, 5).unwrap().digest,
+            c.window(Api::Split, 5).unwrap().digest
+        );
     }
 
     #[test]
