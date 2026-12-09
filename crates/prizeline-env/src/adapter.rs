@@ -68,6 +68,14 @@ impl ActionMap {
         self.options.len() + usize::from(self.submit.is_some())
     }
 
+    /// Empty the map, keeping its option capacity.
+    fn reset(&mut self) {
+        self.options.clear();
+        self.submit = None;
+        self.retreat_sub_prompt = false;
+        self.opp_energy_flat_prompt = false;
+    }
+
     /// Resolve a policy column (`0 <= idx < visible_count`).
     pub fn resolve(&self, idx: i32) -> Option<AdapterChoice> {
         let i = usize::try_from(idx).ok()?;
@@ -81,10 +89,25 @@ impl ActionMap {
     }
 }
 
+/// Empty map with room for every legal action.
+fn presized(legal: &ActionList) -> ActionMap {
+    ActionMap {
+        options: Vec::with_capacity(legal.as_slice().len()),
+        ..ActionMap::default()
+    }
+}
+
 impl ActionAdapter {
     /// Build the column map for the current decision from the canonical legal list.
     pub fn build_map(self, state: AdapterState, legal: &ActionList) -> ActionMap {
-        let mut map = ActionMap::default();
+        let mut map = presized(legal);
+        self.fill_map(state, legal, &mut map);
+        map
+    }
+
+    /// `build_map` into `map`, reusing its option capacity.
+    fn fill_map(self, state: AdapterState, legal: &ActionList, map: &mut ActionMap) {
+        map.reset();
         if state == AdapterState::PendingRetreatBench {
             map.retreat_sub_prompt = true;
             map.options.extend(
@@ -94,7 +117,7 @@ impl ActionAdapter {
                     .filter(|a| matches!(a, Action::Retreat { .. }))
                     .map(|&a| AdapterChoice::Native(a)),
             );
-            return map;
+            return;
         }
         let mut retreat_pushed = false;
         for &a in legal.as_slice() {
@@ -109,7 +132,6 @@ impl ActionAdapter {
                 _ => map.options.push(AdapterChoice::Native(a)),
             }
         }
-        map
     }
 
     /// Build the column map using live match context so `DittoCompat` can flatten
@@ -121,14 +143,26 @@ impl ActionAdapter {
         spec: &MatchSpec,
         legal: &ActionList,
     ) -> ActionMap {
+        let mut map = presized(legal);
+        self.fill_map_for_state(state, st, spec, legal, &mut map);
+        map
+    }
+
+    /// `build_map_for_state` into `map`, reusing its option capacity.
+    pub(crate) fn fill_map_for_state(
+        self,
+        state: AdapterState,
+        st: &MatchState,
+        spec: &MatchSpec,
+        legal: &ActionList,
+        map: &mut ActionMap,
+    ) {
+        map.reset();
         if self == ActionAdapter::DittoCompat
             && state == AdapterState::Idle
             && let Some(special_only) = st.opp_energy_discard_host_special_only(spec)
         {
-            let mut map = ActionMap {
-                opp_energy_flat_prompt: true,
-                ..ActionMap::default()
-            };
+            map.opp_energy_flat_prompt = true;
             let mut defs = [CardDefId(0); MAX_CARDS];
             for &a in legal.as_slice() {
                 match a {
@@ -149,10 +183,10 @@ impl ActionAdapter {
                 }
             }
             if !map.options.is_empty() {
-                return map;
+                return;
             }
         }
-        self.build_map(state, legal)
+        self.fill_map(state, legal, map);
     }
 
     /// Apply a resolved choice. Returns `None` when the choice only opened the

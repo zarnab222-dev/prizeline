@@ -21,14 +21,14 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 
 use prizeline_core::{
-    MAX_CARDS, MatchSpec, MatchState, Phase, RngDomain, Seat, SettledMainHistory,
+    ActionList, MAX_CARDS, MatchSpec, MatchState, Phase, RngDomain, Seat, SettledMainHistory,
     SettledMainSnapshot, StepOutcome, keyed_u64,
 };
 
 use crate::adapter::{ActionAdapter, ActionMap, AdapterChoice, AdapterState};
 use crate::obs::{
-    ActiveEntry, DecisionView, EncodedObs, MaskKey, ObsMode, OutView, SlotRecord, assemble,
-    encode_decision,
+    ActiveEntry, DecisionView, EncodeScratch, MaskKey, ObsMode, ObsSrc, OutView, PackedObs,
+    PackedSlab, SlotRecord, assemble, encode_packed,
 };
 use crate::pool::VecEnvPool;
 use crate::schema::{ResolvedSchema, SchemaDescriptor};
@@ -105,23 +105,33 @@ struct ChildOut {
     rec: SearchRecord,
     srec: SlotRecord,
     decision: bool,
-    obs: Option<(Seat, EncodedObs)>,
+    /// `(seat, encode context id, rows in that context's slab)`.
+    obs: Option<(Seat, usize, PackedObs)>,
+}
+
+/// Per-participant reusable encode state: scratch rows plus the native-dtype
+/// slab every child this participant encodes in one round is appended to.
+#[derive(Default)]
+struct EncodeCtx {
+    scratch: EncodeScratch,
+    slab: PackedSlab,
 }
 
 impl Shared {
-    fn legal_map(&self, n: &Node) -> ActionMap {
+    fn legal_map(&self, n: &Node, legal: &mut ActionList) -> ActionMap {
         if !is_decision(&n.st) {
             return ActionMap::default();
         }
+        n.st.fill_legal_actions(&n.spec, legal);
         self.adapter
-            .build_map_for_state(n.adapter_state, &n.st, &n.spec, &n.st.legal_actions(&n.spec))
+            .build_map_for_state(n.adapter_state, &n.st, &n.spec, legal)
     }
 
     fn map_of<'a>(&self, n: &'a Node) -> &'a ActionMap {
-        n.map.get_or_init(|| self.legal_map(n))
+        n.map.get_or_init(|| self.legal_map(n, &mut ActionList::new()))
     }
 
-    fn step_child(&self, it: &StepItem, encode: bool) -> ChildOut {
+    fn step_child(&self, it: &StepItem, encode: bool, ctx: &mut EncodeCtx, ctx_id: usize) -> ChildOut {
         let parent = &*it.parent;
         let spec = Arc::clone(&parent.spec);
         let mut st = if it.honest && is_decision(&parent.st) {
@@ -186,7 +196,7 @@ impl Shared {
         } else if is_decision(&child.st) {
             decision = true;
             let viewer = child.st.chooser();
-            let map = self.legal_map(&child);
+            let map = self.legal_map(&child, &mut ctx.scratch.action_list);
             rec.select_player = viewer as i32;
             rec.option_count = map.option_count() as i32;
             rec.can_submit = i32::from(map.can_submit());
@@ -215,7 +225,7 @@ impl Shared {
                     },
                     ObsMode::NativePlayerView => MaskKey::default(),
                 };
-                let enc = encode_decision(
+                let enc = encode_packed(
                     &self.schema,
                     &self.vocab,
                     &self.obs_mode,
@@ -228,8 +238,10 @@ impl Shared {
                         key,
                         dec_idx: child.rollout_step,
                     },
+                    &mut ctx.scratch,
+                    &mut ctx.slab,
                 );
-                obs = Some((viewer, enc));
+                obs = Some((viewer, ctx_id, enc));
             }
             child.map = OnceLock::from(map);
         }
@@ -250,16 +262,43 @@ trait Task: Send + Sync {
     fn work(&self);
 }
 
-struct Indexed<T, F> {
+/// Indexed work plus a pool of per-participant contexts `C`: each participant
+/// takes one context (`id` = take order) for the whole round and returns it.
+struct Indexed<T, C, F> {
     n: usize,
     chunk: usize,
     next: AtomicUsize,
     f: F,
     out: Mutex<Vec<(usize, Caught<T>)>>,
+    free: Mutex<Vec<C>>,
+    next_ctx: AtomicUsize,
+    used: Mutex<Vec<(usize, C)>>,
 }
 
-impl<T: Send, F: Fn(usize) -> T + Send + Sync> Task for Indexed<T, F> {
+impl<T, C: Default, F: Fn(usize, &mut C, usize) -> T> Indexed<T, C, F> {
+    fn take_ctx(&self) -> (usize, C) {
+        let ctx = self
+            .free
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop()
+            .unwrap_or_default();
+        (self.next_ctx.fetch_add(1, Ordering::Relaxed), ctx)
+    }
+
+    /// Contexts in id order.
+    fn take_ctxs(&self) -> Vec<C> {
+        let mut used = std::mem::take(&mut *self.used.lock().unwrap_or_else(PoisonError::into_inner));
+        used.sort_unstable_by_key(|&(id, _)| id);
+        used.into_iter().map(|(_, c)| c).collect()
+    }
+}
+
+impl<T: Send, C: Default + Send, F: Fn(usize, &mut C, usize) -> T + Send + Sync> Task
+    for Indexed<T, C, F>
+{
     fn work(&self) {
+        let (id, mut ctx) = self.take_ctx();
         let mut local = Vec::new();
         loop {
             let lo = self.next.fetch_add(self.chunk, Ordering::Relaxed);
@@ -267,13 +306,17 @@ impl<T: Send, F: Fn(usize) -> T + Send + Sync> Task for Indexed<T, F> {
                 break;
             }
             for i in lo..(lo + self.chunk).min(self.n) {
-                local.push((i, catch_unwind(AssertUnwindSafe(|| (self.f)(i)))));
+                local.push((i, catch_unwind(AssertUnwindSafe(|| (self.f)(i, &mut ctx, id)))));
             }
         }
         self.out
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .extend(local);
+        self.used
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((id, ctx));
     }
 }
 
@@ -314,15 +357,23 @@ impl Workers {
         Ok(workers)
     }
 
-    /// `f(0..n)` in index order. Each call's panic is caught so the caller can
-    /// report outcomes in input order regardless of which thread ran them.
-    fn run<T, F>(&self, n: usize, f: F) -> Vec<Caught<T>>
+    /// `f(i, ctx, ctx_id)` for `i` in `0..n`, results in index order. Each
+    /// participant runs its items with one context taken from `ctxs` (or a
+    /// default one); the contexts come back indexed by `ctx_id`. Each call's
+    /// panic is caught so the caller can report outcomes in input order
+    /// regardless of which thread ran them.
+    fn run<T, C, F>(&self, n: usize, mut ctxs: Vec<C>, f: F) -> (Vec<Caught<T>>, Vec<C>)
     where
         T: Send + 'static,
-        F: Fn(usize) -> T + Send + Sync + 'static,
+        C: Default + Send + 'static,
+        F: Fn(usize, &mut C, usize) -> T + Send + Sync + 'static,
     {
         if self.txs.is_empty() || n < PAR_MIN {
-            return (0..n).map(|i| catch_unwind(AssertUnwindSafe(|| f(i)))).collect();
+            let mut ctx = ctxs.pop().unwrap_or_default();
+            let out = (0..n)
+                .map(|i| catch_unwind(AssertUnwindSafe(|| f(i, &mut ctx, 0))))
+                .collect();
+            return (out, vec![ctx]);
         }
         let participants = self.txs.len() + 1;
         let task = Arc::new(Indexed {
@@ -331,6 +382,9 @@ impl Workers {
             next: AtomicUsize::new(0),
             f,
             out: Mutex::new(Vec::with_capacity(n)),
+            free: Mutex::new(ctxs),
+            next_ctx: AtomicUsize::new(0),
+            used: Mutex::new(Vec::with_capacity(participants)),
         });
         let (done, finished) = channel();
         let mut sent = 0;
@@ -354,7 +408,7 @@ impl Workers {
         let mut out = std::mem::take(&mut *task.out.lock().unwrap_or_else(PoisonError::into_inner));
         assert_eq!(out.len(), n, "search worker exited mid-batch");
         out.sort_unstable_by_key(|&(i, _)| i);
-        out.into_iter().map(|(_, r)| r).collect()
+        (out.into_iter().map(|(_, r)| r).collect(), task.take_ctxs())
     }
 }
 
@@ -375,6 +429,8 @@ pub struct SearchPool {
     ctx_nodes: BTreeMap<u32, Vec<i64>>,
     next_id: i64,
     workers: Workers,
+    /// Encode contexts reused across `step_many` rounds.
+    ctxs: Vec<EncodeCtx>,
 }
 
 impl SearchPool {
@@ -416,6 +472,7 @@ impl SearchPool {
             ctx_nodes: BTreeMap::new(),
             next_id: 1,
             workers: Workers::spawn(threads - 1)?,
+            ctxs: Vec::new(),
         })
     }
 
@@ -571,21 +628,38 @@ impl SearchPool {
         }
 
         // Validate: distinct parents (up to the first unknown id) share one cached map.
+        // Few distinct parents (the PIMC common case) resolve by linear scan;
+        // the hash index is only built past `SCAN_MAX`.
+        const SCAN_MAX: usize = 16;
         let mut parents: Vec<Arc<Node>> = Vec::new();
+        let mut parent_ids: Vec<i64> = Vec::new();
         let mut parent_of: HashMap<i64, usize> = HashMap::new();
         let mut parent_idx = Vec::with_capacity(n);
         let mut unknown = false;
         for id in node_ids {
-            let k = match parent_of.get(id) {
-                Some(&k) => k,
+            let found = if parent_ids.len() <= SCAN_MAX {
+                parent_ids.iter().position(|p| p == id)
+            } else {
+                parent_of.get(id).copied()
+            };
+            let k = match found {
+                Some(k) => k,
                 None => {
                     let Some(p) = self.nodes.get(id) else {
                         unknown = true;
                         break;
                     };
                     parents.push(Arc::clone(p));
-                    parent_of.insert(*id, parents.len() - 1);
-                    parents.len() - 1
+                    parent_ids.push(*id);
+                    let k = parent_ids.len() - 1;
+                    if parent_ids.len() > SCAN_MAX {
+                        if parent_of.is_empty() {
+                            parent_of.extend(parent_ids.iter().enumerate().map(|(k, &id)| (id, k)));
+                        } else {
+                            parent_of.insert(*id, k);
+                        }
+                    }
+                    k
                 }
             };
             parent_idx.push(k);
@@ -604,7 +678,7 @@ impl SearchPool {
                 Arc::clone(&parents),
                 Arc::clone(&pending),
             );
-            let results = self.workers.run(pending.len(), move |j| {
+            let (results, _) = self.workers.run(pending.len(), Vec::<()>::new(), move |j, _, _| {
                 shared.map_of(&parents[todo[j]]);
             });
             for (&k, r) in pending.iter().zip(results) {
@@ -638,13 +712,20 @@ impl SearchPool {
             .collect();
         drop(parents);
         let encode = out_view.is_some();
-        let mut children: Vec<ChildOut> = {
+        let mut ctxs = std::mem::take(&mut self.ctxs);
+        for c in &mut ctxs {
+            c.slab.clear();
+        }
+        let (mut children, ctxs): (Vec<ChildOut>, Vec<EncodeCtx>) = {
             let (shared, items) = (Arc::clone(&self.shared), Arc::new(items));
-            self.workers
-                .run(n, move |i| shared.step_child(&items[i], encode))
+            let (results, ctxs) = self.workers.run(n, ctxs, move |i, ctx, id| {
+                shared.step_child(&items[i], encode, ctx, id)
+            });
+            let children = results
                 .into_iter()
                 .map(|r| r.unwrap_or_else(|payload| resume_unwind(payload)))
-                .collect()
+                .collect();
+            (children, ctxs)
         };
 
         // Commit in input order.
@@ -657,16 +738,21 @@ impl SearchPool {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, c)| {
-                    c.obs.as_ref().map(|(seat, obs)| ActiveEntry {
+                    c.obs.as_ref().map(|(seat, ctx, obs)| ActiveEntry {
                         local: i,
                         global: i,
                         seat: *seat,
-                        obs,
+                        obs: ObsSrc::Packed(obs, &ctxs[*ctx].slab),
                         priv_bags: None,
                     })
                 })
                 .collect();
-            assemble(&self.shared.schema, &slot_records, &active, out)?;
+            let assembled = assemble(&self.shared.schema, &slot_records, &active, out);
+            drop(active);
+            self.ctxs = ctxs;
+            assembled?;
+        } else {
+            self.ctxs = ctxs;
         }
         Ok(children
             .into_iter()

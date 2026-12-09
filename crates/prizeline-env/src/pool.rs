@@ -10,8 +10,8 @@
 //! and `Drop` drains every queued job before joining the workers.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use prizeline_core::{
@@ -21,8 +21,8 @@ use prizeline_core::{
 
 use crate::adapter::{ActionAdapter, ActionMap, AdapterState};
 use crate::obs::{
-    ActiveEntry, DecisionView, EncodedObs, MaskKey, ObsMode, OutView, PRIV_HAND_WIDTH,
-    PRIV_PRIZE_WIDTH, SlotRecord, assemble, encode_decision,
+    ActiveEntry, DecisionView, EncodeScratch, MaskKey, ObsMode, ObsSrc, OutView, PRIV_HAND_WIDTH,
+    PRIV_PRIZE_WIDTH, PackedObs, PackedSlab, SlotRecord, assemble, encode_packed,
 };
 use crate::schema::{ResolvedSchema, SchemaDescriptor};
 use crate::vocab::VocabRemap;
@@ -120,6 +120,9 @@ struct Shared {
     schema: ResolvedSchema,
     vocab: VocabRemap,
     cfg: PoolConfig,
+    /// Per-worker free list of shard outputs the main thread hands back after
+    /// assembly, so steady-state encoding reuses every buffer.
+    recycle: Vec<Mutex<Vec<ShardOut>>>,
 }
 
 struct MatchSlot {
@@ -127,7 +130,10 @@ struct MatchSlot {
     spec: Arc<MatchSpec>,
     ext: Box<[i32; MAX_CARDS]>,
     adapter_state: AdapterState,
-    map: Option<ActionMap>,
+    /// Column map of the last encode (capacity reused across decisions).
+    map: ActionMap,
+    /// `map` describes the current decision.
+    map_live: bool,
     seed: u64,
     decisions: u32,
     finished: Option<(i32, bool)>,
@@ -151,12 +157,26 @@ struct SlotReport {
     slot: usize,
     record: SlotRecord,
     seat: Seat,
-    obs: Option<EncodedObs>,
-    priv_bags: Option<Box<([i32; PRIV_HAND_WIDTH], [i32; PRIV_PRIZE_WIDTH])>>,
+    /// Encoded rows in the shard's `slab`.
+    obs: Option<PackedObs>,
+    /// Index into the shard's `privs`.
+    priv_bags: Option<usize>,
     finished_now: Option<FinishedGame>,
 }
 
-type RunReply = Result<Vec<SlotReport>, EnvError>;
+type PrivBags = ([i32; PRIV_HAND_WIDTH], [i32; PRIV_PRIZE_WIDTH]);
+
+/// One worker's reports for one group run, in ascending slot order, plus the
+/// native-dtype cells and CTDE bags they reference.
+#[derive(Default)]
+struct ShardOut {
+    w: usize,
+    reports: Vec<SlotReport>,
+    slab: PackedSlab,
+    privs: Vec<PrivBags>,
+}
+
+type RunReply = Result<ShardOut, EnvError>;
 
 enum Job {
     Reset {
@@ -237,7 +257,8 @@ fn new_slot(r: Refill) -> MatchSlot {
         spec: r.spec,
         ext: r.ext,
         adapter_state: AdapterState::Idle,
-        map: None,
+        map: ActionMap::default(),
+        map_live: false,
         seed: r.seed,
         decisions: 0,
         finished,
@@ -252,7 +273,13 @@ fn empty_record() -> SlotRecord {
     }
 }
 
-fn encode_slot(shared: &Shared, slot: usize, ms: Option<&mut MatchSlot>) -> SlotReport {
+fn encode_slot(
+    shared: &Shared,
+    slot: usize,
+    ms: Option<&mut MatchSlot>,
+    sc: &mut EncodeScratch,
+    out: &mut ShardOut,
+) -> SlotReport {
     let mut report = SlotReport {
         slot,
         record: empty_record(),
@@ -270,12 +297,17 @@ fn encode_slot(shared: &Shared, slot: usize, ms: Option<&mut MatchSlot>) -> Slot
         return report;
     }
     let viewer = ms.st.chooser();
-    let legal = ms.st.legal_actions(&ms.spec);
-    let map = shared
-        .cfg
-        .adapter
-        .build_map_for_state(ms.adapter_state, &ms.st, &ms.spec, &legal);
-    let obs = encode_decision(
+    ms.st.fill_legal_actions(&ms.spec, &mut sc.action_list);
+    shared.cfg.adapter.fill_map_for_state(
+        ms.adapter_state,
+        &ms.st,
+        &ms.spec,
+        &sc.action_list,
+        &mut ms.map,
+    );
+    ms.map_live = true;
+    let map = &ms.map;
+    let obs = encode_packed(
         &shared.schema,
         &shared.vocab,
         &shared.cfg.obs_mode,
@@ -284,7 +316,7 @@ fn encode_slot(shared: &Shared, slot: usize, ms: Option<&mut MatchSlot>) -> Slot
             spec: &ms.spec,
             ext: &ms.ext,
             viewer,
-            map: &map,
+            map,
             key: MaskKey {
                 seed: ms.seed,
                 seat: viewer as u32,
@@ -292,9 +324,12 @@ fn encode_slot(shared: &Shared, slot: usize, ms: Option<&mut MatchSlot>) -> Slot
             },
             dec_idx: ms.decisions,
         },
+        sc,
+        &mut out.slab,
     );
     if shared.cfg.ctde_priv {
-        report.priv_bags = Some(Box::new(priv_bags(&shared.vocab, ms, viewer)));
+        report.priv_bags = Some(out.privs.len());
+        out.privs.push(priv_bags(&shared.vocab, ms, viewer));
     }
     report.record.live = 1;
     report.record.select_player = viewer as i32;
@@ -305,7 +340,6 @@ fn encode_slot(shared: &Shared, slot: usize, ms: Option<&mut MatchSlot>) -> Slot
     report.record.visible_count = map.visible_count() as i32;
     report.seat = viewer;
     report.obs = Some(obs);
-    ms.map = Some(map);
     report
 }
 
@@ -346,12 +380,13 @@ fn step_slot(shared: &Shared, slot: usize, cell: &mut Option<MatchSlot>, step: &
     }
     let ms = cell.as_mut()?;
     let action = step.actions[slot - step.lo];
-    let map = ms.map.take();
+    let map_live = std::mem::replace(&mut ms.map_live, false);
     if action < 0 {
         return None;
     }
-    let choice = map
-        .and_then(|m| m.resolve(action))
+    let choice = map_live
+        .then(|| ms.map.resolve(action))
+        .flatten()
         .expect("action validated against the cached map at submit");
     if let Some(out) = shared
         .cfg
@@ -382,6 +417,12 @@ fn step_slot(shared: &Shared, slot: usize, cell: &mut Option<MatchSlot>, step: &
     })
 }
 
+/// First slot `>= lo` owned by worker `w`.
+fn first_owned(lo: usize, w: usize, n_workers: usize) -> usize {
+    lo + (w + n_workers - lo % n_workers) % n_workers
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_shard(
     shared: &Shared,
     w: usize,
@@ -390,21 +431,29 @@ fn run_shard(
     (lo, hi): (usize, usize),
     step: Option<&OwnedStep>,
     encode: bool,
-) -> Vec<SlotReport> {
-    let first = lo + (w + n_workers - lo % n_workers) % n_workers;
-    let mut out = Vec::new();
-    for slot in (first..hi).step_by(n_workers) {
+    sc: &mut EncodeScratch,
+) -> ShardOut {
+    let mut out = shared.recycle[w]
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .pop()
+        .unwrap_or_default();
+    out.w = w;
+    out.reports.clear();
+    out.slab.clear();
+    out.privs.clear();
+    for slot in (first_owned(lo, w, n_workers)..hi).step_by(n_workers) {
         let cell = &mut slots[slot / n_workers];
         let finished_now = step.and_then(|s| step_slot(shared, slot, cell, s));
         let mut report = if encode {
-            encode_slot(shared, slot, cell.as_mut())
+            encode_slot(shared, slot, cell.as_mut(), sc, &mut out)
         } else {
             let mut r = encode_slot_record_only(cell.as_ref());
             r.slot = slot;
             r
         };
         report.finished_now = finished_now;
-        out.push(report);
+        out.reports.push(report);
     }
     out
 }
@@ -440,6 +489,7 @@ fn worker_main(shared: Arc<Shared>, w: usize, n_workers: usize, rx: Receiver<Job
     // Index `s / n_workers` for owned slot `s` (`s % n_workers == w`).
     let mut slots: Vec<Option<MatchSlot>> =
         (0..n_slots.div_ceil(n_workers)).map(|_| None).collect();
+    let mut scratch = EncodeScratch::default();
     while let Ok(job) = rx.recv() {
         match job {
             Job::Shutdown => break,
@@ -460,7 +510,16 @@ fn worker_main(shared: Arc<Shared>, w: usize, n_workers: usize, rx: Receiver<Job
                 reply,
             } => {
                 let r = catch_unwind(AssertUnwindSafe(|| {
-                    run_shard(&shared, w, n_workers, &mut slots, (lo, hi), step.as_deref(), encode)
+                    run_shard(
+                        &shared,
+                        w,
+                        n_workers,
+                        &mut slots,
+                        (lo, hi),
+                        step.as_deref(),
+                        encode,
+                        &mut scratch,
+                    )
                 }));
                 let _ = reply.send(r.map_err(|_| EnvError::Panic));
             }
@@ -499,6 +558,7 @@ impl VecEnvPool {
             schema,
             vocab,
             cfg,
+            recycle: (0..cfg.n_workers).map(|_| Mutex::new(Vec::new())).collect(),
         });
         let mut workers = Vec::with_capacity(cfg.n_workers);
         for w in 0..cfg.n_workers {
@@ -708,13 +768,14 @@ impl VecEnvPool {
         g.state = GroupState::SteppingInFlight;
     }
 
-    fn collect(&mut self, gi: usize) -> Result<Vec<SlotReport>, EnvError> {
+    /// Every worker's shard for group `gi`, indexed by worker.
+    fn collect(&mut self, gi: usize) -> Result<Shards, EnvError> {
         let rx = self.groups[gi].rx.take().expect("in-flight group has a receiver");
-        let mut reports = Vec::with_capacity(self.groups[gi].hi - self.groups[gi].lo);
+        let mut shards = Vec::with_capacity(self.workers.len());
         let mut result = Ok(());
         for _ in 0..self.workers.len() {
             match rx.recv() {
-                Ok(Ok(r)) => reports.extend(r),
+                Ok(Ok(r)) => shards.push(r),
                 Ok(Err(e)) => result = Err(e),
                 Err(_) => {
                     result = Err(EnvError::Panic);
@@ -724,16 +785,31 @@ impl VecEnvPool {
         }
         self.groups[gi].state = GroupState::Idle;
         result?;
-        reports.sort_unstable_by_key(|r| r.slot);
-        let encoded = self.groups[gi].encode;
-        for r in &reports {
-            let c = &mut self.cache[r.slot];
-            if encoded {
+        shards.sort_unstable_by_key(|s| s.w);
+        let shards = Shards {
+            lo: self.groups[gi].lo,
+            hi: self.groups[gi].hi,
+            shards,
+        };
+        if self.groups[gi].encode {
+            for r in shards.shards.iter().flat_map(|s| &s.reports) {
+                let c = &mut self.cache[r.slot];
                 c.visible = r.record.visible_count;
                 c.terminal_seen = r.record.terminal == 1;
             }
         }
-        Ok(reports)
+        Ok(shards)
+    }
+
+    /// Hand every shard's buffers back to its worker.
+    fn recycle(&self, shards: Shards) {
+        for s in shards.shards {
+            let w = s.w;
+            self.shared.recycle[w]
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(s);
+        }
     }
 
     fn validate_and_copy(
@@ -848,9 +924,11 @@ impl VecEnvPool {
         if self.groups[gi].state != GroupState::SteppingInFlight || !self.groups[gi].encode {
             return Err(EnvError::InvalidArg("group has no in-flight step_and_encode"));
         }
-        let reports = self.collect(gi)?;
-        commit_finished(&reports, out_finished);
-        self.assemble_reports(gi, &reports, out_view)
+        let shards = self.collect(gi)?;
+        shards.commit_finished(out_finished);
+        let meta = self.assemble_reports(&shards, out_view);
+        self.recycle(shards);
+        meta
     }
 
     /// Synchronous step without encode (`finished_cap` checked before stepping).
@@ -863,8 +941,9 @@ impl VecEnvPool {
     ) -> Result<(), EnvError> {
         self.submit(group_id, inputs, finished_cap, false)?;
         let gi = self.group_index(group_id)?;
-        let reports = self.collect(gi)?;
-        commit_finished(&reports, out_finished);
+        let shards = self.collect(gi)?;
+        shards.commit_finished(out_finished);
+        self.recycle(shards);
         Ok(())
     }
 
@@ -880,30 +959,33 @@ impl VecEnvPool {
             return Err(EnvError::Busy);
         }
         self.dispatch_run(gi, None, true);
-        let reports = self.collect(gi)?;
-        self.assemble_reports(gi, &reports, out_view)
+        let shards = self.collect(gi)?;
+        let meta = self.assemble_reports(&shards, out_view);
+        self.recycle(shards);
+        meta
     }
 
     fn assemble_reports(
         &self,
-        gi: usize,
-        reports: &[SlotReport],
+        shards: &Shards,
         out_view: &mut OutView<'_>,
     ) -> Result<crate::OutMeta, EnvError> {
-        let lo = self.groups[gi].lo;
-        let records: Vec<SlotRecord> = reports.iter().map(|r| r.record).collect();
-        let active: Vec<ActiveEntry<'_>> = reports
-            .iter()
-            .filter_map(|r| {
-                r.obs.as_ref().map(|obs| ActiveEntry {
-                    local: r.slot - lo,
-                    global: r.slot,
+        let n = shards.hi - shards.lo;
+        let mut records = Vec::with_capacity(n);
+        let mut active = Vec::with_capacity(n);
+        for slot in shards.lo..shards.hi {
+            let (sh, r) = shards.report(slot);
+            records.push(r.record);
+            if let Some(obs) = &r.obs {
+                active.push(ActiveEntry {
+                    local: slot - shards.lo,
+                    global: slot,
                     seat: r.seat,
-                    obs,
-                    priv_bags: r.priv_bags.as_deref(),
-                })
-            })
-            .collect();
+                    obs: ObsSrc::Packed(obs, &sh.slab),
+                    priv_bags: r.priv_bags.map(|i| &sh.privs[i]),
+                });
+            }
+        }
         assemble(&self.shared.schema, &records, &active, out_view)
     }
 
@@ -926,9 +1008,30 @@ impl VecEnvPool {
     }
 }
 
-fn commit_finished(reports: &[SlotReport], out: &mut Vec<FinishedGame>) {
-    out.clear();
-    out.extend(reports.iter().filter_map(|r| r.finished_now));
+/// One group run's shards (indexed by worker) over slots `[lo, hi)`.
+struct Shards {
+    lo: usize,
+    hi: usize,
+    shards: Vec<ShardOut>,
+}
+
+impl Shards {
+    /// Slot `slot`'s shard and report: worker `slot % W` reports its owned
+    /// slots in ascending order starting at `first_owned`.
+    fn report(&self, slot: usize) -> (&ShardOut, &SlotReport) {
+        let n_workers = self.shards.len();
+        let w = slot % n_workers;
+        let sh = &self.shards[w];
+        let r = &sh.reports[(slot - first_owned(self.lo, w, n_workers)) / n_workers];
+        debug_assert_eq!(r.slot, slot);
+        (sh, r)
+    }
+
+    /// Newly finished games in slot order into `out` (cleared first).
+    fn commit_finished(&self, out: &mut Vec<FinishedGame>) {
+        out.clear();
+        out.extend((self.lo..self.hi).filter_map(|s| self.report(s).1.finished_now));
+    }
 }
 
 impl Drop for VecEnvPool {

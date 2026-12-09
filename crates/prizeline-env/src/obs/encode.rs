@@ -3,8 +3,8 @@
 //! card / board rows it references.
 
 use prizeline_core::{
-    Action, CardDefId, MAX_BOARD_SLOTS, MAX_CARDS, MatchSpec, MatchState, PromptKind, Seat,
-    VisibleBoardSlotRefs, VisibleCardRef, active_slot, bench_slot,
+    Action, ActionList, CardDefId, MAX_BOARD_SLOTS, MAX_CARDS, MatchSpec, MatchState, PromptKind,
+    Seat, VisibleBoardSlotRefs, VisibleCardRef, active_slot, bench_slot,
     state::{
         COND_ASLEEP, COND_BURNED, COND_CONFUSED, COND_PARALYZED, COND_POISONED,
         SEAT_FLAG_ENERGY_ATTACHED, SEAT_FLAG_KO_DURING_OPP_LAST_TURN, SEAT_FLAG_RETREATED,
@@ -13,12 +13,13 @@ use prizeline_core::{
 };
 
 use crate::adapter::{ActionMap, AdapterChoice};
-use crate::schema::{ArrayId, Family, PromptCode, ResolvedSchema, SemanticField as S};
+use crate::schema::{ArrayId, DType, Family, PromptCode, ResolvedSchema, SemanticField as S};
 use crate::vocab::VocabRemap;
 
+use super::buffers::{PackedObs, PackedSlab, f16_bits_to_f32, f32_to_f16_bits};
 use super::mask::{
-    KnownTop, MaskKey, ObsMode, RowPlan, SelectionFields, SelectionInputs, live_mask_draws,
-    served_selection_mask, served_unknown_pick, snapshot_plan,
+    KnownTop, MaskKey, ObsMode, RowPlan, SelectionFields, SelectionInputs, fill_snapshot_plan,
+    live_mask_draws, served_selection_mask, served_unknown_pick,
 };
 use super::{Cells, EncodedObs};
 
@@ -85,14 +86,21 @@ pub(super) struct F4Row {
     pub(super) ordinal: Option<i32>,
 }
 
-struct Writer<'a> {
-    schema: &'a ResolvedSchema,
-    cells: Vec<Cells>,
+/// Typed cell storage a `Writer` fills (`idx` is row-major within one array).
+trait CellSink {
+    /// Allocate zeroed cells for `counts` rows per family.
+    fn begin(&mut self, schema: &ResolvedSchema, counts: &[u32; 6]);
+    fn put(&mut self, arr: ArrayId, idx: usize, v: f64);
+    fn is_zero(&self, arr: ArrayId, idx: usize) -> bool;
+    fn get_i32(&self, arr: ArrayId, idx: usize) -> i32;
 }
 
-impl<'a> Writer<'a> {
-    fn new(schema: &'a ResolvedSchema, counts: &[u32; 6]) -> Self {
-        let cells = ArrayId::ALL
+/// Widened cells (unclamped `i32`, unrounded `f32`): the public `EncodedObs`.
+struct WideSink(Vec<Cells>);
+
+impl CellSink for WideSink {
+    fn begin(&mut self, schema: &ResolvedSchema, counts: &[u32; 6]) {
+        self.0 = ArrayId::ALL
             .iter()
             .map(|&a| {
                 let n = counts[a.family() as usize] as usize * schema.width(a);
@@ -103,15 +111,95 @@ impl<'a> Writer<'a> {
                 }
             })
             .collect();
-        Self { schema, cells }
     }
 
-    fn get_i32(&self, arr: ArrayId, row: usize, col: usize) -> i32 {
-        let idx = row * self.schema.width(arr) + col;
-        match &self.cells[arr as usize] {
+    #[inline]
+    fn put(&mut self, arr: ArrayId, idx: usize, v: f64) {
+        match &mut self.0[arr as usize] {
+            Cells::Int(c) => c[idx] = v as i32,
+            Cells::Float(c) => c[idx] = v as f32,
+        }
+    }
+
+    fn is_zero(&self, arr: ArrayId, idx: usize) -> bool {
+        match &self.0[arr as usize] {
+            Cells::Int(c) => c[idx] == 0,
+            Cells::Float(c) => c[idx] == 0.0,
+        }
+    }
+
+    fn get_i32(&self, arr: ArrayId, idx: usize) -> i32 {
+        match &self.0[arr as usize] {
             Cells::Int(c) => c[idx],
             Cells::Float(c) => c[idx] as i32,
         }
+    }
+}
+
+/// Native wire-dtype cells appended to a `PackedSlab`, narrowed at write time
+/// exactly as `assemble` narrows widened cells (`i32` saturating cast then
+/// clamp; `f32` cast then binary16 round-to-nearest-even).
+struct PackedSink<'s> {
+    slab: &'s mut PackedSlab,
+    off: [usize; ArrayId::COUNT],
+}
+
+impl CellSink for PackedSink<'_> {
+    fn begin(&mut self, schema: &ResolvedSchema, counts: &[u32; 6]) {
+        for a in ArrayId::ALL {
+            let n = counts[a.family() as usize] as usize * schema.width(a);
+            self.off[a as usize] = self.slab.grow(a.dtype(), n);
+        }
+    }
+
+    #[inline]
+    fn put(&mut self, arr: ArrayId, idx: usize, v: f64) {
+        let i = self.off[arr as usize] + idx;
+        let s = &mut *self.slab;
+        match arr.dtype() {
+            DType::I8 => s.i8s[i] = (v as i32).clamp(i32::from(i8::MIN), i32::from(i8::MAX)) as i8,
+            DType::I16 => {
+                s.i16s[i] = (v as i32).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+            }
+            DType::I32 => s.i32s[i] = v as i32,
+            DType::F16 => s.f16s[i] = f32_to_f16_bits(v as f32),
+            DType::F32 => s.f32s[i] = v as f32,
+        }
+    }
+
+    /// Exact for every dtype except a nonzero `f32` that rounds to a binary16
+    /// zero, which no schema places in a masked SELECTION column.
+    fn is_zero(&self, arr: ArrayId, idx: usize) -> bool {
+        let i = self.off[arr as usize] + idx;
+        match arr.dtype() {
+            DType::I8 => self.slab.i8s[i] == 0,
+            DType::I16 => self.slab.i16s[i] == 0,
+            DType::I32 => self.slab.i32s[i] == 0,
+            DType::F16 => self.slab.f16s[i] & 0x7FFF == 0,
+            DType::F32 => self.slab.f32s[i] == 0.0,
+        }
+    }
+
+    fn get_i32(&self, arr: ArrayId, idx: usize) -> i32 {
+        let i = self.off[arr as usize] + idx;
+        match arr.dtype() {
+            DType::I8 => i32::from(self.slab.i8s[i]),
+            DType::I16 => i32::from(self.slab.i16s[i]),
+            DType::I32 => self.slab.i32s[i],
+            DType::F16 => f16_bits_to_f32(self.slab.f16s[i]) as i32,
+            DType::F32 => self.slab.f32s[i] as i32,
+        }
+    }
+}
+
+struct Writer<'a, K> {
+    schema: &'a ResolvedSchema,
+    sink: K,
+}
+
+impl<K: CellSink> Writer<'_, K> {
+    fn get_i32(&self, arr: ArrayId, row: usize, col: usize) -> i32 {
+        self.sink.get_i32(arr, row * self.schema.width(arr) + col)
     }
 
     /// Return `cur` unless a `StaticZeroGroup` cleared the mapped cell (or its
@@ -121,10 +209,7 @@ impl<'a> Writer<'a> {
         let Some((arr, col, valid, _)) = self.schema.lookup[field as usize] else {
             return cur;
         };
-        let val_zero = match &self.cells[arr as usize] {
-            Cells::Int(c) => c[row * self.schema.width(arr) + col as usize] == 0,
-            Cells::Float(c) => c[row * self.schema.width(arr) + col as usize] == 0.0,
-        };
+        let val_zero = self.sink.is_zero(arr, row * self.schema.width(arr) + col as usize);
         let ok = valid.map_or(cur.1, |(va, vc)| self.get_i32(va, row, vc as usize) != 0);
         if val_zero && (!ok || cur.0 != 0) {
             (0, ok)
@@ -133,12 +218,10 @@ impl<'a> Writer<'a> {
         }
     }
 
+    #[inline]
     fn put(&mut self, arr: ArrayId, row: usize, col: usize, v: f64) {
         let idx = row * self.schema.width(arr) + col;
-        match &mut self.cells[arr as usize] {
-            Cells::Int(c) => c[idx] = v as i32,
-            Cells::Float(c) => c[idx] = v as f32,
-        }
+        self.sink.put(arr, idx, v);
     }
 
     #[inline]
@@ -172,18 +255,45 @@ fn b(v: bool) -> f64 {
     if v { 1.0 } else { 0.0 }
 }
 
-struct OptionRows<'a> {
-    bodies: Vec<(usize, &'a VisibleBoardSlotRefs)>,
+/// One F3 body-attack row.
+struct AtkRow {
+    body: usize,
+    ordinal: usize,
+    id: i32,
+    cost_met: bool,
+}
+
+/// Reusable per-thread encode buffers. Holds no borrows, so a worker keeps
+/// one for its whole lifetime and steady-state encoding allocates nothing here.
+#[derive(Default)]
+pub(crate) struct EncodeScratch {
+    /// Legal-action buffer the pools fill before building the column map.
+    pub action_list: ActionList,
+    /// Emitted F2 bodies as board slot indices (`vis.board[slot]`).
+    bodies: Vec<usize>,
     cards: Vec<CardRow>,
-    /// `(zone, owner, count)` of the five anonymous hidden-zone buckets.
-    hidden: [(i32, i32, u8); 5],
+    fetch_stage2_cards: Vec<VisibleCardRef>,
     /// Viewer-known top-of-deck cards, named and excluded from the deck buckets.
     known_top: Vec<KnownTop>,
+    f4: Vec<F4Row>,
+    f3: Vec<AtkRow>,
+    opp_discard_rows: Vec<usize>,
+    plan: RowPlan,
+}
+
+/// Scalar results of `option_rows` (row lists live in `EncodeScratch`).
+struct OptionMeta {
+    /// `(zone, owner, count)` of the five anonymous hidden-zone buckets.
+    hidden: [(i32, i32, u8); 5],
     code: PromptCode,
     effect_ext: i32,
     context_card_ext: i32,
-    f4: Vec<F4Row>,
     slot_row: [usize; MAX_BOARD_SLOTS],
+}
+
+/// Emitted body at `slot` (present for every slot in `EncodeScratch::bodies`).
+fn body_at(vis: &prizeline_core::VisibleCardRefs, slot: usize) -> &VisibleBoardSlotRefs {
+    vis.board[slot].as_ref().expect("emitted body slot is occupied")
 }
 
 fn board_row(rows: &[usize; MAX_BOARD_SLOTS], slot: usize) -> Option<RowRef> {
@@ -198,18 +308,27 @@ fn board_row(rows: &[usize; MAX_BOARD_SLOTS], slot: usize) -> Option<RowRef> {
 // Action-row binding.
 // ---------------------------------------------------------------------------
 
-fn option_rows<'a>(
+fn option_rows(
     d: &crate::SchemaDescriptor,
     vocab: &VocabRemap,
     dv: &DecisionView<'_>,
-    vis: &'a prizeline_core::VisibleCardRefs,
-) -> OptionRows<'a> {
+    vis: &prizeline_core::VisibleCardRefs,
+    sc: &mut EncodeScratch,
+) -> OptionMeta {
+    let EncodeScratch {
+        bodies,
+        cards,
+        fetch_stage2_cards,
+        known_top,
+        f4,
+        ..
+    } = sc;
     let st = dv.st;
     let viewer = dv.viewer;
     let opp = viewer.opponent();
     let rel = |seat: Seat| if seat == viewer { 0 } else { 1 };
     // ---- F2 bodies: viewer's revealed Active, Bench, then opponent's.
-    let mut bodies: Vec<(usize, &VisibleBoardSlotRefs)> = Vec::with_capacity(MAX_BOARD_SLOTS);
+    bodies.clear();
     let mut slot_row = [usize::MAX; MAX_BOARD_SLOTS];
     for seat in [viewer, opp] {
         let act = active_slot(seat);
@@ -218,7 +337,7 @@ fn option_rows<'a>(
                 && body.root.is_some()
             {
                 slot_row[slot] = bodies.len();
-                bodies.push((slot, body));
+                bodies.push(slot);
             }
         }
     }
@@ -272,7 +391,7 @@ fn option_rows<'a>(
 
     // ---- F1b seen cards.
     let z = d.zone_codes;
-    let mut cards: Vec<CardRow> = Vec::with_capacity(64);
+    cards.clear();
     let push_all = |cards: &mut Vec<CardRow>,
                     list: &[VisibleCardRef],
                     src,
@@ -314,9 +433,11 @@ fn option_rows<'a>(
             }
         }
     };
-    push_grouped(&mut cards, &vis.own_hand, CardSrc::OwnHand, z.hand, 0, None);
+    push_grouped(cards, &vis.own_hand, CardSrc::OwnHand, z.hand, 0, None);
+    // Every `OwnHand` row, and nothing else, precedes this bound.
+    let hand_end = cards.len();
     let look_owner = vis.revealed_deck_owner.map_or(0, rel);
-    let mut fetch_stage2_cards: Vec<VisibleCardRef> = Vec::new();
+    fetch_stage2_cards.clear();
     if fetch_stage2 {
         for &choice in &dv.map.options {
             let AdapterChoice::Native(Action::ChooseCardDef { def_id }) = choice else {
@@ -359,10 +480,10 @@ fn option_rows<'a>(
             }
         }
     } else {
-        push_all(&mut cards, &vis.own_revealed, CardSrc::OwnLooking, z.looking, look_owner, None);
+        push_all(cards, &vis.own_revealed, CardSrc::OwnLooking, z.looking, look_owner, None);
     }
     push_all(
-        &mut cards,
+        cards,
         &vis.group_selection,
         CardSrc::HeldSearchChoice,
         z.looking,
@@ -373,36 +494,37 @@ fn option_rows<'a>(
         .into_iter()
         .flatten()
     {
-        push_all(&mut cards, &[card], CardSrc::HeldSearchChoice, z.looking, 0, None);
+        push_all(cards, &[card], CardSrc::HeldSearchChoice, z.looking, 0, None);
     }
     for seat in [viewer, viewer.opponent()] {
         for (_, _, group) in &vis.known_prize_groups[seat as usize] {
-            push_all(&mut cards, group, CardSrc::KnownPrize, z.prizes, rel(seat), None);
+            push_all(cards, group, CardSrc::KnownPrize, z.prizes, rel(seat), None);
         }
         for &(_, card) in &vis.known_prizes[seat as usize] {
-            push_all(&mut cards, &[card], CardSrc::KnownPrize, z.prizes, rel(seat), None);
+            push_all(cards, &[card], CardSrc::KnownPrize, z.prizes, rel(seat), None);
         }
     }
     let emit_opp_hand = !vis.opp_revealed_hand.is_empty() && st.is_opp_hand_pick_prompt(dv.spec);
     if emit_opp_hand {
-        push_all(&mut cards, &vis.opp_revealed_hand, CardSrc::OppHand, z.hand, 1, None);
+        push_all(cards, &vis.opp_revealed_hand, CardSrc::OppHand, z.hand, 1, None);
     }
     if let Some((r, owner)) = vis.stadium {
-        push_all(&mut cards, &[r], CardSrc::Stadium, z.stadium, rel(owner), None);
+        push_all(cards, &[r], CardSrc::Stadium, z.stadium, rel(owner), None);
         if let Some(partner) = vis.stadium_partner {
-            push_all(&mut cards, &[partner], CardSrc::Stadium, z.stadium, rel(owner), None);
+            push_all(cards, &[partner], CardSrc::Stadium, z.stadium, rel(owner), None);
         }
     }
-    for (i, &(slot, body)) in bodies.iter().enumerate() {
+    for (i, &slot) in bodies.iter().enumerate() {
+        let body = body_at(vis, slot);
         let owner = rel(prizeline_core::state::slot_owner(slot));
-        push_all(&mut cards, &body.under_evolutions, CardSrc::PreEvo(slot), z.attached, owner, Some(i));
-        push_all(&mut cards, &body.attached_energy, CardSrc::Energy(slot), z.attached, owner, Some(i));
-        push_all(&mut cards, &body.attached_tools, CardSrc::Tool(slot), z.attached, owner, Some(i));
+        push_all(cards, &body.under_evolutions, CardSrc::PreEvo(slot), z.attached, owner, Some(i));
+        push_all(cards, &body.attached_energy, CardSrc::Energy(slot), z.attached, owner, Some(i));
+        push_all(cards, &body.attached_tools, CardSrc::Tool(slot), z.attached, owner, Some(i));
     }
-    push_grouped(&mut cards, &vis.own_discard, CardSrc::OwnDiscard, z.discard, 0, None);
-    push_grouped(&mut cards, &vis.opp_discard, CardSrc::OppDiscard, z.discard, 1, None);
-    push_all(&mut cards, &vis.own_lost, CardSrc::OwnLost, z.discard, 0, None);
-    push_all(&mut cards, &vis.opp_lost, CardSrc::OppLost, z.discard, 1, None);
+    push_grouped(cards, &vis.own_discard, CardSrc::OwnDiscard, z.discard, 0, None);
+    push_grouped(cards, &vis.opp_discard, CardSrc::OppDiscard, z.discard, 1, None);
+    push_all(cards, &vis.own_lost, CardSrc::OwnLost, z.discard, 0, None);
+    push_all(cards, &vis.opp_lost, CardSrc::OppLost, z.discard, 1, None);
 
     // ---- F1a anonymous hidden-zone counts (cards already emitted elsewhere excluded).
     let opp_hand_emitted = if emit_opp_hand { vis.opp_revealed_hand.len() as u8 } else { 0 };
@@ -421,7 +543,8 @@ fn option_rows<'a>(
         (z.prizes, 1, vis.opp_prizes_len - known_prize_count(viewer.opponent())),
     ];
     let pending_len = vis.own_pending_top.len();
-    let mut known_top: Vec<KnownTop> = vis
+    known_top.clear();
+    known_top.extend(vis
         .own_pending_top
         .iter()
         .enumerate()
@@ -441,11 +564,10 @@ fn option_rows<'a>(
                         position: (offset + i + 1).min(usize::from(u8::MAX)) as u8,
                     })
                 }),
-        )
-        .collect();
+        ));
     let fetch_f1a_start = hidden.len() + known_top.len();
     if fetch_stage2 {
-        for r in &fetch_stage2_cards {
+        for r in fetch_stage2_cards.iter() {
             known_top.push(KnownTop {
                 ext_id: r.ext_id,
                 owner: 0,
@@ -463,6 +585,8 @@ fn option_rows<'a>(
     }
     // ---- F4 options.
     let own_act = active_slot(viewer);
+    let cards: &Vec<CardRow> = cards;
+    let fetch_stage2_cards: &Vec<VisibleCardRef> = fetch_stage2_cards;
     let body_ref = |slot| board_row(&slot_row, slot);
     let card_ref = |pred: &dyn Fn(&CardRow) -> bool| {
         cards.iter().position(pred).map(|idx| RowRef {
@@ -484,8 +608,16 @@ fn option_rows<'a>(
     let fixed_destination = st.prompt_context(dv.spec)
         .filter(|_| host_payment)
         .and_then(|[_, _, dst]| body_ref(usize::from(dst)));
-    let hand_card = |def: CardDefId| card_ref(&|c| c.src == CardSrc::OwnHand && c.r.def_id == def);
-    let mut f4: Vec<F4Row> = Vec::with_capacity(dv.map.visible_count());
+    let hand_card = |def: CardDefId| {
+        cards[..hand_end]
+            .iter()
+            .position(|c| c.r.def_id == def)
+            .map(|idx| RowRef {
+                fam: Family::F1b,
+                idx,
+            })
+    };
+    f4.clear();
     for &choice in &dv.map.options {
         let row = match choice {
             AdapterChoice::VirtualRetreat => F4Row {
@@ -767,15 +899,11 @@ fn option_rows<'a>(
         });
     }
 
-    OptionRows {
-        bodies,
-        cards,
+    OptionMeta {
         hidden,
-        known_top,
         code,
         effect_ext,
         context_card_ext,
-        f4,
         slot_row,
     }
 }
@@ -797,9 +925,10 @@ pub(crate) fn legal_options(
     dv: &DecisionView<'_>,
 ) -> Vec<LegalOption> {
     let vis = dv.st.visible_card_refs(dv.spec, dv.viewer, dv.ext);
-    let rows = option_rows(d, vocab, dv, &vis);
+    let mut rows = EncodeScratch::default();
+    let meta = option_rows(d, vocab, dv, &vis, &mut rows);
     let body = |i: usize| {
-        let slot = rows.bodies[i].0;
+        let slot = rows.bodies[i];
         let local = slot - active_slot(prizeline_core::state::slot_owner(slot));
         if local == 0 {
             (d.area_codes.active, 0)
@@ -845,7 +974,7 @@ pub(crate) fn legal_options(
                     _,
                 ) => r
                     .ordinal
-                    .unwrap_or_else(|| idx.saturating_sub(rows.hidden.len()) as i32),
+                    .unwrap_or_else(|| idx.saturating_sub(meta.hidden.len()) as i32),
                 _ => r.ordinal.or(r.number).unwrap_or(0),
             };
             let (in_play_area, in_play_index) = target.unwrap_or((-1, -1));
@@ -885,13 +1014,54 @@ pub(crate) fn legal_options(
 // Decision encoding.
 // ---------------------------------------------------------------------------
 
-/// Encode one decision for its chooser.
-pub(crate) fn encode_decision(
+/// Encode one decision into the widened public `EncodedObs`.
+pub(crate) fn encode_wide(
     schema: &ResolvedSchema,
     vocab: &VocabRemap,
     mode: &ObsMode,
     dv: &DecisionView<'_>,
 ) -> EncodedObs {
+    let mut sc = EncodeScratch::default();
+    let (sink, counts, native_seq_rows) =
+        encode_decision(schema, vocab, mode, dv, &mut sc, WideSink(Vec::new()));
+    EncodedObs {
+        counts,
+        native_seq_rows,
+        cells: sink.0,
+    }
+}
+
+/// Encode one decision as native wire-dtype cells appended to `slab`.
+pub(crate) fn encode_packed(
+    schema: &ResolvedSchema,
+    vocab: &VocabRemap,
+    mode: &ObsMode,
+    dv: &DecisionView<'_>,
+    sc: &mut EncodeScratch,
+    slab: &mut PackedSlab,
+) -> PackedObs {
+    let sink = PackedSink {
+        slab,
+        off: [0; ArrayId::COUNT],
+    };
+    let (sink, counts, native_seq_rows) = encode_decision(schema, vocab, mode, dv, sc, sink);
+    PackedObs {
+        counts,
+        native_seq_rows,
+        off: sink.off.map(|o| o as u32),
+    }
+}
+
+/// Encode one decision for its chooser into `sink`; returns the filled sink,
+/// the per-family row counts, and the native layout's sequence rows.
+fn encode_decision<K: CellSink>(
+    schema: &ResolvedSchema,
+    vocab: &VocabRemap,
+    mode: &ObsMode,
+    dv: &DecisionView<'_>,
+    sc: &mut EncodeScratch,
+    sink: K,
+) -> (K, [u32; 6], u32) {
     let d = &schema.desc;
     let (st, spec, viewer) = (dv.st, dv.spec, dv.viewer);
     let opp = viewer.opponent();
@@ -903,39 +1073,42 @@ pub(crate) fn encode_decision(
     let draws = live_mask_draws(dv.key.seed, dv.key.seat, dv.key.dec_idx);
     let rel = |seat: Seat| if seat == viewer { 0 } else { 1 };
 
-    let OptionRows {
-        bodies,
-        cards,
+    let OptionMeta {
         hidden,
-        known_top,
         code,
         effect_ext,
         context_card_ext,
-        mut f4,
         slot_row,
-    } = option_rows(d, vocab, dv, &vis);
+    } = option_rows(d, vocab, dv, &vis, sc);
+    let EncodeScratch {
+        bodies,
+        cards,
+        known_top,
+        f4,
+        f3,
+        opp_discard_rows,
+        plan,
+        ..
+    } = sc;
     let z = d.zone_codes;
     let a = d.area_codes;
     let t = d.f4_types;
     let own_act = active_slot(viewer);
     let body_ref = |slot| board_row(&slot_row, slot);
 
-    let plan = if masked.is_some_and(|m| m.snapshot_belief) {
-        snapshot_plan(d, code, effect_ext, &hidden, &known_top, &cards, &mut f4)
+    if masked.is_some_and(|m| m.snapshot_belief) {
+        fill_snapshot_plan(d, code, effect_ext, &hidden, known_top, cards, f4, plan);
     } else {
-        RowPlan::native(&hidden, &known_top, d.zone_codes.deck, cards.len())
-    };
+        plan.fill_native(&hidden, known_top, d.zone_codes.deck, cards.len());
+    }
+    let plan: &RowPlan = plan;
+    let (bodies, cards): (&Vec<usize>, &Vec<CardRow>) = (bodies, cards);
 
     // ---- F3 body attacks.
-    struct AtkRow {
-        body: usize,
-        ordinal: usize,
-        id: i32,
-        cost_met: bool,
-    }
-    let mut f3: Vec<AtkRow> = Vec::new();
+    f3.clear();
     if !masked.is_some_and(|m| m.drop_f3) {
-        for (i, &(slot, body)) in bodies.iter().enumerate() {
+        for (i, &slot) in bodies.iter().enumerate() {
+            let body = body_at(&vis, slot);
             if body.root.is_none() {
                 continue;
             }
@@ -1001,10 +1174,12 @@ pub(crate) fn encode_decision(
     }
     let abs = |r: Option<RowRef>| r.map_or(-1.0, |r| plan.token_row(&offset, r) as f64);
 
-    let mut w = Writer::new(schema, &counts);
+    let mut w = Writer { schema, sink };
+    w.sink.begin(schema, &counts);
 
     // F2.
-    for (i, &(slot, body)) in bodies.iter().enumerate() {
+    for (i, &slot) in bodies.iter().enumerate() {
+        let body = body_at(&vis, slot);
         let owner_seat = prizeline_core::state::slot_owner(slot);
         let is_active = slot == active_slot(owner_seat);
         w.set(i, S::F2ParentRow, -1.0);
@@ -1101,7 +1276,7 @@ pub(crate) fn encode_decision(
 
     // F1b.
     // Unknown-id eligibility: live opponent discard-zone rows with a known id.
-    let mut opp_discard_rows: Vec<usize> = Vec::new();
+    opp_discard_rows.clear();
     for (i, c) in plan.seen.iter().map(|&k| &cards[k]).enumerate() {
         let meta = vocab.meta(c.r.def_id);
         w.set(i, S::F1bCardId, f64::from(c.r.ext_id));
@@ -1137,7 +1312,7 @@ pub(crate) fn encode_decision(
         w.set(i, S::F4Area, f64::from(r.area));
         let selected = allocation.and_then(|(counts, _)| {
             let src = r.src.filter(|src| src.fam == Family::F2)?;
-            let slot = bodies[src.idx].0;
+            let slot = bodies[src.idx];
             let local = slot.checked_sub(active_slot(st.allocation_owner(spec)?))?;
             counts.get(local).copied()
         });
@@ -1198,10 +1373,11 @@ pub(crate) fn encode_decision(
         let mut total_prize = 0u32;
         let mut n_creatures = 0u32;
         let mut n_single = 0u32;
-        for &(slot, body) in &bodies {
+        for &slot in bodies {
             if prizeline_core::state::slot_owner(slot) != seat {
                 continue;
             }
+            let body = body_at(&vis, slot);
             if let Some(root) = body.root {
                 let pv = u32::from(vocab.meta(root.def_id).prize_value);
                 total_prize += pv;
@@ -1415,10 +1591,7 @@ pub(crate) fn encode_decision(
         }
     }
 
-    EncodedObs {
-        counts,
-        native_seq_rows: (f5_tokens.len() + bodies.len() + hidden.len() + known_top.len() + cards.len() + f4.len())
-            as u32,
-        cells: w.cells,
-    }
+    let native_seq_rows =
+        (f5_tokens.len() + bodies.len() + hidden.len() + known_top.len() + cards.len() + f4.len()) as u32;
+    (w.sink, counts, native_seq_rows)
 }
