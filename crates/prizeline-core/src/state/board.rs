@@ -324,6 +324,9 @@ impl MatchState {
     }
 
     pub(super) fn abilities_locked_by_stadium(&self, spec: &MatchSpec, slot: usize) -> bool {
+        if self.header.stadium_card == NONE_U8 {
+            return false;
+        }
         self.stadium_effects(spec, slot, |p| {
             matches!(p, PassiveEffect::LockAbilitiesByFilter { .. })
         })
@@ -361,16 +364,28 @@ impl MatchState {
             && self.slot_matches_board_filter(spec, slot, filter)
     }
 
+    #[cfg(test)]
+    pub(crate) fn resolved_active_ability_locks(&self, spec: &MatchSpec) -> [Option<PassiveEffect>; 2] {
+        self.resolve_active_ability_locks(spec, self.raw_active_ability_locks(spec))
+    }
+
+    fn raw_active_ability_locks(&self, spec: &MatchSpec) -> [Option<PassiveEffect>; 2] {
+        [
+            self.raw_active_ability_lock(spec, Seat::P0),
+            self.raw_active_ability_lock(spec, Seat::P1),
+        ]
+    }
+
     /// The two public Active lock sources resolved against each other: `[P0, P1]` holds each
     /// seat's lock if it is in effect. A lock is switched off when the opposing raw lock is a
     /// different ability that covers its source. When two different locks cover each other,
     /// the first player's lock takes precedence. Identical locks never affect each other
     /// (see `abilities_locked`).
-    pub(crate) fn resolved_active_ability_locks(&self, spec: &MatchSpec) -> [Option<PassiveEffect>; 2] {
-        let raw = [
-            self.raw_active_ability_lock(spec, Seat::P0),
-            self.raw_active_ability_lock(spec, Seat::P1),
-        ];
+    fn resolve_active_ability_locks(
+        &self,
+        spec: &MatchSpec,
+        raw: [Option<PassiveEffect>; 2],
+    ) -> [Option<PassiveEffect>; 2] {
         let suppressed_by_other = |seat: Seat| match (raw[seat as usize], raw[seat.opponent() as usize]) {
             (Some(own), Some(other)) => {
                 own != other && self.lock_covers(spec, seat.opponent(), other, active_slot(seat))
@@ -391,16 +406,20 @@ impl MatchState {
         if self.abilities_locked_by_stadium(spec, slot) {
             return true;
         }
-        let resolved = self.resolved_active_ability_locks(spec);
+        let raw = self.raw_active_ability_locks(spec);
+        if raw == [None, None] {
+            return false;
+        }
+        let resolved = self.resolve_active_ability_locks(spec, raw);
         [Seat::P0, Seat::P1].into_iter().any(|seat| {
-            let raw_own = self.raw_active_ability_lock(spec, seat);
+            let raw_own = raw[seat as usize];
             // A raw source switched off by the opposing lock has its abilities locked.
             (slot == active_slot(seat) && resolved[seat as usize].is_none() && raw_own.is_some())
                 || resolved[seat as usize].is_some_and(|lock| {
                     let other = seat.opponent();
                     // An identical opposing lock source is exempt from this lock.
                     let exempt = slot == active_slot(other)
-                        && self.raw_active_ability_lock(spec, other) == Some(lock);
+                        && raw[other as usize] == Some(lock);
                     !exempt && self.lock_covers(spec, seat, lock, slot)
                 })
         })

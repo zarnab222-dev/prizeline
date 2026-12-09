@@ -39,13 +39,46 @@ impl MatchState {
         Ok(self.advance(spec))
     }
 
+    /// `checked_transition` for callers that panic on a resolution limit: no rollback
+    /// snapshot is taken, so the state is unspecified when this panics.
+    fn unchecked_transition(
+        &mut self,
+        spec: &MatchSpec,
+        what: &str,
+        resolve: impl FnOnce(&mut Self),
+    ) -> StepOutcome {
+        self.scratch[crate::state::HIDDEN_CONDITION_READ] = 0;
+        resolve(self);
+        if let Some(limit) = self.resolution_limit() {
+            panic!("{what} exhausted a kernel resource: {:?}", StepError::ResolutionLimit(limit));
+        }
+        self.advance(spec)
+    }
+
     /// Fast-path action application when the caller already selected `action`
     /// from `legal_actions` / `fill_legal_actions` (avoids redundant regeneration
     /// and sorting in hot RL/search loops).
     /// Panics on resource exhaustion. Use `apply_action` for a recoverable limit error.
     pub fn apply_verified_action(&mut self, spec: &MatchSpec, action: Action) -> StepOutcome {
+        self.unchecked_transition(spec, "verified action", |st| st.resolve_action(spec, action))
+    }
+
+    /// `apply_action` without regenerating legal actions: the caller already selected
+    /// `action` from `legal_actions` / `fill_legal_actions`. A resolution limit is still
+    /// recoverable (the state rolls back and `Err` is returned).
+    pub fn try_apply_verified_action(
+        &mut self,
+        spec: &MatchSpec,
+        action: Action,
+    ) -> Result<StepOutcome, StepError> {
         self.checked_transition(spec, |st| st.resolve_action(spec, action))
-            .expect("verified action exhausted a kernel resource")
+    }
+
+    /// `apply_chance` for a caller-validated `outcome_idx < chance_outcomes` at a
+    /// `Chance` node. Panics on resource exhaustion (no rollback snapshot).
+    pub fn apply_verified_chance(&mut self, spec: &MatchSpec, outcome_idx: u16) -> StepOutcome {
+        debug_assert!(self.phase() == Phase::AwaitChance && outcome_idx < self.header.chance_outcomes);
+        self.unchecked_transition(spec, "verified chance", |st| st.resolve_chance(spec, outcome_idx))
     }
 
     pub(super) fn resolve_action(&mut self, spec: &MatchSpec, action: Action) {
@@ -290,8 +323,41 @@ impl MatchState {
         if self.phase() != Phase::AwaitChance {
             return Err(StepError::NotAtChance);
         }
+        let outcome_idx = self.sampled_chance_outcome();
+        let step = self.apply_chance(spec, outcome_idx)?;
+        Ok((outcome_idx, step))
+    }
+
+    /// `sample_chance` without a rollback snapshot. Panics if not at a `Chance` node or on
+    /// resource exhaustion.
+    pub fn sample_verified_chance(&mut self, spec: &MatchSpec) -> (u16, StepOutcome) {
+        assert!(self.phase() == Phase::AwaitChance, "sample_verified_chance outside a Chance node");
+        let outcome_idx = self.sampled_chance_outcome();
+        (outcome_idx, self.apply_verified_chance(spec, outcome_idx))
+    }
+
+    /// `sample_chance_with_nonce` without a rollback snapshot. Panics if not at a `Chance`
+    /// node or on resource exhaustion.
+    pub fn sample_verified_chance_with_nonce(&mut self, spec: &MatchSpec, nonce: u64) -> (u16, StepOutcome) {
+        let (seed, episode, counter) = (
+            self.header.run_seed,
+            self.header.episode_id,
+            self.header.rng_counter,
+        );
+        self.header.run_seed = nonce;
+        self.header.episode_id = CRN_NONCE_EPISODE;
+        self.header.rng_counter = 0;
+        let result = self.sample_verified_chance(spec);
+        let consumed = self.header.rng_counter;
+        self.header.run_seed = seed;
+        self.header.episode_id = episode;
+        self.header.rng_counter = counter.wrapping_add(consumed);
+        result
+    }
+
+    fn sampled_chance_outcome(&self) -> u16 {
         let n = self.header.chance_outcomes;
-        let outcome_idx = if n <= 1 {
+        if n <= 1 {
             0
         } else if n == 2 {
             (keyed_u64(
@@ -307,9 +373,7 @@ impl MatchState {
                 RngDomain::CoinFlip,
                 self.header.rng_counter,
             ) % (n as u64)) as u16
-        };
-        let step = self.apply_chance(spec, outcome_idx)?;
-        Ok((outcome_idx, step))
+        }
     }
 
     pub(super) fn apply_main_action(&mut self, spec: &MatchSpec, seat: Seat, action: Action) {

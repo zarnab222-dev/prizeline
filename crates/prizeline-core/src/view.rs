@@ -690,7 +690,7 @@ impl MatchState {
             pending_attachment_hosts: self.pending_attachment_hosts(spec),
             pending_damage_allocation: self.pending_damage_allocation(spec),
             pending_hit:self.pending_hit(spec),
-            slot_locks_and_attack_history: self.effect_descriptors().filter(|e| matches!(e.kind, crate::state::EffectKind::AttackHistory | crate::state::EffectKind::NoWeakness | crate::state::EffectKind::IncreaseDamageTaken | crate::state::EffectKind::PreventDamageAndEffectsFromFilter)).collect(),
+            slot_locks_and_attack_history: self.effect_descriptors().filter(|e| is_view_effect(e.kind)).collect(),
             pending_end_effects: if matches!(self.prompt_kind(),PromptKind::ChooseEndEffect | PromptKind::ChooseTrigger) {self.legal_actions(spec).as_slice().to_vec()} else {vec![]},
             second_attack_only: self.scratch[crate::state::SECOND_ATTACK_STATE] == 1,
             stadium,
@@ -844,6 +844,38 @@ impl MatchState {
     fn known_order_groups<T: Ord>(
         &self, pile: usize, owner: Seat, viewer: Seat, include_singletons: bool, card_ref: impl Fn(CardId) -> T,
     ) -> Vec<KnownCardGroup<T>> {
+        let mut out = Vec::new();
+        self.fill_known_order_groups(pile, owner, viewer, include_singletons, card_ref, &mut out);
+        out
+    }
+
+    /// `known_order_groups` into `out`, reusing its group and member allocations.
+    fn fill_known_order_groups<T: Ord>(
+        &self, pile: usize, owner: Seat, viewer: Seat, include_singletons: bool, card_ref: impl Fn(CardId) -> T,
+        out: &mut Vec<KnownCardGroup<T>>,
+    ) {
+        let mut used = 0usize;
+        self.for_each_known_order_group(pile, owner, viewer, include_singletons, |pos, span, cards| {
+            if used == out.len() {
+                out.push((pos, span, Vec::with_capacity(cards.len())));
+            }
+            let group = &mut out[used];
+            group.0 = pos;
+            group.1 = span;
+            group.2.clear();
+            group.2.extend(cards.iter().map(|&c| card_ref(c)));
+            group.2.sort_unstable();
+            used += 1;
+        });
+        out.truncate(used);
+    }
+
+    /// Viewer-known members of `pile` past its known prefix, one `(pos, span, members)` call
+    /// per known singleton (when `include_singletons`) or hidden-order group with known members.
+    fn for_each_known_order_group(
+        &self, pile: usize, owner: Seat, viewer: Seat, include_singletons: bool,
+        mut emit: impl FnMut(u8, u8, &[CardId]),
+    ) {
         let known = REVEAL_PUBLIC | reveal_bit_for(viewer);
         let mut cur = self.piles[pile].head;
         let mut pos = 0u8;
@@ -852,11 +884,11 @@ impl MatchState {
             cur = self.cards[cur as usize].next;
             pos = pos.saturating_add(1);
         }
-        let mut out = Vec::new();
+        let mut members = [CardId(0); crate::MAX_CARDS];
         while cur != NONE_U8 {
             let row = &self.cards[cur as usize];
             if (row.reveal_mask & known) != 0 {
-                if include_singletons { out.push((pos, 1, vec![card_ref(CardId(cur))])); }
+                if include_singletons { emit(pos, 1, &[CardId(cur)]); }
                 cur = row.next;
                 pos = pos.saturating_add(1);
                 continue;
@@ -866,7 +898,7 @@ impl MatchState {
             if gid != 0 {
                 let start_pos = pos;
                 let mut span_len = 0u8;
-                let mut defs = Vec::new();
+                let mut n = 0usize;
                 while cur != NONE_U8 {
                     let r = &self.cards[cur as usize];
                     if (r.reveal_mask & known) != 0
@@ -875,22 +907,332 @@ impl MatchState {
                         break;
                     }
                     if crate::state::group_member_known(owner == viewer, r.reveal_mask, r.flags) {
-                        defs.push(card_ref(CardId(cur)));
+                        members[n] = CardId(cur);
+                        n += 1;
                     }
                     span_len = span_len.saturating_add(1);
                     cur = r.next;
                     pos = pos.saturating_add(1);
                 }
-                if !defs.is_empty() {
-                    defs.sort_unstable();
-                    out.push((start_pos, span_len, defs));
+                if n > 0 {
+                    emit(start_pos, span_len, &members[..n]);
                 }
             } else {
                 cur = row.next;
                 pos = pos.saturating_add(1);
             }
         }
-        out
+    }
+
+    /// Heap-free `known_order_groups` over `CardDefId` into `out`.
+    fn fill_known_def_groups(
+        &self, spec: &MatchSpec, pile: usize, owner: Seat, viewer: Seat, include_singletons: bool,
+        out: &mut DefGroups,
+    ) {
+        out.clear();
+        self.for_each_known_order_group(pile, owner, viewer, include_singletons, |pos, span, cards| {
+            out.push(pos, span, cards.iter().map(|&c| spec.def_id_of(c)));
+        });
+    }
+
+    /// Sorted defs of `pile` into `out`, restricted to cards whose reveal mask meets `mask`
+    /// (`0` = all).
+    fn fill_pile_defs(&self, spec: &MatchSpec, pile: usize, mask: u8, out: &mut DefList) {
+        out.clear();
+        for card in self.pile_cards(pile) {
+            if mask == 0 || self.cards[card.0 as usize].reveal_mask & mask != 0 {
+                out.push(spec.def_id_of(card));
+            }
+        }
+        out.sort();
+    }
+
+    /// `player_view(spec, viewer).infoset_hash()` without building the view: same byte
+    /// stream, no heap allocation, and no legal-action generation outside
+    /// `ChooseEndEffect`/`ChooseTrigger` prompts.
+    pub fn infoset_hash(&self, spec: &MatchSpec, viewer: Seat) -> u64 {
+        let opp = viewer.opponent();
+        let visible = REVEAL_PUBLIC | reveal_bit_for(viewer);
+        let mut h = FnvHasher::new();
+        h.write_u8(viewer as u8);
+        h.write_u8(self.active_seat() as u8);
+        h.write_u8(self.chooser() as u8);
+        h.write_u16(self.turn());
+        h.write_u8(self.phase() as u8);
+        h.write_u8(self.prompt_kind() as u8);
+        if let Some(context) = self.vm_prompt_context(spec) {
+            h.write_u8(1);
+            h.write_bytes(&context);
+        } else {
+            h.write_u8(0);
+        }
+        if let Some(units) = self.prompt_remaining_energy_units(spec) {
+            h.write_u8(0xDA);
+            h.write_u8(units);
+            h.write_u8(self.prompt_remaining_energy_cards(spec).unwrap_or(0));
+        }
+        h.write_u8(self.header.flags[viewer as usize]);
+        let opponent_flags = self.header.flags[opp as usize];
+        let ko_history = self.settled_main_history();
+        if opponent_flags != 0 || self.ability_group_used != [0; 2]
+            || ko_history != crate::SettledMainHistory::default()
+        {
+            h.write_u8(0xD6);
+            h.write_u8(opponent_flags);
+            for i in 0..2 {
+                h.write_bytes(&self.ability_group_used[i].to_le_bytes());
+                h.write_u8(u8::from(ko_history.ko_by_attack[i]));
+                h.write_bytes(&ko_history.ko_traits[i].to_le_bytes());
+                h.write_bytes(&ko_history.ko_attack_traits[i].to_le_bytes());
+            }
+        }
+        if ko_history.played_supporter_traits != 0 {
+            h.write_bytes(&ko_history.played_supporter_traits.to_le_bytes());
+        }
+        if let Some(ranks) = self.pending_attachment_hosts(spec) {
+            h.write_u8(0xD8);
+            h.write_bytes(&ranks);
+        }
+        if let Some((counts, remaining)) = self.pending_damage_allocation(spec) {
+            h.write_u8(0xD7);
+            h.write_bytes(&counts);
+            h.write_u8(remaining);
+        }
+        if let Some((kind, source, target)) = self.pending_hit(spec) {
+            h.write_bytes(&[0xC1, kind as u8, source, target]);
+        }
+        for e in self.effect_descriptors().filter(|e| is_view_effect(e.kind)) {
+            h.write_bytes(&[
+                0xC3,
+                e.kind as u8,
+                e.subject_seat as u8,
+                e.subject_slot.unwrap_or(NONE_U8),
+                e.expiry_phase as u8,
+                e.source_slot.unwrap_or(NONE_U8),
+            ]);
+            h.write_u16(e.expiry_turn);
+            h.write_u16(e.param);
+            h.write_u16(e.extra);
+        }
+        if matches!(self.prompt_kind(), PromptKind::ChooseEndEffect | PromptKind::ChooseTrigger) {
+            for &action in self.legal_actions(spec).as_slice() {
+                match action {
+                    Action::ResolveTrigger { slot, def_id, subject_slot } => {
+                        h.write_bytes(&[0xC4, slot, subject_slot]);
+                        h.write_u16(def_id.0);
+                    }
+                    Action::ResolveEndEffect { slot, def_id, discard } => {
+                        h.write_bytes(&[0xC2, slot, u8::from(discard)]);
+                        h.write_u16(def_id.0);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if self.scratch[crate::state::SECOND_ATTACK_STATE] == 1 {
+            h.write_u8(0xB4);
+        }
+        h.write_u8(self.piles[deck_pile(viewer)].len);
+        h.write_u8(self.piles[prize_pile(viewer)].len);
+        h.write_u8(self.piles[hand_pile(opp)].len);
+        h.write_u8(self.observed_opponent_deck_len(spec, opp));
+        h.write_u8(self.piles[prize_pile(opp)].len);
+        if self.header.stadium_card != NONE_U8 {
+            h.write_u8(1);
+            h.write_u16(spec.def_id_of(CardId(self.header.stadium_card)).0);
+            h.write_u8(Seat::from_u8(self.header.stadium_owner) as u8);
+            if let Some(partner) = self.stadium_partner(spec) {
+                h.write_u8(1);
+                h.write_u16(partner.0);
+            }
+        } else {
+            h.write_u8(0);
+        }
+        let own_revealed = match self.active_deck_search_owner(spec, viewer) {
+            Some(deck_owner) => deck_pile(deck_owner),
+            None => reveal_pile(self.public_look_owner(spec).unwrap_or(viewer)),
+        };
+        let mut defs = DefList::new();
+        for (pile, mask) in [
+            (hand_pile(viewer), 0),
+            (discard_pile(viewer), 0),
+            (lost_pile(viewer), 0),
+            (own_revealed, 0),
+            (hand_pile(opp), visible),
+            (discard_pile(opp), 0),
+            (lost_pile(opp), 0),
+        ] {
+            self.fill_pile_defs(spec, pile, mask, &mut defs);
+            h.write_u16(defs.len() as u16);
+            for d in defs.as_slice() {
+                h.write_u16(d.0);
+            }
+        }
+        let (mut energy, mut tools) = (DefList::new(), DefList::new());
+        for index in 0..MAX_BOARD_SLOTS {
+            let Some(s) = self.projected_slot(index, visible) else {
+                h.write_u8(0);
+                continue;
+            };
+            h.write_u8(1);
+            h.write_u8(index as u8);
+            if s.is_occupied() {
+                h.write_u8(1);
+                h.write_u16(spec.def_id_of(CardId(s.root_card)).0);
+                h.write_u16(s.incarnation);
+            } else {
+                h.write_u8(0);
+            }
+            h.write_u16(s.damage);
+            h.write_u8(s.special_conditions);
+            h.write_u16(s.turn_entered);
+            h.write_u8(s.ability_used_mask);
+            for (flag, tag) in [
+                (crate::state::SLOT_EFFECT_KO, 0xD9),
+                (crate::state::SLOT_MOVED_TO_ACTIVE, 0xBB),
+                (crate::state::SLOT_CANT_EVOLVE_THIS_TURN, 0xB5),
+                (crate::state::SLOT_EVOLVED_THIS_TURN, 0xB6),
+            ] {
+                if s.flags & flag != 0 {
+                    h.write_u8(tag);
+                }
+            }
+            // Evolution chain in stack order (unsorted).
+            h.write_u8(self.linked_cards(s.evo_head).count() as u8);
+            for card in self.linked_cards(s.evo_head) {
+                h.write_u16(spec.def_id_of(card).0);
+            }
+            energy.clear();
+            tools.clear();
+            for card in self.linked_cards(s.attach_head) {
+                let zone = self.cards[card.0 as usize].zone;
+                if zone == Zone::AttachedEnergy as u8 {
+                    energy.push(spec.def_id_of(card));
+                } else if zone == Zone::AttachedTool as u8 {
+                    tools.push(spec.def_id_of(card));
+                }
+            }
+            energy.sort();
+            tools.sort();
+            energy.hash_u8_len(&mut h);
+            tools.hash_u8_len(&mut h);
+        }
+        let public_events = || {
+            self.events
+                .iter()
+                .take(self.header.event_len as usize)
+                .filter(|ev| matches!(ev.kind, PUB_EVENT_SEARCH_REVEAL | PUB_EVENT_MULLIGAN_REVEAL))
+        };
+        h.write_u16(public_events().count() as u16);
+        for ev in public_events() {
+            h.write_u8(if ev.kind == PUB_EVENT_SEARCH_REVEAL { 1 } else { 2 });
+            h.write_u8(Seat::from_u8(ev.seat) as u8);
+            h.write_u16(ev.amount);
+        }
+        if let Some(card) = self.held_pair_card(spec, viewer) {
+            h.write_u8(0xAD);
+            h.write_u16(spec.def_id_of(card).0);
+        }
+        if let Some(species) = self.announced_species(spec) {
+            h.write_u8(0xB6);
+            h.write_u16(species);
+        }
+        let group_rounds_left = self.is_private_group_pick().then(|| { let f=self.top_frame().unwrap(); f.flags[6]-f.flags[5] });
+        let mut group_selection = DefList::new();
+        for card in self.group_cards(viewer) {
+            group_selection.push(spec.def_id_of(card));
+        }
+        group_selection.sort();
+        if group_rounds_left.is_some() || !group_selection.is_empty() {
+            h.write_u8(0xBE);
+            h.write_u8(group_rounds_left.unwrap_or(0));
+            group_selection.hash_u8_len(&mut h);
+        }
+        if let Some(card) = self.pending_guess_card(spec).filter(|_| self.chooser() != viewer) {
+            h.write_u8(0xB7);
+            h.write_u16(spec.def_id_of(card).0);
+        }
+        for (owner, seat) in [Seat::P0, Seat::P1].into_iter().enumerate() {
+            let n = self.known_prize_positions(viewer, seat).count();
+            if n > 0 {
+                h.write_u8(0xAE);
+                h.write_u8(owner as u8);
+                h.write_u8(n as u8);
+                for (pos, card) in self.known_prize_positions(viewer, seat) {
+                    h.write_u8(pos);
+                    h.write_u16(spec.def_id_of(card).0);
+                }
+            }
+        }
+        let mut groups = DefGroups::new();
+        for (owner, seat) in [Seat::P0, Seat::P1].into_iter().enumerate() {
+            self.fill_known_def_groups(spec, prize_pile(seat), seat, viewer, false, &mut groups);
+            if !groups.is_empty() {
+                h.write_u8(0xAF);
+                h.write_u8(owner as u8);
+                groups.hash_into(&mut h);
+            }
+        }
+        // Deck knowledge sections; each omitted when empty so prior hashes are unchanged.
+        let mut own_top = DefList::new();
+        for card in self.known_deck_top(spec, viewer, viewer) {
+            own_top.push(spec.def_id_of(card));
+        }
+        let mut opp_top = DefList::new();
+        for card in self.known_deck_top(spec, opp, viewer) {
+            opp_top.push(spec.def_id_of(card));
+        }
+        let mut own_multiset = DefList::new();
+        if self.deck_multiset_known(viewer) {
+            self.fill_pile_defs(spec, deck_pile(viewer), 0, &mut own_multiset);
+        }
+        let mut own_pending_top = DefList::new();
+        for card in self.pending_top(spec, viewer) {
+            own_pending_top.push(spec.def_id_of(card));
+        }
+        for (tag, section) in [(0xA7, [&own_top, &opp_top]), (0xA8, [&own_multiset, &own_pending_top])] {
+            if section.iter().all(|v| v.is_empty()) {
+                continue;
+            }
+            h.write_u8(tag);
+            for list in section {
+                list.hash_u8_len(&mut h);
+            }
+        }
+        let own_bottom = &mut groups;
+        self.fill_known_def_groups(spec, deck_pile(viewer), viewer, viewer, true, own_bottom);
+        let mut opp_bottom = DefGroups::new();
+        if !self.is_private_deck_search_in_progress(spec, opp) {
+            self.fill_known_def_groups(spec, deck_pile(opp), opp, viewer, true, &mut opp_bottom);
+        }
+        // Reuse the pile buffers as `own_pending_bottom` / `opp_pending_bottom`.
+        let (own_pending_bottom, opp_pending_bottom) = (&mut energy, &mut tools);
+        own_pending_bottom.clear();
+        opp_pending_bottom.clear();
+        if self.phase() == Phase::AwaitChance
+            && self.header.chance_kind == crate::state::ChanceKind::ShuffleHandToBottom as u8
+        {
+            self.fill_pile_defs(spec, crate::state::shuffle_buf_pile(viewer), 0, own_pending_bottom);
+            self.fill_pile_defs(spec, crate::state::shuffle_buf_pile(opp), visible, opp_pending_bottom);
+        }
+        if !own_bottom.is_empty()
+            || !opp_bottom.is_empty()
+            || !own_pending_bottom.is_empty()
+            || !opp_pending_bottom.is_empty()
+        {
+            h.write_u8(0xA9);
+            own_bottom.hash_into(&mut h);
+            opp_bottom.hash_into(&mut h);
+            if !own_pending_bottom.is_empty() {
+                h.write_u8(0xAB);
+                own_pending_bottom.hash_u8_len(&mut h);
+            }
+            if !opp_pending_bottom.is_empty() {
+                h.write_u8(0xAA);
+                opp_pending_bottom.hash_u8_len(&mut h);
+            }
+        }
+        h.finish()
     }
 
     fn pile_defs_sorted(&self, spec: &MatchSpec, pile_idx: usize) -> Vec<CardDefId> {
@@ -919,7 +1261,7 @@ pub struct VisibleCardRef {
 
 /// Visible-identity analogue of `BoardSlotView`. Face-down setup placements keep
 /// `root`/`incarnation` as `None` and every list empty.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct VisibleBoardSlotRefs {
     pub slot: u8,
     pub incarnation: Option<IncarnationId>,
@@ -940,7 +1282,7 @@ pub struct VisibleBoardSlotRefs {
 
 /// Every card identity visible to one viewer plus anonymous hidden-zone counts.
 /// Hidden-order zones are sorted by `(def_id, ext_id)`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct VisibleCardRefs {
     pub own_selected_search_card: Option<VisibleCardRef>,
     pub own_guess_card: Option<VisibleCardRef>,
@@ -987,7 +1329,124 @@ struct ProjectedBoardCards<T> {
     tools: Vec<T>,
 }
 
+/// Lasting-effect kinds exposed as `PlayerView::slot_locks_and_attack_history`.
+fn is_view_effect(kind: crate::state::EffectKind) -> bool {
+    use crate::state::EffectKind;
+    matches!(
+        kind,
+        EffectKind::AttackHistory
+            | EffectKind::NoWeakness
+            | EffectKind::IncreaseDamageTaken
+            | EffectKind::PreventDamageAndEffectsFromFilter
+    )
+}
+
+/// Fixed-capacity `CardDefId` list (one pile's worth) for heap-free hashing.
+struct DefList {
+    defs: [CardDefId; crate::MAX_CARDS],
+    len: usize,
+}
+
+impl DefList {
+    fn new() -> Self {
+        Self { defs: [CardDefId(0); crate::MAX_CARDS], len: 0 }
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    fn push(&mut self, id: CardDefId) {
+        self.defs[self.len] = id;
+        self.len += 1;
+    }
+
+    fn sort(&mut self) {
+        self.defs[..self.len].sort_unstable();
+    }
+
+    fn as_slice(&self) -> &[CardDefId] {
+        &self.defs[..self.len]
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Hash as a `u8` length followed by each id.
+    fn hash_u8_len(&self, h: &mut FnvHasher) {
+        h.write_u8(self.len as u8);
+        for d in self.as_slice() {
+            h.write_u16(d.0);
+        }
+    }
+}
+
+/// Heap-free `Vec<KnownCardGroup<CardDefId>>`: `(pos, span, start, end)` into `defs`.
+struct DefGroups {
+    meta: [(u8, u8, u8, u8); crate::MAX_CARDS],
+    len: usize,
+    defs: DefList,
+}
+
+impl DefGroups {
+    fn new() -> Self {
+        Self { meta: [(0, 0, 0, 0); crate::MAX_CARDS], len: 0, defs: DefList::new() }
+    }
+
+    fn push(&mut self, pos: u8, span: u8, members: impl Iterator<Item = CardDefId>) {
+        let start = self.defs.len;
+        for id in members {
+            self.defs.push(id);
+        }
+        self.defs.defs[start..self.defs.len].sort_unstable();
+        self.meta[self.len] = (pos, span, start as u8, self.defs.len as u8);
+        self.len += 1;
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+        self.defs.clear();
+    }
+
+    /// Hash exactly as `PlayerView::infoset_hash` hashes a group list.
+    fn hash_into(&self, h: &mut FnvHasher) {
+        h.write_u8(self.len as u8);
+        for &(pos, span, start, end) in &self.meta[..self.len] {
+            h.write_u8(pos);
+            h.write_u8(span);
+            let defs = &self.defs.defs[usize::from(start)..usize::from(end)];
+            h.write_u8(defs.len() as u8);
+            for d in defs {
+                h.write_u16(d.0);
+            }
+        }
+    }
+}
+
 impl MatchState {
+    /// Public header of occupied board slot `index` for a viewer with reveal mask
+    /// `visible`; a face-down setup placement exposes only occupancy (default slot).
+    fn projected_slot(&self, index: usize, visible: u8) -> Option<InPlay16> {
+        let slot = self.board[index];
+        if !slot.is_occupied() {
+            return None;
+        }
+        Some(if self.cards[slot.root_card as usize].reveal_mask & visible == 0 {
+            InPlay16::default()
+        } else {
+            slot
+        })
+    }
+
     fn project_board<T: Ord, Slot>(
         &self,
         viewer_bit: u8,
@@ -995,14 +1454,7 @@ impl MatchState {
         slot_view: impl Fn(u8, InPlay16, ProjectedBoardCards<T>) -> Slot,
     ) -> [Option<Slot>; MAX_BOARD_SLOTS] {
         core::array::from_fn(|index| {
-            let mut slot = self.board[index];
-            if !slot.is_occupied() {
-                return None;
-            }
-            if self.cards[slot.root_card as usize].reveal_mask & (REVEAL_PUBLIC | viewer_bit) == 0 {
-                // Face-down setup: expose only occupancy at this index.
-                slot = InPlay16::default();
-            }
+            let slot = self.projected_slot(index, REVEAL_PUBLIC | viewer_bit)?;
             let mut cards = ProjectedBoardCards {
                 root: slot.is_occupied().then(|| card_ref(CardId(slot.root_card))),
                 evolutions: self.linked_cards(slot.evo_head).map(&card_ref).collect(),
@@ -1033,104 +1485,177 @@ impl MatchState {
         viewer: Seat,
         deck_ext_ids: &[i32; crate::MAX_CARDS],
     ) -> VisibleCardRefs {
+        let mut out = VisibleCardRefs::default();
+        self.fill_visible_card_refs(spec, viewer, deck_ext_ids, true, &mut out);
+        out
+    }
+
+    /// `visible_card_refs` into a caller-owned `out`, reusing every `Vec` allocation it
+    /// already holds. With `include_deck_multiset == false`, `own_deck_known_multiset` is
+    /// left empty instead of walking and sorting the viewer's deck.
+    pub fn fill_visible_card_refs(
+        &self,
+        spec: &MatchSpec,
+        viewer: Seat,
+        deck_ext_ids: &[i32; crate::MAX_CARDS],
+        include_deck_multiset: bool,
+        out: &mut VisibleCardRefs,
+    ) {
         let opp = viewer.opponent();
-        let viewer_bit = reveal_bit_for(viewer);
+        let visible = REVEAL_PUBLIC | reveal_bit_for(viewer);
         let card_ref = |cur: u8| VisibleCardRef {
             def_id: spec.def_id_of(CardId(cur)),
             ext_id: deck_ext_ids[cur as usize],
         };
-        let pile_refs = |pile: usize, only_revealed: bool| {
-            let mut out = Vec::with_capacity(self.piles[pile].len as usize);
-            let mut cur = self.piles[pile].head;
-            while cur != NONE_U8 {
-                let mask = self.cards[cur as usize].reveal_mask;
-                if !only_revealed || (mask & (REVEAL_PUBLIC | viewer_bit)) != 0 {
-                    out.push(card_ref(cur));
+        let fill_pile = |pile: usize, only_revealed: bool, dst: &mut Vec<VisibleCardRef>| {
+            dst.clear();
+            for card in self.pile_cards(pile) {
+                if !only_revealed || self.cards[card.0 as usize].reveal_mask & visible != 0 {
+                    dst.push(card_ref(card.0));
                 }
-                cur = self.cards[cur as usize].next;
             }
-            out.sort_unstable();
-            out
+            dst.sort_unstable();
         };
 
         let revealed_deck_owner = self.active_deck_search_owner(spec, viewer);
-        let own_revealed = match revealed_deck_owner {
-            Some(deck_owner) => pile_refs(deck_pile(deck_owner), false),
-            None => pile_refs(reveal_pile(self.public_look_owner(spec).unwrap_or(viewer)), false),
+        let revealed_pile = match revealed_deck_owner {
+            Some(deck_owner) => deck_pile(deck_owner),
+            None => reveal_pile(self.public_look_owner(spec).unwrap_or(viewer)),
         };
-        let prompt_effect_source = self
+        fill_pile(revealed_pile, false, &mut out.own_revealed);
+        out.prompt_effect_source = self
             .prompt_effect_source()
-            .filter(|c| self.cards[c.0 as usize].reveal_mask & (REVEAL_PUBLIC | viewer_bit) != 0)
+            .filter(|c| self.cards[c.0 as usize].reveal_mask & visible != 0)
             .map(|c| card_ref(c.0));
 
-        let board = self.project_board(viewer_bit, |card| card_ref(card.0), |slot, s, cards| {
-            VisibleBoardSlotRefs {
-                slot,
-                incarnation: s.is_occupied().then_some(IncarnationId(s.incarnation)),
-                root: cards.root,
-                under_evolutions: cards.evolutions,
-                attached_energy: cards.energy,
-                attached_tools: cards.tools,
-                damage: s.damage,
-                special_conditions: s.special_conditions,
-                turn_entered: s.turn_entered,
-                ability_used_mask: s.ability_used_mask,
-                pending_effect_ko: s.flags & crate::state::SLOT_EFFECT_KO != 0,
-                moved_to_active_this_turn: s.flags & crate::state::SLOT_MOVED_TO_ACTIVE != 0,
-                cant_evolve_this_turn: s.flags & crate::state::SLOT_CANT_EVOLVE_THIS_TURN != 0,
-                evolved_this_turn: s.flags & crate::state::SLOT_EVOLVED_THIS_TURN != 0,
+        for (index, dst) in out.board.iter_mut().enumerate() {
+            let Some(s) = self.projected_slot(index, visible) else {
+                *dst = None;
+                continue;
+            };
+            let b = dst.get_or_insert_with(VisibleBoardSlotRefs::default);
+            b.slot = index as u8;
+            b.incarnation = s.is_occupied().then_some(IncarnationId(s.incarnation));
+            b.root = s.is_occupied().then(|| card_ref(s.root_card));
+            b.under_evolutions.clear();
+            b.under_evolutions.extend(self.linked_cards(s.evo_head).map(|c| card_ref(c.0)));
+            b.attached_energy.clear();
+            b.attached_tools.clear();
+            for card in self.linked_cards(s.attach_head) {
+                let zone = self.cards[card.0 as usize].zone;
+                if zone == Zone::AttachedEnergy as u8 {
+                    b.attached_energy.push(card_ref(card.0));
+                } else if zone == Zone::AttachedTool as u8 {
+                    b.attached_tools.push(card_ref(card.0));
+                }
             }
-        });
+            b.attached_energy.sort_unstable();
+            b.attached_tools.sort_unstable();
+            b.damage = s.damage;
+            b.special_conditions = s.special_conditions;
+            b.turn_entered = s.turn_entered;
+            b.ability_used_mask = s.ability_used_mask;
+            b.pending_effect_ko = s.flags & crate::state::SLOT_EFFECT_KO != 0;
+            b.moved_to_active_this_turn = s.flags & crate::state::SLOT_MOVED_TO_ACTIVE != 0;
+            b.cant_evolve_this_turn = s.flags & crate::state::SLOT_CANT_EVOLVE_THIS_TURN != 0;
+            b.evolved_this_turn = s.flags & crate::state::SLOT_EVOLVED_THIS_TURN != 0;
+        }
 
-        let stadium = (self.header.stadium_card != NONE_U8).then(|| {
+        out.stadium = (self.header.stadium_card != NONE_U8).then(|| {
             (
                 card_ref(self.header.stadium_card),
                 Seat::from_u8(self.header.stadium_owner),
             )
         });
-        let stadium_partner = (self.header.stadium_card != NONE_U8)
+        out.stadium_partner = (self.header.stadium_card != NONE_U8)
             .then(|| self.cards[self.header.stadium_card as usize].next)
             .filter(|&next| next != NONE_U8)
             .map(card_ref);
 
-        VisibleCardRefs {
-            own_guess_card:self.pending_guess_card(spec).filter(|_|self.chooser()!=viewer).map(|c|card_ref(c.0)),
-            own_selected_search_card: self.held_pair_card(spec, viewer).map(|c| card_ref(c.0)),
-            group_rounds_left: self.is_private_group_pick().then(|| { let f=self.top_frame().unwrap(); f.flags[6]-f.flags[5] }),
-            group_selection: {
-                let mut cards:Vec<_>=self.group_cards(viewer).map(|c| card_ref(c.0)).collect();
-                cards.sort_unstable();
-                cards
+        out.own_guess_card = self.pending_guess_card(spec).filter(|_| self.chooser() != viewer).map(|c| card_ref(c.0));
+        out.own_selected_search_card = self.held_pair_card(spec, viewer).map(|c| card_ref(c.0));
+        out.group_rounds_left = self.is_private_group_pick().then(|| { let f=self.top_frame().unwrap(); f.flags[6]-f.flags[5] });
+        out.group_selection.clear();
+        out.group_selection.extend(self.group_cards(viewer).map(|c| card_ref(c.0)));
+        out.group_selection.sort_unstable();
+        for (seat, groups) in [Seat::P0, Seat::P1].into_iter().zip(&mut out.known_prize_groups) {
+            self.fill_known_order_groups(prize_pile(seat), seat, viewer, false, |c| card_ref(c.0), groups);
+        }
+        for (seat, prizes) in [Seat::P0, Seat::P1].into_iter().zip(&mut out.known_prizes) {
+            prizes.clear();
+            prizes.extend(self.known_prize_positions(viewer, seat).map(|(pos, card)| (pos, card_ref(card.0))));
+        }
+        fill_pile(hand_pile(viewer), false, &mut out.own_hand);
+        fill_pile(discard_pile(viewer), false, &mut out.own_discard);
+        fill_pile(discard_pile(opp), false, &mut out.opp_discard);
+        fill_pile(lost_pile(viewer), false, &mut out.own_lost);
+        fill_pile(lost_pile(opp), false, &mut out.opp_lost);
+        fill_pile(hand_pile(opp), true, &mut out.opp_revealed_hand);
+        out.revealed_deck_owner = revealed_deck_owner.or_else(|| self.public_look_owner(spec));
+        out.own_deck_len = self.piles[deck_pile(viewer)].len;
+        out.own_prizes_len = self.piles[prize_pile(viewer)].len;
+        out.opp_hand_len = self.piles[hand_pile(opp)].len;
+        out.opp_deck_len = self.observed_opponent_deck_len(spec, opp);
+        out.opp_prizes_len = self.piles[prize_pile(opp)].len;
+        out.own_deck_known_top.clear();
+        out.own_deck_known_top.extend(self.known_deck_top(spec, viewer, viewer).map(|c| card_ref(c.0)));
+        out.opp_deck_known_top.clear();
+        out.opp_deck_known_top.extend(self.known_deck_top(spec, opp, viewer).map(|c| card_ref(c.0)));
+        out.own_pending_top.clear();
+        out.own_pending_top.extend(self.pending_top(spec, viewer).map(|c| card_ref(c.0)));
+        if include_deck_multiset && self.deck_multiset_known(viewer) {
+            fill_pile(deck_pile(viewer), false, &mut out.own_deck_known_multiset);
+        } else {
+            out.own_deck_known_multiset.clear();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::spec::{AttackEffect, CardDef, CardFilter, Element, EnergyCost, FormatConfig, SimpleEffect, TrainerKind};
+    use crate::test_support::{attack, trainer};
+    use crate::*;
+
+    #[test]
+    fn streamed_infoset_hash_and_reused_visible_refs_match_view() {
+        let (mon, fuel, finder) = (CardDefId(0), CardDefId(1), CardDefId(2));
+        let defs = vec![
+            CardDef {
+                attacks: [Some(attack(EnergyCost::FREE, 20, AttackEffect::CoinFlipBonusDamage { bonus_damage: 20 })), None],
+                ..CardDef::basic_creature(mon, 0, Element::Colorless, 60)
             },
-            known_prize_groups: [Seat::P0, Seat::P1].map(|seat|
-                self.known_order_groups(prize_pile(seat), seat, viewer, false, |c| card_ref(c.0))),
-            known_prizes: [Seat::P0, Seat::P1].map(|seat| self.known_prize_positions(viewer, seat)
-                .map(|(pos, card)| (pos, card_ref(card.0))).collect()),
-            own_hand: pile_refs(hand_pile(viewer), false),
-            own_discard: pile_refs(discard_pile(viewer), false),
-            opp_discard: pile_refs(discard_pile(opp), false),
-            own_lost: pile_refs(lost_pile(viewer), false),
-            opp_lost: pile_refs(lost_pile(opp), false),
-            own_revealed,
-            opp_revealed_hand: pile_refs(hand_pile(opp), true),
-            board,
-            stadium,
-            stadium_partner,
-            revealed_deck_owner: revealed_deck_owner.or_else(||self.public_look_owner(spec)),
-            prompt_effect_source,
-            own_deck_len: self.piles[deck_pile(viewer)].len,
-            own_prizes_len: self.piles[prize_pile(viewer)].len,
-            opp_hand_len: self.piles[hand_pile(opp)].len,
-            opp_deck_len: self.observed_opponent_deck_len(spec, opp),
-            opp_prizes_len: self.piles[prize_pile(opp)].len,
-            own_deck_known_top: self.known_deck_top(spec, viewer, viewer).map(|c| card_ref(c.0)).collect(),
-            opp_deck_known_top: self.known_deck_top(spec, opp, viewer).map(|c| card_ref(c.0)).collect(),
-            own_pending_top: self.pending_top(spec, viewer).map(|c| card_ref(c.0)).collect(),
-            own_deck_known_multiset: if self.deck_multiset_known(viewer) {
-                pile_refs(deck_pile(viewer), false)
-            } else {
-                Vec::new()
+            CardDef::basic_energy(fuel, 1, Element::Fire),
+            CardDef {
+                trainer_effect: Some(SimpleEffect::SearchDeckToHand {
+                    filter: CardFilter::BasicEnergy, min_count: 0, max_count: 1, reveal_public: true,
+                }),
+                ..trainer(finder, 2, TrainerKind::Item)
             },
+        ];
+        let deck: Vec<_> = [(mon, 8), (fuel, 8), (finder, 4)].into_iter().flat_map(|(d, n)| std::iter::repeat_n(d, n)).collect();
+        let format = FormatConfig { deck_size_per_seat: 20, opening_hand_size: 5, prizes_per_seat: 2, bench_limit: 3, turn_limit: 16, ..FormatConfig::STANDARD_2026_02 };
+        let spec = MatchSpec::new(format, defs, &deck, &deck).unwrap();
+        let ext: [i32; MAX_CARDS] = std::array::from_fn(|i| i as i32 * 3 + 1);
+        let (mut legal, mut refs) = (ActionList::new(), VisibleCardRefs::default());
+        for episode in 0..8 {
+            let mut st = MatchState::new_initial(&spec, 5, episode, Seat::P0);
+            let mut step = st.advance(&spec);
+            for pick in 0u64.. {
+                for viewer in [Seat::P0, Seat::P1] {
+                    assert_eq!(st.infoset_hash(&spec, viewer), st.player_view(&spec, viewer).infoset_hash());
+                    st.fill_visible_card_refs(&spec, viewer, &ext, true, &mut refs);
+                    assert_eq!(refs, st.visible_card_refs(&spec, viewer, &ext));
+                }
+                step = match step {
+                    StepOutcome::Terminal { .. } => break,
+                    StepOutcome::Chance { .. } => st.sample_verified_chance(&spec).1,
+                    StepOutcome::Decision { .. } => {
+                        st.fill_legal_actions(&spec, &mut legal);
+                        st.apply_verified_action(&spec, legal.as_slice()[pick as usize * 7 % legal.len()])
+                    }
+                };
+            }
         }
     }
 }
