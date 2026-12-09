@@ -320,8 +320,6 @@ fn m6c_audit_host_incarnation_shielded_energy_move_and_public_return() {
 
 #[test]
 fn m7a_admission_opcodes_53_to_59_and_validation() {
-    assert_eq!(std::mem::size_of::<MatchState>(), 2816);
-    assert_eq!(std::mem::align_of::<MatchState>(), 64);
     let new_ops = [
         Instr::CopyBenchAttack { filter: BoardFilter::Any },
         Instr::MoveOwnEnergyToHost { switch_host_to_active: true },

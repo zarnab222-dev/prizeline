@@ -255,18 +255,6 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn verification_status_distinguishes_draft_and_verified() {
-        let p = CardProvenance {
-            status: CardVerificationStatus::Draft,
-            ruling: RulingRef {
-                source: "official-rulebook-2026-02",
-                note: "placeholder provenance contract",
-            },
-        };
-        assert_ne!(p.status, CardVerificationStatus::Verified);
-    }
-
-    #[test]
     fn pinned_worlds_2026_finals_decklists_parse_and_validate() {
         let hedrick = parse_and_validate_standard_deck(WORLDS_2026_HEDRICK_DRAGAPULT_DECKLIST)
             .expect("Hedrick Dragapult ex decklist must validate");

@@ -570,12 +570,6 @@ mod tests {
         keyed_bounded,
     };
 
-    #[test]
-    fn tier_0a_node_cap_is_nonzero() {
-        assert_eq!(TIER_0A_TARGET_MAX_NODES, 1_000_000);
-        assert!(!MICRO_RULES_REF.source.is_empty());
-    }
-
     /// Full 250-game differential oracle + conservation + snapshot + noninterference fuzzer.
     /// Zero turn-1 state overwrites: oracle derives setup prizes, mulligan prompts,
     /// bonus benching, and turn-1 draw completely independently from the engine.

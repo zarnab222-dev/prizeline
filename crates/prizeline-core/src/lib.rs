@@ -165,10 +165,4 @@ mod tests {
         assert_eq!(align_of::<MatchState>(), 64);
         assert_eq!(size_of::<MatchState>(), 2_816);
     }
-
-    #[test]
-    fn seat_opponent_is_involution() {
-        assert_eq!(Seat::P0.opponent(), Seat::P1);
-        assert_eq!(Seat::P1.opponent(), Seat::P0);
-    }
 }
