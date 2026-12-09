@@ -147,10 +147,7 @@ impl Shared {
         {
             let mut k = 0u32;
             while let StepOutcome::Chance { .. } = out {
-                out = st
-                    .sample_chance_with_nonce(&spec, crn_subnonce(it.nonce, k))
-                    .expect("chance resolution exhausted a kernel resource")
-                    .1;
+                out = st.sample_verified_chance_with_nonce(&spec, crn_subnonce(it.nonce, k)).1;
                 k += 1;
             }
         }
@@ -219,7 +216,7 @@ impl Shared {
                 let key = match self.obs_mode {
                     // Public-only key: indistinguishable worlds share mask draws.
                     ObsMode::ServedLiveMasked(_) => MaskKey {
-                        seed: child.st.player_view(&child.spec, viewer).infoset_hash(),
+                        seed: child.st.infoset_hash(&child.spec, viewer),
                         seat: viewer as u32,
                         dec_idx: u64::from(child.rollout_step),
                     },

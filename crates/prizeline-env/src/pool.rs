@@ -229,10 +229,7 @@ fn first_seat_of(seed: u64) -> Seat {
 /// Resolve chance nodes with the episode RNG until a decision or terminal.
 fn settle(st: &mut MatchState, spec: &MatchSpec, mut out: StepOutcome) -> StepOutcome {
     while let StepOutcome::Chance { .. } = out {
-        out = st
-            .sample_chance(spec)
-            .expect("chance resolution exhausted a kernel resource")
-            .1;
+        out = st.sample_verified_chance(spec).1;
     }
     out
 }
