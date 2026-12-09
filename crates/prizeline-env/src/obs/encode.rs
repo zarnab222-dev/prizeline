@@ -4,7 +4,7 @@
 
 use prizeline_core::{
     Action, ActionList, CardDefId, MAX_BOARD_SLOTS, MAX_CARDS, MatchSpec, MatchState, PromptKind,
-    Seat, VisibleBoardSlotRefs, VisibleCardRef, active_slot, bench_slot,
+    Seat, VisibleBoardSlotRefs, VisibleCardRef, VisibleCardRefs, active_slot, bench_slot,
     state::{
         COND_ASLEEP, COND_BURNED, COND_CONFUSED, COND_PARALYZED, COND_POISONED,
         SEAT_FLAG_ENERGY_ATTACHED, SEAT_FLAG_KO_DURING_OPP_LAST_TURN, SEAT_FLAG_RETREATED,
@@ -91,6 +91,10 @@ trait CellSink {
     /// Allocate zeroed cells for `counts` rows per family.
     fn begin(&mut self, schema: &ResolvedSchema, counts: &[u32; 6]);
     fn put(&mut self, arr: ArrayId, idx: usize, v: f64);
+    /// `put(arr, idx, f64::from(v))` for an integer-dtype `arr`.
+    fn put_i32(&mut self, arr: ArrayId, idx: usize, v: i32);
+    /// `put(arr, idx, 0.0)`.
+    fn put_zero(&mut self, arr: ArrayId, idx: usize);
     fn is_zero(&self, arr: ArrayId, idx: usize) -> bool;
     fn get_i32(&self, arr: ArrayId, idx: usize) -> i32;
 }
@@ -118,6 +122,22 @@ impl CellSink for WideSink {
         match &mut self.0[arr as usize] {
             Cells::Int(c) => c[idx] = v as i32,
             Cells::Float(c) => c[idx] = v as f32,
+        }
+    }
+
+    #[inline]
+    fn put_i32(&mut self, arr: ArrayId, idx: usize, v: i32) {
+        match &mut self.0[arr as usize] {
+            Cells::Int(c) => c[idx] = v,
+            Cells::Float(c) => c[idx] = v as f32,
+        }
+    }
+
+    #[inline]
+    fn put_zero(&mut self, arr: ArrayId, idx: usize) {
+        match &mut self.0[arr as usize] {
+            Cells::Int(c) => c[idx] = 0,
+            Cells::Float(c) => c[idx] = 0.0,
         }
     }
 
@@ -164,6 +184,32 @@ impl CellSink for PackedSink<'_> {
             DType::I32 => s.i32s[i] = v as i32,
             DType::F16 => s.f16s[i] = f32_to_f16_bits(v as f32),
             DType::F32 => s.f32s[i] = v as f32,
+        }
+    }
+
+    #[inline]
+    fn put_i32(&mut self, arr: ArrayId, idx: usize, v: i32) {
+        let i = self.off[arr as usize] + idx;
+        let s = &mut *self.slab;
+        match arr.dtype() {
+            DType::I8 => s.i8s[i] = v.clamp(i32::from(i8::MIN), i32::from(i8::MAX)) as i8,
+            DType::I16 => s.i16s[i] = v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+            DType::I32 => s.i32s[i] = v,
+            DType::F16 => s.f16s[i] = f32_to_f16_bits(v as f32),
+            DType::F32 => s.f32s[i] = v as f32,
+        }
+    }
+
+    #[inline]
+    fn put_zero(&mut self, arr: ArrayId, idx: usize) {
+        let i = self.off[arr as usize] + idx;
+        let s = &mut *self.slab;
+        match arr.dtype() {
+            DType::I8 => s.i8s[i] = 0,
+            DType::I16 => s.i16s[i] = 0,
+            DType::I32 => s.i32s[i] = 0,
+            DType::F16 => s.f16s[i] = 0,
+            DType::F32 => s.f32s[i] = 0.0,
         }
     }
 
@@ -235,6 +281,34 @@ impl<K: CellSink> Writer<'_, K> {
         }
     }
 
+    /// `set(row, field, f64::from(v))` for a cell written at most once since
+    /// `begin` zeroed it. Validation gives every non-F5 field its own column,
+    /// so a zero value without a validity bit is already in place and is
+    /// skipped. F5 columns are shared across token rows and always written.
+    #[inline]
+    fn set_i32(&mut self, row: usize, field: S, v: i32) {
+        let Some((arr, col, valid, scale)) = self.schema.lookup[field as usize] else {
+            return;
+        };
+        if v == 0 && valid.is_none() && arr.family() != Family::F5 {
+            return;
+        }
+        let idx = row * self.schema.width(arr) + col as usize;
+        if arr.dtype().is_float() {
+            self.sink.put(arr, idx, f64::from(v) * f64::from(scale));
+        } else {
+            self.sink.put_i32(arr, idx, v);
+        }
+        if let Some((varr, vcol)) = valid {
+            self.sink.put_i32(varr, row * self.schema.width(varr) + vcol as usize, 1);
+        }
+    }
+
+    #[inline]
+    fn set_bool(&mut self, row: usize, field: S, v: bool) {
+        self.set_i32(row, field, i32::from(v));
+    }
+
     /// Overwrite a field and its validity bit: an invalid field reads zero.
     fn assign(&mut self, row: usize, field: S, v: f64, is_valid: bool) {
         if let Some((arr, col, valid, scale)) = self.schema.lookup[field as usize] {
@@ -269,6 +343,14 @@ struct AtkRow {
 pub(crate) struct EncodeScratch {
     /// Legal-action buffer the pools fill before building the column map.
     pub action_list: ActionList,
+    /// The decision's visible card refs, refilled in place.
+    vis: VisibleCardRefs,
+    rows: RowScratch,
+}
+
+/// Row lists built by `option_rows` and consumed by `encode_decision`.
+#[derive(Default)]
+struct RowScratch {
     /// Emitted F2 bodies as board slot indices (`vis.board[slot]`).
     bodies: Vec<usize>,
     cards: Vec<CardRow>,
@@ -292,7 +374,7 @@ struct OptionMeta {
 }
 
 /// Emitted body at `slot` (present for every slot in `EncodeScratch::bodies`).
-fn body_at(vis: &prizeline_core::VisibleCardRefs, slot: usize) -> &VisibleBoardSlotRefs {
+fn body_at(vis: &VisibleCardRefs, slot: usize) -> &VisibleBoardSlotRefs {
     vis.board[slot].as_ref().expect("emitted body slot is occupied")
 }
 
@@ -312,10 +394,10 @@ fn option_rows(
     d: &crate::SchemaDescriptor,
     vocab: &VocabRemap,
     dv: &DecisionView<'_>,
-    vis: &prizeline_core::VisibleCardRefs,
-    sc: &mut EncodeScratch,
+    vis: &VisibleCardRefs,
+    sc: &mut RowScratch,
 ) -> OptionMeta {
-    let EncodeScratch {
+    let RowScratch {
         bodies,
         cards,
         fetch_stage2_cards,
@@ -924,8 +1006,9 @@ pub(crate) fn legal_options(
     vocab: &VocabRemap,
     dv: &DecisionView<'_>,
 ) -> Vec<LegalOption> {
-    let vis = dv.st.visible_card_refs(dv.spec, dv.viewer, dv.ext);
-    let mut rows = EncodeScratch::default();
+    let mut vis = VisibleCardRefs::default();
+    dv.st.fill_visible_card_refs(dv.spec, dv.viewer, dv.ext, false, &mut vis);
+    let mut rows = RowScratch::default();
     let meta = option_rows(d, vocab, dv, &vis, &mut rows);
     let body = |i: usize| {
         let slot = rows.bodies[i];
@@ -1065,12 +1148,13 @@ fn encode_decision<K: CellSink>(
     let d = &schema.desc;
     let (st, spec, viewer) = (dv.st, dv.spec, dv.viewer);
     let opp = viewer.opponent();
-    let vis = st.visible_card_refs(spec, viewer, dv.ext);
+    let EncodeScratch { vis, rows, .. } = sc;
+    st.fill_visible_card_refs(spec, viewer, dv.ext, false, vis);
+    let vis: &VisibleCardRefs = vis;
     let masked = match mode {
         ObsMode::ServedLiveMasked(c) => Some(*c),
         ObsMode::NativePlayerView => None,
     };
-    let draws = live_mask_draws(dv.key.seed, dv.key.seat, dv.key.dec_idx);
     let rel = |seat: Seat| if seat == viewer { 0 } else { 1 };
 
     let OptionMeta {
@@ -1079,8 +1163,8 @@ fn encode_decision<K: CellSink>(
         effect_ext,
         context_card_ext,
         slot_row,
-    } = option_rows(d, vocab, dv, &vis, sc);
-    let EncodeScratch {
+    } = option_rows(d, vocab, dv, vis, rows);
+    let RowScratch {
         bodies,
         cards,
         known_top,
@@ -1089,7 +1173,7 @@ fn encode_decision<K: CellSink>(
         opp_discard_rows,
         plan,
         ..
-    } = sc;
+    } = rows;
     let z = d.zone_codes;
     let a = d.area_codes;
     let t = d.f4_types;
@@ -1108,7 +1192,7 @@ fn encode_decision<K: CellSink>(
     f3.clear();
     if !masked.is_some_and(|m| m.drop_f3) {
         for (i, &slot) in bodies.iter().enumerate() {
-            let body = body_at(&vis, slot);
+            let body = body_at(vis, slot);
             if body.root.is_none() {
                 continue;
             }
@@ -1172,64 +1256,70 @@ fn encode_decision<K: CellSink>(
         offset[fam as usize] = acc;
         acc += i64::from(counts[fam as usize]);
     }
-    let abs = |r: Option<RowRef>| r.map_or(-1.0, |r| plan.token_row(&offset, r) as f64);
+    let abs = |r: Option<RowRef>| r.map_or(-1, |r| plan.token_row(&offset, r) as i32);
 
     let mut w = Writer { schema, sink };
     w.sink.begin(schema, &counts);
 
     // F2.
     for (i, &slot) in bodies.iter().enumerate() {
-        let body = body_at(&vis, slot);
+        let body = body_at(vis, slot);
         let owner_seat = prizeline_core::state::slot_owner(slot);
         let is_active = slot == active_slot(owner_seat);
-        w.set(i, S::F2ParentRow, -1.0);
-        w.set(i, S::F2Zone, f64::from(if is_active { z.active } else { z.bench }));
-        w.set(i, S::F2Owner, f64::from(rel(owner_seat)));
-        w.set(i, S::F2Multiplicity, 1.0);
-        w.set(i, S::F2IsActive, b(is_active));
+        w.set_i32(i, S::F2ParentRow, -1);
+        w.set_i32(i, S::F2Zone, if is_active { z.active } else { z.bench });
+        w.set_i32(i, S::F2Owner, rel(owner_seat));
+        w.set_i32(i, S::F2Multiplicity, 1);
+        w.set_bool(i, S::F2IsActive, is_active);
         let Some(root) = body.root else {
-            w.set(i, S::F2FaceDown, 1.0);
+            w.set_i32(i, S::F2FaceDown, 1);
             continue;
         };
         let meta = vocab.meta(root.def_id);
         let def = spec.def(root.def_id);
-        w.set(i, S::F2EvidenceBacked, 1.0);
-        w.set(i, S::F2CardId, f64::from(root.ext_id));
+        w.set_i32(i, S::F2EvidenceBacked, 1);
+        w.set_i32(i, S::F2CardId, root.ext_id);
         for (k, field) in [S::F2AttackId0, S::F2AttackId1].into_iter().enumerate() {
             if def.attacks[k].is_some() {
-                w.set(i, field, f64::from(vocab.attack_id(root.ext_id, root.def_id, k)));
+                w.set_i32(i, field, vocab.attack_id(root.ext_id, root.def_id, k));
             }
         }
         let sc = body.special_conditions;
-        w.set(i, S::F2CondAsleep, b(sc & COND_ASLEEP != 0));
-        w.set(i, S::F2CondBurned, b(sc & COND_BURNED != 0));
-        w.set(i, S::F2CondConfused, b(sc & COND_CONFUSED != 0));
-        w.set(i, S::F2CondParalyzed, b(sc & COND_PARALYZED != 0));
-        w.set(i, S::F2CondPoisoned, b(sc & COND_POISONED != 0));
-        w.set(i, S::F2Element, f64::from(meta.element));
-        w.set(i, S::F2Stage, f64::from(meta.stage));
-        w.set(i, S::F2Weakness, def.weakness.map_or(-1.0, |e| f64::from(e as u8)));
-        w.set(i, S::F2Resistance, def.resistance.map_or(-1.0, |e| f64::from(e as u8)));
-        w.set(i, S::F2HasRuleBox, b(meta.rule_box));
-        w.set(i, S::F2IsTera, b(meta.tera));
-        w.set(i, S::F2AbilityUsed, b(body.ability_used_mask != 0));
+        if sc != 0 {
+            w.set_bool(i, S::F2CondAsleep, sc & COND_ASLEEP != 0);
+            w.set_bool(i, S::F2CondBurned, sc & COND_BURNED != 0);
+            w.set_bool(i, S::F2CondConfused, sc & COND_CONFUSED != 0);
+            w.set_bool(i, S::F2CondParalyzed, sc & COND_PARALYZED != 0);
+            w.set_bool(i, S::F2CondPoisoned, sc & COND_POISONED != 0);
+        }
+        w.set_i32(i, S::F2Element, i32::from(meta.element));
+        w.set_i32(i, S::F2Stage, i32::from(meta.stage));
+        w.set_i32(i, S::F2Weakness, def.weakness.map_or(-1, |e| i32::from(e as u8)));
+        w.set_i32(i, S::F2Resistance, def.resistance.map_or(-1, |e| i32::from(e as u8)));
+        w.set_bool(i, S::F2HasRuleBox, meta.rule_box);
+        w.set_bool(i, S::F2IsTera, meta.tera);
+        w.set_bool(i, S::F2AbilityUsed, body.ability_used_mask != 0);
         let has_ability = def.ability.is_some()
             || def.trigger.is_some()
             || def.passive != prizeline_core::PassiveEffect::None
             || def.second_passive.is_some()
             || def.hand_bench_condition.is_some();
-        w.set(i, S::F2AbilityPresent, b(has_ability));
-        w.set(i, S::F2EnteredThisTurn, b(body.turn_entered == st.turn()));
-        w.set(i, S::F2HasTool, b(!body.attached_tools.is_empty()));
-        w.set(i, S::F2ToolCount, body.attached_tools.len() as f64);
-        w.set(i, S::F2EvolutionDepth, body.under_evolutions.len() as f64);
+        w.set_bool(i, S::F2AbilityPresent, has_ability);
+        w.set_bool(i, S::F2EnteredThisTurn, body.turn_entered == st.turn());
+        w.set_bool(i, S::F2HasTool, !body.attached_tools.is_empty());
+        w.set_i32(i, S::F2ToolCount, body.attached_tools.len() as i32);
+        w.set_i32(i, S::F2EvolutionDepth, body.under_evolutions.len() as i32);
         // Effective HP: printed HP plus Tool / Stadium modifiers in play.
-        let max_hp = f64::from(st.effective_hp(spec, slot));
-        let dmg = f64::from(body.damage);
-        w.set(i, S::F2Hp, (max_hp - dmg).max(0.0));
-        w.set(i, S::F2MaxHp, max_hp);
-        w.set(i, S::F2DamageFrac, if max_hp > 0.0 { dmg / max_hp } else { 0.0 });
-        w.set(i, S::F2Damage, dmg);
+        let max_hp = i32::from(st.effective_hp(spec, slot));
+        let dmg = i32::from(body.damage);
+        w.set_i32(i, S::F2Hp, (max_hp - dmg).max(0));
+        w.set_i32(i, S::F2MaxHp, max_hp);
+        w.set(
+            i,
+            S::F2DamageFrac,
+            if max_hp > 0 { f64::from(dmg) / f64::from(max_hp) } else { 0.0 },
+        );
+        w.set_i32(i, S::F2Damage, dmg);
         let pool = st.attached_energy_pool(spec, slot);
         let fields = [
             S::F2Energy0,
@@ -1244,33 +1334,35 @@ fn encode_decision<K: CellSink>(
             S::F2Energy9,
         ];
         for (k, field) in fields.into_iter().enumerate() {
-            w.set(i, field, f64::from(pool[k]));
+            if pool[k] != 0 {
+                w.set_i32(i, field, i32::from(pool[k]));
+            }
         }
         // Total includes the trailing any-element (wildcard) entry.
-        let total: f64 = pool.iter().map(|&u| f64::from(u)).sum();
-        w.set(i, S::F2EnergyTotal, total);
-        w.set(i, S::F2RetreatCost, f64::from(st.effective_retreat_cost(spec, slot)));
-        w.set(i, S::F2PrizeValue, f64::from(meta.prize_value));
-        w.set(
+        let total: i32 = pool.iter().map(|&u| i32::from(u)).sum();
+        w.set_i32(i, S::F2EnergyTotal, total);
+        w.set_i32(i, S::F2RetreatCost, i32::from(st.effective_retreat_cost(spec, slot)));
+        w.set_i32(i, S::F2PrizeValue, i32::from(meta.prize_value));
+        w.set_i32(
             i,
             S::F2AttachedCount,
-            (body.attached_energy.len() + body.attached_tools.len()) as f64,
+            (body.attached_energy.len() + body.attached_tools.len()) as i32,
         );
     }
 
     // F1a.
     for (i, h) in plan.hidden.iter().enumerate() {
-        w.set(i, S::F1aCardId, f64::from(h.ext_id));
-        w.set(i, S::F1aParentRow, -1.0);
-        w.set(i, S::F1aZone, f64::from(h.zone));
-        w.set(i, S::F1aOwner, f64::from(h.owner));
-        w.set(i, S::F1aMultiplicity, f64::from(h.count));
-        w.set(i, S::F1aEvidenceBacked, b(h.evidence));
-        w.set(i, S::F1aDeckPosition, f64::from(h.deck_pos));
+        w.set_i32(i, S::F1aCardId, h.ext_id);
+        w.set_i32(i, S::F1aParentRow, -1);
+        w.set_i32(i, S::F1aZone, h.zone);
+        w.set_i32(i, S::F1aOwner, h.owner);
+        w.set_i32(i, S::F1aMultiplicity, h.count);
+        w.set_bool(i, S::F1aEvidenceBacked, h.evidence);
+        w.set_i32(i, S::F1aDeckPosition, i32::from(h.deck_pos));
         // Segment fields describe the native bucket; a named card has none.
         if let Some(bucket) = h.bucket {
-            w.set(i, S::F1aSegmentPos, bucket as f64);
-            w.set(i, S::F1aSegmentSize, f64::from(h.count));
+            w.set_i32(i, S::F1aSegmentPos, bucket as i32);
+            w.set_i32(i, S::F1aSegmentSize, h.count);
         }
     }
 
@@ -1279,23 +1371,25 @@ fn encode_decision<K: CellSink>(
     opp_discard_rows.clear();
     for (i, c) in plan.seen.iter().map(|&k| &cards[k]).enumerate() {
         let meta = vocab.meta(c.r.def_id);
-        w.set(i, S::F1bCardId, f64::from(c.r.ext_id));
-        w.set(i, S::F1bParentRow, abs(c.parent.map(|idx| RowRef { fam: Family::F2, idx })));
-        w.set(i, S::F1bZone, f64::from(c.zone));
-        w.set(i, S::F1bOwner, f64::from(c.owner));
-        w.set(i, S::F1bMultiplicity, f64::from(c.count));
-        w.set(i, S::F1bEvidenceBacked, 1.0);
-        w.set(i, S::F1bSupertype, f64::from(meta.supertype));
-        w.set(i, S::F1bTrainerKind, f64::from(meta.trainer_kind));
-        w.set(i, S::F1bIsAttachedEnergy, b(matches!(c.src, CardSrc::Energy(_))));
-        w.set(i, S::F1bIsAttachedTool, b(matches!(c.src, CardSrc::Tool(_))));
-        w.set(i, S::F1bIsPreEvolution, b(matches!(c.src, CardSrc::PreEvo(_))));
-        w.set(i, S::F1bIsLost, b(matches!(c.src, CardSrc::OwnLost | CardSrc::OppLost)));
-        for (e, field) in crate::schema::ENERGY_PROVIDES_FIELDS.into_iter().enumerate() {
-            w.set(i, field, b(meta.energy_provides & (1 << e) != 0));
+        w.set_i32(i, S::F1bCardId, c.r.ext_id);
+        w.set_i32(i, S::F1bParentRow, abs(c.parent.map(|idx| RowRef { fam: Family::F2, idx })));
+        w.set_i32(i, S::F1bZone, c.zone);
+        w.set_i32(i, S::F1bOwner, c.owner);
+        w.set_i32(i, S::F1bMultiplicity, i32::from(c.count));
+        w.set_i32(i, S::F1bEvidenceBacked, 1);
+        w.set_i32(i, S::F1bSupertype, i32::from(meta.supertype));
+        w.set_i32(i, S::F1bTrainerKind, i32::from(meta.trainer_kind));
+        w.set_bool(i, S::F1bIsAttachedEnergy, matches!(c.src, CardSrc::Energy(_)));
+        w.set_bool(i, S::F1bIsAttachedTool, matches!(c.src, CardSrc::Tool(_)));
+        w.set_bool(i, S::F1bIsPreEvolution, matches!(c.src, CardSrc::PreEvo(_)));
+        w.set_bool(i, S::F1bIsLost, matches!(c.src, CardSrc::OwnLost | CardSrc::OppLost));
+        if meta.energy_provides != 0 {
+            for (e, field) in crate::schema::ENERGY_PROVIDES_FIELDS.into_iter().enumerate() {
+                w.set_bool(i, field, meta.energy_provides & (1 << e) != 0);
+            }
         }
-        w.set(i, S::F1bIsAceSpec, b(meta.ace_spec));
-        w.set(i, S::F1bEnergyUnits, f64::from(meta.energy_amount));
+        w.set_bool(i, S::F1bIsAceSpec, meta.ace_spec);
+        w.set_i32(i, S::F1bEnergyUnits, i32::from(meta.energy_amount));
         if c.zone == z.discard && c.owner == 1 && c.r.ext_id != 0 {
             opp_discard_rows.push(i);
         }
@@ -1305,11 +1399,11 @@ fn encode_decision<K: CellSink>(
     let allocation = st.pending_damage_allocation(spec);
     let eligible = d.f4_eligible_col as usize;
     for (i, r) in f4.iter().enumerate() {
-        w.set(i, S::F4AttackId, f64::from(r.attack_id));
-        w.set(i, S::F4SrcRow, abs(r.src));
-        w.set(i, S::F4TgtRow, abs(r.tgt));
-        w.set(i, S::F4Type, f64::from(r.ty));
-        w.set(i, S::F4Area, f64::from(r.area));
+        w.set_i32(i, S::F4AttackId, r.attack_id);
+        w.set_i32(i, S::F4SrcRow, abs(r.src));
+        w.set_i32(i, S::F4TgtRow, abs(r.tgt));
+        w.set_i32(i, S::F4Type, r.ty);
+        w.set_i32(i, S::F4Area, r.area);
         let selected = allocation.and_then(|(counts, _)| {
             let src = r.src.filter(|src| src.fam == Family::F2)?;
             let slot = bodies[src.idx];
@@ -1317,29 +1411,29 @@ fn encode_decision<K: CellSink>(
             counts.get(local).copied()
         });
         let opt_count = selected.map(i32::from).or(r.count);
-        w.set(i, S::F4MaskCount, b(opt_count.is_some()));
-        w.set(i, S::F4MaskNumber, b(r.number.is_some()));
-        w.set(i, S::F4MaskOrdinal, 1.0);
-        w.set(i, S::F4Selected, b(selected.is_some_and(|n| n > 0)));
-        w.set(i, S::F4Count, f64::from(opt_count.unwrap_or(0)));
-        w.set(i, S::F4Number, f64::from(r.number.unwrap_or(0)));
-        w.set(i, S::F4OptionOrdinal, f64::from(r.ordinal.unwrap_or(i as i32)));
+        w.set_bool(i, S::F4MaskCount, opt_count.is_some());
+        w.set_bool(i, S::F4MaskNumber, r.number.is_some());
+        w.set_i32(i, S::F4MaskOrdinal, 1);
+        w.set_bool(i, S::F4Selected, selected.is_some_and(|n| n > 0));
+        w.set_i32(i, S::F4Count, opt_count.unwrap_or(0));
+        w.set_i32(i, S::F4Number, r.number.unwrap_or(0));
+        w.set_i32(i, S::F4OptionOrdinal, r.ordinal.unwrap_or(i as i32));
         // Every emitted option is legal by construction.
         w.put(ArrayId::F4Int8, i, eligible, 1.0);
     }
 
     // F3.
     for (i, r) in f3.iter().enumerate() {
-        w.set(i, S::F3AttackId, f64::from(r.id));
-        w.set(i, S::F3AttackOrdinal, r.ordinal as f64);
-        w.set(i, S::F3ParentRow, abs(Some(RowRef { fam: Family::F2, idx: r.body })));
-        w.set(i, S::F3CostMet, b(r.cost_met));
+        w.set_i32(i, S::F3AttackId, r.id);
+        w.set_i32(i, S::F3AttackOrdinal, r.ordinal as i32);
+        w.set_i32(i, S::F3ParentRow, abs(Some(RowRef { fam: Family::F2, idx: r.body })));
+        w.set_bool(i, S::F3CostMet, r.cost_met);
     }
 
     // F5.
     for (i, &(token, owner)) in f5_tokens.iter().enumerate() {
-        w.set(i, S::F5Token, f64::from(token));
-        w.set(i, S::F5Owner, f64::from(owner));
+        w.set_i32(i, S::F5Token, token);
+        w.set_i32(i, S::F5Owner, owner);
     }
     let remain = st.prompt_remaining_damage_counters(spec);
     let sel = SelectionFields {
@@ -1358,18 +1452,18 @@ fn encode_decision<K: CellSink>(
     let bench_count = |seat: Seat| {
         (0..st.bench_limit(seat) as usize)
             .filter(|&k| vis.board[bench_slot(seat, k)].is_some())
-            .count() as f64
+            .count() as i32
     };
     let mull = st.mulligan_counts();
     // READOUT.
     let r = 0;
-    w.set(r, S::ReadoutPhase, f64::from(st.phase() as u8));
-    w.set(r, S::ReadoutChooserIsSelf, b(st.chooser() == viewer));
-    w.set(r, S::ReadoutActiveIsSelf, b(st.active_seat() == viewer));
+    w.set_i32(r, S::ReadoutPhase, i32::from(st.phase() as u8));
+    w.set_bool(r, S::ReadoutChooserIsSelf, st.chooser() == viewer);
+    w.set_bool(r, S::ReadoutActiveIsSelf, st.active_seat() == viewer);
     w.set(r, S::ReadoutDecisionIndex, f64::from(dv.dec_idx));
     // PRIZE_RACE.
     let r = 1;
-    let board_prize_stats = |seat: Seat| -> (f64, f64) {
+    let board_prize_stats = |seat: Seat| -> (i32, f64) {
         let mut total_prize = 0u32;
         let mut n_creatures = 0u32;
         let mut n_single = 0u32;
@@ -1377,7 +1471,7 @@ fn encode_decision<K: CellSink>(
             if prizeline_core::state::slot_owner(slot) != seat {
                 continue;
             }
-            let body = body_at(&vis, slot);
+            let body = body_at(vis, slot);
             if let Some(root) = body.root {
                 let pv = u32::from(vocab.meta(root.def_id).prize_value);
                 total_prize += pv;
@@ -1392,39 +1486,39 @@ fn encode_decision<K: CellSink>(
         } else {
             0.0
         };
-        (f64::from(total_prize), frac)
+        (total_prize as i32, frac)
     };
     let (own_bpv, own_1pf) = board_prize_stats(viewer);
     let (opp_bpv, opp_1pf) = board_prize_stats(opp);
     let starting_prizes = spec.format.prizes_per_seat;
-    w.set(r, S::OwnPrizesLeft, f64::from(vis.own_prizes_len));
-    w.set(r, S::OppPrizesLeft, f64::from(vis.opp_prizes_len));
-    w.set(r, S::OwnPrizesTaken, f64::from(starting_prizes.saturating_sub(vis.own_prizes_len)));
-    w.set(r, S::OppPrizesTaken, f64::from(starting_prizes.saturating_sub(vis.opp_prizes_len)));
-    w.set(r, S::OwnBoardPrizeValue, own_bpv);
-    w.set(r, S::OppBoardPrizeValue, opp_bpv);
+    w.set_i32(r, S::OwnPrizesLeft, i32::from(vis.own_prizes_len));
+    w.set_i32(r, S::OppPrizesLeft, i32::from(vis.opp_prizes_len));
+    w.set_i32(r, S::OwnPrizesTaken, i32::from(starting_prizes.saturating_sub(vis.own_prizes_len)));
+    w.set_i32(r, S::OppPrizesTaken, i32::from(starting_prizes.saturating_sub(vis.opp_prizes_len)));
+    w.set_i32(r, S::OwnBoardPrizeValue, own_bpv);
+    w.set_i32(r, S::OppBoardPrizeValue, opp_bpv);
     w.set(r, S::OwnSinglePrizeFrac, own_1pf);
     w.set(r, S::OppSinglePrizeFrac, opp_1pf);
     // TURN_STATE.
     let r = 2;
-    w.set(r, S::TurnNumber, f64::from(st.turn()));
-    w.set(r, S::TurnFirstPlayer, b(st.first_seat() == viewer));
-    w.set(r, S::TurnOwnBenchCount, bench_count(viewer));
-    w.set(r, S::TurnOppBenchCount, bench_count(opp));
-    w.set(
+    w.set_i32(r, S::TurnNumber, i32::from(st.turn()));
+    w.set_bool(r, S::TurnFirstPlayer, st.first_seat() == viewer);
+    w.set_i32(r, S::TurnOwnBenchCount, bench_count(viewer));
+    w.set_i32(r, S::TurnOppBenchCount, bench_count(opp));
+    w.set_i32(
         r,
         S::TurnOwnDeckSize,
-        (usize::from(vis.own_deck_len) + plan.moved_look_count) as f64,
+        (usize::from(vis.own_deck_len) + plan.moved_look_count) as i32,
     );
-    w.set(r, S::TurnOwnHandSize, vis.own_hand.len() as f64);
-    w.set(r, S::TurnOwnDiscardSize, vis.own_discard.len() as f64);
-    w.set(r, S::EnergyAttachedThisTurn, b(flags & SEAT_FLAG_ENERGY_ATTACHED != 0));
-    w.set(r, S::SupporterPlayedThisTurn, b(flags & SEAT_FLAG_SUPPORTER_PLAYED != 0));
-    w.set(r, S::RetreatedThisTurn, b(flags & SEAT_FLAG_RETREATED != 0));
-    w.set(r, S::StadiumPlayedThisTurn, b(flags & SEAT_FLAG_STADIUM_PLAYED != 0));
-    w.set(r, S::KoDuringOppLastTurn, b(flags & SEAT_FLAG_KO_DURING_OPP_LAST_TURN != 0));
+    w.set_i32(r, S::TurnOwnHandSize, vis.own_hand.len() as i32);
+    w.set_i32(r, S::TurnOwnDiscardSize, vis.own_discard.len() as i32);
+    w.set_bool(r, S::EnergyAttachedThisTurn, flags & SEAT_FLAG_ENERGY_ATTACHED != 0);
+    w.set_bool(r, S::SupporterPlayedThisTurn, flags & SEAT_FLAG_SUPPORTER_PLAYED != 0);
+    w.set_bool(r, S::RetreatedThisTurn, flags & SEAT_FLAG_RETREATED != 0);
+    w.set_bool(r, S::StadiumPlayedThisTurn, flags & SEAT_FLAG_STADIUM_PLAYED != 0);
+    w.set_bool(r, S::KoDuringOppLastTurn, flags & SEAT_FLAG_KO_DURING_OPP_LAST_TURN != 0);
     if let Some((stadium, _)) = vis.stadium {
-        w.set(r, S::StadiumExtId, f64::from(stadium.ext_id));
+        w.set_i32(r, S::StadiumExtId, stadium.ext_id);
     }
     // SELECTION.
     let r = SELECTION_ROW;
@@ -1437,7 +1531,7 @@ fn encode_decision<K: CellSink>(
     ] {
         // Invalid fields stay zero with a zero validity bit.
         if valid {
-            w.set(r, field, f64::from(v));
+            w.set_i32(r, field, v);
         }
     }
     let (sel_min, sel_max, sel_selected, sel_ordered) = st
@@ -1448,31 +1542,27 @@ fn encode_decision<K: CellSink>(
         .iter()
         .filter(|&&k| cards[k].zone == z.looking && cards[k].owner == 0)
         .count();
-    w.set(r, S::SelectMin, f64::from(sel_min));
-    w.set(r, S::SelectMax, f64::from(sel_max));
-    w.set(r, S::SelectOptionCount, dv.map.options.len() as f64);
-    w.set(r, S::SelectSelectedCount, f64::from(sel_selected));
-    w.set(r, S::SelectMinRemaining, f64::from(sel_min.saturating_sub(sel_selected)));
-    w.set(r, S::SelectMaxRemaining, f64::from(sel_max.saturating_sub(sel_selected)));
-    w.set(r, S::SelectOrdered, b(sel_ordered));
-    w.set(r, S::SelectLookingCount, looking_count as f64);
+    w.set_i32(r, S::SelectMin, i32::from(sel_min));
+    w.set_i32(r, S::SelectMax, i32::from(sel_max));
+    w.set_i32(r, S::SelectOptionCount, dv.map.options.len() as i32);
+    w.set_i32(r, S::SelectSelectedCount, i32::from(sel_selected));
+    w.set_i32(r, S::SelectMinRemaining, i32::from(sel_min.saturating_sub(sel_selected)));
+    w.set_i32(r, S::SelectMaxRemaining, i32::from(sel_max.saturating_sub(sel_selected)));
+    w.set_bool(r, S::SelectOrdered, sel_ordered);
+    w.set_i32(r, S::SelectLookingCount, looking_count as i32);
     // OPPONENT_SUMMARY.
     let r = 4;
-    w.set(r, S::OppHandCount, f64::from(vis.opp_hand_len));
-    w.set(r, S::OppDeckCount, f64::from(vis.opp_deck_len));
-    w.set(r, S::OppDiscardCount, vis.opp_discard.len() as f64);
-    w.set(r, S::OppBenchCount, bench_count(opp));
-    w.set(r, S::OppSummaryPrizesLeft, f64::from(vis.opp_prizes_len));
-    w.set(
+    w.set_i32(r, S::OppHandCount, i32::from(vis.opp_hand_len));
+    w.set_i32(r, S::OppDeckCount, i32::from(vis.opp_deck_len));
+    w.set_i32(r, S::OppDiscardCount, vis.opp_discard.len() as i32);
+    w.set_i32(r, S::OppBenchCount, bench_count(opp));
+    w.set_i32(r, S::OppSummaryPrizesLeft, i32::from(vis.opp_prizes_len));
+    w.set_i32(
         r,
         S::OppUnseen,
-        f64::from(
-            u16::from(vis.opp_hand_len)
-                + u16::from(vis.opp_deck_len)
-                + u16::from(vis.opp_prizes_len),
-        ),
+        i32::from(vis.opp_hand_len) + i32::from(vis.opp_deck_len) + i32::from(vis.opp_prizes_len),
     );
-    w.set(r, S::OppListKnown, 0.0);
+    w.set_i32(r, S::OppListKnown, 0);
     // PLAYER_STATE x2.
     let ps = [
         (
@@ -1495,41 +1585,41 @@ fn encode_decision<K: CellSink>(
         ),
     ];
     for (r, seat, hand, deck, discard, lost, prizes) in ps {
-        w.set(r, S::PsHandCount, hand as f64);
-        w.set(r, S::PsDeckCount, f64::from(deck));
-        w.set(r, S::PsDiscardCount, discard as f64);
-        w.set(r, S::PsLostCount, lost as f64);
-        w.set(r, S::PsPrizesLeft, f64::from(prizes));
-        w.set(r, S::PsBenchCount, bench_count(seat));
-        w.set(r, S::PsMulliganCount, f64::from(mull[seat as usize]));
+        w.set_i32(r, S::PsHandCount, hand as i32);
+        w.set_i32(r, S::PsDeckCount, i32::from(deck));
+        w.set_i32(r, S::PsDiscardCount, discard as i32);
+        w.set_i32(r, S::PsLostCount, lost as i32);
+        w.set_i32(r, S::PsPrizesLeft, i32::from(prizes));
+        w.set_i32(r, S::PsBenchCount, bench_count(seat));
+        w.set_i32(r, S::PsMulliganCount, i32::from(mull[seat as usize]));
     }
     // TURN_HISTORY (row 7) carries only its header: no per-turn history is tracked.
     // RESOLUTION.
     let r = 8;
     if let Some(units) = st.prompt_remaining_energy_units(spec) {
-        w.set(r, S::PromptRemainingEnergyUnits, f64::from(units));
+        w.set_i32(r, S::PromptRemainingEnergyUnits, i32::from(units));
     }
     if let Some((kind, src, dst)) = st.pending_hit(spec) {
-        w.set(r, S::PromptHitCoin, f64::from(kind as u8));
-        w.set(r, S::PromptSrcSlot, abs(body_ref(usize::from(src))));
-        w.set(r, S::PromptDstSlot, abs(body_ref(usize::from(dst))));
+        w.set_i32(r, S::PromptHitCoin, i32::from(kind as u8));
+        w.set_i32(r, S::PromptSrcSlot, abs(body_ref(usize::from(src))));
+        w.set_i32(r, S::PromptDstSlot, abs(body_ref(usize::from(dst))));
     }
     if let Some(rounds) = vis.group_rounds_left {
-        w.set(r, S::PromptSealedRounds, f64::from(rounds));
+        w.set_i32(r, S::PromptSealedRounds, i32::from(rounds));
     }
     if let Some(species) = st.announced_species(spec) {
-        w.set(r, S::PromptAnnouncedSpecies, f64::from(species));
+        w.set_i32(r, S::PromptAnnouncedSpecies, i32::from(species));
     }
     if let Some(cards) = st.prompt_remaining_energy_cards(spec) {
-        w.set(r, S::PromptRemainingEnergyCards, f64::from(cards));
+        w.set_i32(r, S::PromptRemainingEnergyCards, i32::from(cards));
     }
     if let Some([stage, src, dst]) = st.prompt_context(spec) {
-        w.set(r, S::PromptSubstage, f64::from(stage));
+        w.set_i32(r, S::PromptSubstage, i32::from(stage));
         if src != prizeline_core::NONE_U8 {
-            w.set(r, S::PromptSrcSlot, abs(body_ref(src as usize)));
+            w.set_i32(r, S::PromptSrcSlot, abs(body_ref(src as usize)));
         }
         if dst != prizeline_core::NONE_U8 {
-            w.set(r, S::PromptDstSlot, abs(body_ref(dst as usize)));
+            w.set_i32(r, S::PromptDstSlot, abs(body_ref(dst as usize)));
         }
     }
 
@@ -1547,8 +1637,9 @@ fn encode_decision<K: CellSink>(
                 {
                     continue;
                 }
+                let base = row * w.schema.width(g.array_id);
                 for &col in &g.col_indices {
-                    w.put(g.array_id, row, col as usize, 0.0);
+                    w.sink.put_zero(g.array_id, base + col as usize);
                 }
             }
         }
@@ -1574,6 +1665,7 @@ fn encode_decision<K: CellSink>(
             S::RemainDamageCounter,
             (sel.remain_damage, sel.valid_remain_damage),
         );
+        let draws = live_mask_draws(dv.key.seed, dv.key.seat, dv.key.dec_idx);
         served_selection_mask(&m, d, draws[0], &inputs, &mut sel);
         for (field, v, valid) in [
             (S::SelectType, sel.select_type, sel.valid_type),

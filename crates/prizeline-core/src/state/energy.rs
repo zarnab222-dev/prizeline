@@ -447,7 +447,12 @@ impl MatchState {
             return 0;
         }
         let root_def = spec.def_of(CardId(self.board[slot].root_card));
-        if (self.host_passives(spec, slot).any(|p| p == PassiveEffect::ZeroRetreatIfNoEnergy)
+        // Each scan includes only the effect it consumes, so unrelated roots skip the
+        // ability-lock resolution `host_passives` would run.
+        if (self
+            .host_effects(spec, slot, |p| p == PassiveEffect::ZeroRetreatIfNoEnergy)
+            .next()
+            .is_some()
             && !self.slot_has_attached_energy(spec, slot, false))
             || self.attachments(slot).any(|c| spec.def_of(c).energy_provision == EnergyProvision::ElementFreeRetreat(root_def.element))
         { return 0; }
@@ -482,7 +487,8 @@ impl MatchState {
                 if !self.board[source].is_occupied() || self.root_is_concealed(source) {
                     continue;
                 }
-                for passive in self.host_passives(spec, source) {
+                let increase = |p| matches!(p, PassiveEffect::RetreatCostIncreaseWhileActive { .. });
+                for passive in self.host_effects(spec, source, increase) {
                     if let PassiveEffect::RetreatCostIncreaseWhileActive {
                         amount,
                         both_actives,
@@ -494,7 +500,8 @@ impl MatchState {
                 }
             }
         }
-        for passive in self.host_passives(spec, slot) {
+        let reduction = |p| matches!(p, PassiveEffect::RetreatCostReduction { .. });
+        for passive in self.host_effects(spec, slot, reduction) {
             if let PassiveEffect::RetreatCostReduction { amount } = passive {
                 cost = cost.saturating_sub(amount);
             }

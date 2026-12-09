@@ -55,62 +55,6 @@ impl ArrayBuf<'_> {
             ArrayBuf::F32(_) => DType::F32,
         }
     }
-
-    fn zero(&mut self, range: core::ops::Range<usize>) {
-        match self {
-            ArrayBuf::I8(s) => s[range].fill(0),
-            ArrayBuf::I16(s) => s[range].fill(0),
-            ArrayBuf::I32(s) => s[range].fill(0),
-            ArrayBuf::F16(s) => s[range].fill(0),
-            ArrayBuf::F32(s) => s[range].fill(0.0),
-        }
-    }
-
-    /// Write widened cells at `at`, narrowing to the wire dtype; returns the
-    /// number of cells written.
-    fn copy_from(&mut self, at: usize, cells: &Cells) -> usize {
-        match (self, cells) {
-            (ArrayBuf::I8(s), Cells::Int(c)) => {
-                for (d, &v) in s[at..at + c.len()].iter_mut().zip(c) {
-                    *d = v.clamp(i32::from(i8::MIN), i32::from(i8::MAX)) as i8;
-                }
-                c.len()
-            }
-            (ArrayBuf::I16(s), Cells::Int(c)) => {
-                for (d, &v) in s[at..at + c.len()].iter_mut().zip(c) {
-                    *d = v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-                }
-                c.len()
-            }
-            (ArrayBuf::I32(s), Cells::Int(c)) => {
-                s[at..at + c.len()].copy_from_slice(c);
-                c.len()
-            }
-            (ArrayBuf::F16(s), Cells::Float(c)) => {
-                for (d, &v) in s[at..at + c.len()].iter_mut().zip(c) {
-                    *d = f32_to_f16_bits(v);
-                }
-                c.len()
-            }
-            (ArrayBuf::F32(s), Cells::Float(c)) => {
-                s[at..at + c.len()].copy_from_slice(c);
-                c.len()
-            }
-            _ => unreachable!("dtype checked at view validation"),
-        }
-    }
-
-    /// Copy `n` already-narrowed cells starting at `src` of the slab's
-    /// same-dtype buffer to `at`.
-    fn copy_packed(&mut self, at: usize, slab: &PackedSlab, src: usize, n: usize) {
-        match self {
-            ArrayBuf::I8(s) => s[at..at + n].copy_from_slice(&slab.i8s[src..src + n]),
-            ArrayBuf::I16(s) => s[at..at + n].copy_from_slice(&slab.i16s[src..src + n]),
-            ArrayBuf::I32(s) => s[at..at + n].copy_from_slice(&slab.i32s[src..src + n]),
-            ArrayBuf::F16(s) => s[at..at + n].copy_from_slice(&slab.f16s[src..src + n]),
-            ArrayBuf::F32(s) => s[at..at + n].copy_from_slice(&slab.f32s[src..src + n]),
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -536,22 +480,6 @@ pub(crate) fn assemble(
         for f in 0..Family::COUNT {
             out.family_count[bi * Family::COUNT + f] = counts[f] as i32;
         }
-        for (a, buf) in ArrayId::ALL.iter().zip(out.arrays.iter_mut()) {
-            let fam = a.family() as usize;
-            let cap = out.row_caps[fam] as usize;
-            let w = schema.width(*a);
-            let base = bi * cap * w;
-            // Rows first, then zero only the stale padding tail.
-            let written = match e.obs {
-                ObsSrc::Wide(o) => buf.copy_from(base, &o.cells[*a as usize]),
-                ObsSrc::Packed(p, slab) => {
-                    let n = counts[fam] as usize * w;
-                    buf.copy_packed(base, slab, p.off[*a as usize] as usize, n);
-                    n
-                }
-            };
-            buf.zero(base + written..base + cap * w);
-        }
         if let Some((hand, prizes)) = e.priv_bags {
             let ph = out.priv_opp_hand.as_mut().expect("checked");
             ph[bi * PRIV_HAND_WIDTH..(bi + 1) * PRIV_HAND_WIDTH].copy_from_slice(hand);
@@ -559,7 +487,98 @@ pub(crate) fn assemble(
             pp[bi * PRIV_PRIZE_WIDTH..(bi + 1) * PRIV_PRIZE_WIDTH].copy_from_slice(prizes);
         }
     }
+    // Array-outer: each destination array is streamed once, front to back.
+    for (&a, buf) in ArrayId::ALL.iter().zip(out.arrays.iter_mut()) {
+        let fam = a.family() as usize;
+        let lane = Lane {
+            a,
+            stride: out.row_caps[fam] as usize * schema.width(a),
+            width: schema.width(a),
+            empty: req_cap[fam] == 0,
+        };
+        let clamp = |lo: i32, hi: i32| move |v: &i32| (*v).clamp(lo, hi);
+        match buf {
+            ArrayBuf::I8(dst) => lane.stream(dst, active, |s| &s.i8s, |d, c| {
+                let f = clamp(i32::from(i8::MIN), i32::from(i8::MAX));
+                narrow(d, c.ints(), |v| f(v) as i8)
+            }),
+            ArrayBuf::I16(dst) => lane.stream(dst, active, |s| &s.i16s, |d, c| {
+                let f = clamp(i32::from(i16::MIN), i32::from(i16::MAX));
+                narrow(d, c.ints(), |v| f(v) as i16)
+            }),
+            ArrayBuf::I32(dst) => lane.stream(dst, active, |s| &s.i32s, |d, c| narrow(d, c.ints(), |&v| v)),
+            ArrayBuf::F16(dst) => {
+                lane.stream(dst, active, |s| &s.f16s, |d, c| narrow(d, c.floats(), |&v| f32_to_f16_bits(v)))
+            }
+            ArrayBuf::F32(dst) => lane.stream(dst, active, |s| &s.f32s, |d, c| narrow(d, c.floats(), |&v| v)),
+        }
+    }
     Ok(meta)
+}
+
+impl Cells {
+    fn ints(&self) -> &[i32] {
+        match self {
+            Cells::Int(c) => c,
+            Cells::Float(_) => unreachable!("dtype checked at view validation"),
+        }
+    }
+
+    fn floats(&self) -> &[f32] {
+        match self {
+            Cells::Float(c) => c,
+            Cells::Int(_) => unreachable!("dtype checked at view validation"),
+        }
+    }
+}
+
+/// Write `src` narrowed into the front of `dst`; returns the cells written.
+fn narrow<S, T>(dst: &mut [T], src: &[S], f: impl Fn(&S) -> T) -> usize {
+    for (d, v) in dst[..src.len()].iter_mut().zip(src) {
+        *d = f(v);
+    }
+    src.len()
+}
+
+/// One destination array's geometry during `assemble`.
+struct Lane {
+    a: ArrayId,
+    /// Cells per batch row (`row_cap * width`).
+    stride: usize,
+    width: usize,
+    /// No active decision has a row in this family.
+    empty: bool,
+}
+
+impl Lane {
+    /// Copy each active entry's rows to its batch row, then zero only the
+    /// stale padding tail (`T::default()` is the all-zero bit pattern).
+    fn stream<T: Copy + Default>(
+        &self,
+        dst: &mut [T],
+        active: &[ActiveEntry<'_>],
+        packed: impl Fn(&PackedSlab) -> &[T],
+        wide: impl Fn(&mut [T], &Cells) -> usize,
+    ) {
+        let dst = &mut dst[..active.len() * self.stride];
+        if self.empty || self.stride == 0 {
+            dst.fill(T::default());
+            return;
+        }
+        let fam = self.a.family() as usize;
+        for (row, e) in dst.chunks_exact_mut(self.stride).zip(active) {
+            let written = match e.obs {
+                ObsSrc::Wide(o) => wide(row, &o.cells[self.a as usize]),
+                ObsSrc::Packed(p, slab) => {
+                    let n = p.counts[fam] as usize * self.width;
+                    let at = p.off[self.a as usize] as usize;
+                    row[..n].copy_from_slice(&packed(slab)[at..at + n]);
+                    n
+                }
+            };
+            row[written..].fill(T::default());
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
