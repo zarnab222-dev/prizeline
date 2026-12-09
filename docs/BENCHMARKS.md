@@ -127,6 +127,23 @@ receipts for the counts quoted in `README.md`. correctness and inventory only; t
 | **league runtime & Amdahl roof** | compare `bare step` -> `replay + obs pack` -> `native FP32 opp` -> `native INT8 opp` (plus optional external-IPC baseline) at equal policy precision and action equivalence | retain custom lock-free ring buffers **only** if they beat a standard bounded channel on full-league throughput or p99 latency under a preregistered target. adopt INT8 only after verifying legal-action ranking and paired game-outcome parity. |
 | **Cranelift JIT (v0.4+)** | does JIT compilation beat the flat bytecode VM on the frozen deck corpus? | do not start unless `perf` proves bytecode dispatch dominates full decision time; retain only if end-to-end throughput improves and trace equivalence passes 100%. |
 
+### v0.3 byte-reduction & `+50%` speedup campaign (pre-registered 2026-12-09)
+- **question:** do zero-alloc `infoset_hash`, native-dtype direct obs writes, and tail-only padding zeroing raise throughput `>= 1.50×` cumulatively with zero output change?
+- **baselines (`cb5160f`, **measurement**):** AMD Ryzen 7 5800X (8C/16T), Windows 11 Pro N `10.0.26300` (`x86_64-pc-windows-msvc`), `rustc 1.100.1 (20ddd0171 2026-11-25)`, `--release`, `RulesetVersion::Standard2026_02`. targets are `1.50×` baseline, rounded up.
+
+| workload | configuration | baseline | target (`>= 1.50×`) |
+|---|---|---:|---:|
+| `bench-env` (`worlds2026`, `slots=256`, `obs_mode=masked`, `seed=202602`, trace hash `b391848274b105f7`) | `1T`, `g=1`, `split` | `27,212` dec/s (`encode=8.69 ms`, `step=0.68 ms`) | `>= 40,818` dec/s |
+| | `8T`, `g=1`, `split` | `83,569` dec/s (`encode=2.78 ms`, `step=0.26 ms`) | `>= 125,354` dec/s |
+| | `8T`, `g=2`, `fused` | `109,573` dec/s (`encode=2.20 ms`, `step=0.36 ms`) | `>= 164,360` dec/s |
+| `bench-search` (`worlds2026`, `obs_mode=masked`, `depth=48`, `seed=202602`) | `batch=128`, `1T` (digest `5229ed3a70eb3c04`) | `34,098` ch/s (`3.754 ms`/call) | `>= 51,147` ch/s |
+| | `batch=128`, `8T` (digest `5229ed3a70eb3c04`) | `117,610` ch/s (`1.088 ms`/call) | `>= 176,415` ch/s |
+| | `batch=256`, `8T` (digest `d63fececc710d47a`) | `118,602` ch/s (`2.159 ms`/call) | `>= 177,903` ch/s |
+| `soak` (`standard-all`, `20k` games, `8T`, `verify_every=0`, `noninterference_every=0`, `seed=20261206`, `trace_xor=4c60c8dd1ddadf7f`) | — | `1,329,794` dec/s (`7,588` games/s) | `>= 1,994,691` dec/s |
+
+- **parity (blocks every campaign PR):** 100% bit-exact on every golden above (`trace_hash`, search `digest`, `trace_xor`) and in `crates/prizeline-env/tests/parity_prereg.rs` (synthetic fixtures, goldens frozen on `cb5160f`): `VecEnvPool` `OutBuffers::digest()` / `row_digest()` folds, `1W/1g == 4W/1g` bytes and `== 4W/2g` rows; `SearchPool::step_many` record and buffer digests, `1T == 4T`; `PlayerView::infoset_hash` fold plus hidden-permutation invariance; binary16 round-to-nearest-even and `i8`/`i16` clamping against an independent reference; padding rows `[count, cap)` of every array bit-zero on every reused-buffer tick. also conservation, noninterference, canaries, Miri `9/9`, `ip_firewall`, and `workspace_policy`. a golden is never re-blessed inside an optimization PR.
+- **retain / prune:** each PR keeps its change only if paired AB/BA `--windows 10 --flush-llc-mb 64` gmean `B/A` has a 95% bootstrap CI lower bound `> 1.00×` on the workloads it targets and no other row regresses with CI upper bound `< 1.00×`. the campaign succeeds only if final vs `cb5160f` reaches `>= 1.50×` on each row; rows that miss are reported as misses, not dropped.
+
 ---
 
 ## 3. research & search gates (v0.3)
