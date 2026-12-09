@@ -1,8 +1,6 @@
 //! Settled-position fixtures (`Position` → `Game`) and card lookups for the Standard
 //! behavior suites. Use `printed("SET NUM")` when a card name has several printings.
 
-#![allow(dead_code)]
-
 use crate::{compile_standard_card_pool, worlds_2026::card_def_id};
 use prizeline_core::{
     CardDef, FormatConfig, MAX_BOARD_SLOTS, MatchSpec, MatchState, PlayerView, SettledMainSnapshot,
@@ -19,13 +17,11 @@ pub const TAILS: u16 = 0;
 pub type Card = (CardDefId, i32);
 pub type Board<'a> = [SettledBoardSlot<'a>; MAX_BOARD_SLOTS];
 
-#[allow(unused_imports)]
 pub use crate::{PrintingId, lookup_card, parse_and_validate_standard_deck, resolve_printing};
-#[allow(unused_imports)]
 pub use prizeline_core::{
     Action, BoardSlotView, COND_ASLEEP, COND_BURNED, COND_CONFUSED, COND_PARALYZED, COND_POISONED,
     CardDefId, EffectKind, Element, Phase, PromptKind, Seat, SettledBoardSlot, SettledEffect,
-    SettledMainHistory, StepOutcome, active_slot, bench_slot,
+    SettledMainHistory, StepOutcome, active_slot,
 };
 
 pub fn id(name: &str) -> CardDefId {
@@ -180,15 +176,6 @@ pub fn sorted<T: Ord>(mut v: Vec<T>) -> Vec<T> {
     v
 }
 
-pub fn slot<'a>(name: &str, energies: &'a [Card]) -> SettledBoardSlot<'a> {
-    SettledBoardSlot {
-        root: Some(card(name)),
-        attached_energy: energies,
-        turn_entered: 1,
-        ..Default::default()
-    }
-}
-
 pub fn slot_card<'a>(root: Card, energies: &'a [Card]) -> SettledBoardSlot<'a> {
     SettledBoardSlot {
         root: Some(root),
@@ -198,21 +185,8 @@ pub fn slot_card<'a>(root: Card, energies: &'a [Card]) -> SettledBoardSlot<'a> {
     }
 }
 
-/// A basic with nothing attached that entered play on turn 1.
-pub fn basic(name: &str) -> SettledBoardSlot<'static> {
-    slot(name, &[])
-}
-
 pub fn empty_board() -> Board<'static> {
     [SettledBoardSlot::default(); MAX_BOARD_SLOTS]
-}
-
-/// Empty board with one plain basic Active per seat.
-pub fn board_with(active: &str, opp_active: &str) -> Board<'static> {
-    let mut board = empty_board();
-    board[0] = basic(active);
-    board[OPP] = basic(opp_active);
-    board
 }
 
 pub fn play(name: &str) -> Action {

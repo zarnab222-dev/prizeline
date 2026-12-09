@@ -76,7 +76,7 @@ arrows point from a crate to its dependencies; the double-bordered crate is the 
 
 ```mermaid
 flowchart TD
-    cli["prizeline-cli<br/>soak · bench-env · bench-undo · coverage · export-catalog"]
+    cli["prizeline-cli<br/>soak · bench-env · bench-search · coverage · export-catalog"]
     ffi["prizeline-ffi<br/>C ABI (cdylib + rlib)"]
     env["prizeline-env<br/>vectorized pool · observation packer · search pool"]
     standard[["prizeline-cards-standard<br/>real-card registry · decklist import"]]
@@ -107,7 +107,7 @@ flowchart TD
 | [`prizeline-cards-standard`](crates/prizeline-cards-standard) | Standard registry (`458` definitions, `856` printings across `sets/YYYY-<code>.rs`), Limitless/PTCGL decklist parser & validator, `12` Worlds 2026 tactical puzzles, IP firewall & workspace policy | **yes, only here** |
 | [`prizeline-env`](crates/prizeline-env) | `VecEnvPool`, `ObsPacker`, `SearchPool`, action adapters (`#![forbid(unsafe_code)]`) | no |
 | [`prizeline-ffi`](crates/prizeline-ffi) | `extern "C"` handles for registry, vectorized pool, and search pool | no |
-| [`prizeline-cli`](crates/prizeline-cli) | `soak`, `bench-env`, `bench-undo`, `coverage`, `export-catalog` | no |
+| [`prizeline-cli`](crates/prizeline-cli) | `soak`, `bench-env`, `bench-search`, `coverage`, `export-catalog` | no |
 
 ## measured results
 
@@ -117,7 +117,7 @@ every row is a **measurement** pinned in [docs/BENCHMARKS.md](docs/BENCHMARKS.md
 |---|---|---|---|
 | random-play soak over full 2026 Standard pool | `1,000,000` games in `126.57 s` (`7,901` games/s, `1.336M` dec/s, alongside background GPU load); `6.77M` invariant checks & `30,176` noninterference checks, `0` failures/leaks; **`458/458`** defs exercised | `a70c11b`, `8` threads, seed `20261206` | `soak --corpus standard-all --games 1000000 --threads 8 --seed 20261206 --decision-limit 512 --verify-every 32 --noninterference-every 1000` |
 | vectorized pool, Worlds 2026 Finals, random masked policy | `187,289` dec/s (`groups=1, split`) · `229,687` dec/s (`groups=2, fused`); identical trace hash `41fe4e39897de30e` | `c9f07b9`, `256` slots, `12` threads, seed `202602`, `3.0 s` | `bench-env --workload worlds2026 --slots 256 --threads 12 --groups 2 --api fused --obs-mode masked --seconds 3` |
-| single-core snapshot restore vs undo journal | `~7.0M–7.7M` dec/s (micro), `~3.0M–3.7M` dec/s (Worlds Finals); snapshots retained pending 3rd launch | `274a9a6`, seed `202602`, 1 pinned core | `bench-undo` |
+| single-core snapshot restore vs undo journal | `~7.0M–7.7M` dec/s (micro), `~3.0M–3.7M` dec/s (Worlds Finals); snapshots retained pending 3rd launch | `274a9a6`, seed `202602`, 1 pinned core | `bench-undo` (removed after the gate; run at `274a9a6`) |
 
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md) also records an external RTX 3080 PyTorch PPO comparison (`2.110×` paired gmean speedup in learner decisions/s, 95% CI `[2.080, 2.142]`, `1,152` vs `256` slots; out-of-repo trainer, author measurement).
 

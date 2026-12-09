@@ -1,6 +1,5 @@
 mod bench_env;
 mod bench_search;
-mod bench_undo;
 mod paired;
 mod soak;
 
@@ -16,14 +15,13 @@ fn main() {
     let mut args = std::env::args().skip(1);
     if let Some(command) = args.next() {
         let result = match command.as_str() {
-            "bench-undo" => bench_undo::run(args),
             "bench-env" => bench_env::run(args),
             "bench-search" => bench_search::run(args),
             "coverage" => coverage_json(args).map(|json| println!("{json}")),
             "export-catalog" => export_catalog(args).map(|json| println!("{json}")),
             "soak" => soak::run(args),
             _ => Err(format!(
-                "unknown command {command:?}; expected bench-env, bench-search, bench-undo, coverage, export-catalog, or soak"
+                "unknown command {command:?}; expected bench-env, bench-search, coverage, export-catalog, or soak"
             )),
         };
         if let Err(error) = result {

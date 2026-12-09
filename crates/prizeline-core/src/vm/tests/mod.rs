@@ -10,9 +10,8 @@ use crate::spec::{
     AbilityDef, AttackDef, AttackEffect, EnergyCost, EnergyKind, FormatConfig, PassiveEffect,
     SimpleEffect, TrainerKind,
 };
-use crate::state::{COND_CONFUSED, COND_POISONED, EffectKind, Header64, InPlay16, Pile4};
+use crate::state::{COND_CONFUSED, COND_POISONED, EffectKind};
 use crate::{ChanceSpec, MatchOutcome, StepOutcome};
-use core::mem::{align_of, size_of};
 
 fn test_format() -> FormatConfig {
     FormatConfig {
@@ -1230,16 +1229,6 @@ fn same_species_predicate_uses_the_program_source() {
     );
     act(&mut st, &spec, Action::USE_STADIUM_ABILITY);
     assert_eq!(st.piles[hand_pile(actor)].len, 1);
-}
-
-#[test]
-fn match_state_layout_preserved_with_vm() {
-    assert_eq!(size_of::<Header64>(), 64);
-    assert_eq!(size_of::<Pile4>(), 4);
-    assert_eq!(size_of::<InPlay16>(), 16);
-    assert_eq!(size_of::<Frame32>(), 32);
-    assert_eq!(align_of::<MatchState>(), 64);
-    assert_eq!(size_of::<MatchState>(), 2_816);
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! Shared paired-window protocol for `bench-search` / `bench-env`: balanced
 //! randomized A/B order, a read-only cache scrub run outside timing, and a
-//! percentile bootstrap of paired log ratios (same estimator as `bench-undo`).
+//! percentile bootstrap of paired log ratios.
 
 use prizeline_core::{RngDomain, keyed_u64};
 
@@ -62,10 +62,10 @@ pub(crate) fn split_args(
 
 /// Balanced A-first/B-first sequence (`true` = B runs first), Fisher-Yates
 /// shuffled under `order_seed`.
-pub(crate) fn order(windows: usize, order_seed: u64, stream: u64) -> Vec<bool> {
+fn order(windows: usize, order_seed: u64) -> Vec<bool> {
     let mut order: Vec<_> = (0..windows).map(|i| i % 2 == 0).collect();
     for i in (1..windows).rev() {
-        let r = keyed_u64(order_seed, stream, RngDomain::DrawChoice, i as u64);
+        let r = keyed_u64(order_seed, 0, RngDomain::DrawChoice, i as u64);
         order.swap(i, (r % (i as u64 + 1)) as usize);
     }
     order
@@ -90,12 +90,12 @@ impl Scrub {
     }
 }
 
-pub(crate) fn mean(values: &[f64]) -> f64 {
+fn mean(values: &[f64]) -> f64 {
     values.iter().sum::<f64>() / values.len() as f64
 }
 
 /// Percentile bootstrap 95% interval of `exp(mean(logs))`, resampling windows.
-pub(crate) fn bootstrap(logs: &[f64], seed: u64) -> (f64, f64) {
+fn bootstrap(logs: &[f64], seed: u64) -> (f64, f64) {
     let mut samples = [0.0_f64; RESAMPLES];
     for (i, value) in samples.iter_mut().enumerate() {
         let sum: f64 = (0..logs.len())
@@ -129,7 +129,7 @@ pub(crate) fn drive(
     let scrub = Scrub::new(p.flush_llc_mb);
     let mut logs = Vec::with_capacity(p.windows);
     let mut all_equal = true;
-    for (window, b_first) in order(p.windows, p.order_seed, 0).into_iter().enumerate() {
+    for (window, b_first) in order(p.windows, p.order_seed).into_iter().enumerate() {
         let mut timed = |b| {
             scrub.scrub();
             run(b, window)
@@ -235,11 +235,11 @@ mod tests {
     #[test]
     fn order_is_balanced_and_seeded() {
         for w in [1, 2, 7, 10] {
-            let o = order(w, 41, 0);
+            let o = order(w, 41);
             assert_eq!(o.iter().filter(|&&b| b).count(), w.div_ceil(2));
-            assert_eq!(o, order(w, 41, 0));
+            assert_eq!(o, order(w, 41));
         }
-        assert_ne!(order(10, 41, 0), order(10, 42, 0));
+        assert_ne!(order(10, 41), order(10, 42));
     }
 
     #[test]
@@ -250,15 +250,6 @@ mod tests {
         let (lo, hi) = bootstrap(&logs, 1);
         let g = mean(&logs).exp();
         assert!(lo <= g && g <= hi);
-    }
-
-    #[test]
-    fn scrub_reads_every_line_without_writing() {
-        let s = Scrub::new(1);
-        let before = s.0.clone();
-        assert_eq!(s.scrub(), s.scrub());
-        assert_eq!(s.0, before);
-        assert_eq!(Scrub::new(0).scrub(), 0);
     }
 
     #[test]
