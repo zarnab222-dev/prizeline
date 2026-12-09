@@ -14,7 +14,7 @@ every engineering optimization or algorithmic promotion must clear its pre-regis
 | **Worlds 2026 Finals** (`120` cards, `63.3M–63.6M` edges/win) | `~3.0M–3.7M` dec/s (`~240–322 ns/edge`) | `~2.7M–3.6M` dec/s (`~250–330 ns/edge`) | launch 0: `0.992×` `[0.950, 1.030]` · launch 1: `0.993×` `[0.961, 1.030]` | **below threshold (interim)** (`< 1.20×`) |
 | **synthetic sparse model** (`[u64; 352]` copy vs 4 known dirty words, **simulation**) | `~57–64 ns/edge` (`2,816 B` copy) | `~6–7 ns/edge` (4-word sparse restore, 0 logging overhead) | saves `<= 55 ns/edge` -> Amdahl ceiling `240 / (240 - 55) = 240 / 185 = 1.297×` on Finals before instrumentation overhead | **do not build crate-internal dirty-word journal in v0.1** |
 
-- **verdict:** only 2 of 3 launches completed. the formal three-launch gate is incomplete. snapshots remain the interim choice.
+- **verdict (final — retired in PR #5, `5ba7f00`):** both completed launches scored `0.992×–1.059×` with every 95% CI upper bound `<= 1.106×` against the `>= 1.20×` gate; `bench-undo` and `BeforeImageJournal` were deleted (`-573` LOC, recoverable at `274a9a6`), retaining `SnapshotRestore`.
 
 ### v0.2 1,000,000-game CPU fuzz soak (`soak`, 2026-12-06 — **measurement**)
 - **full 2026 Standard pool (`458/458` defs, commit `a70c11b`):**
@@ -143,6 +143,22 @@ receipts for the counts quoted in `README.md`. correctness and inventory only; t
 
 - **parity (blocks every campaign PR):** 100% bit-exact on every golden above (`trace_hash`, search `digest`, `trace_xor`) and in `crates/prizeline-env/tests/parity_prereg.rs` (synthetic fixtures, goldens frozen on `cb5160f`): `VecEnvPool` `OutBuffers::digest()` / `row_digest()` folds, `1W/1g == 4W/1g` bytes and `== 4W/2g` rows; `SearchPool::step_many` record and buffer digests, `1T == 4T`; `PlayerView::infoset_hash` fold plus hidden-permutation invariance; binary16 round-to-nearest-even and `i8`/`i16` clamping against an independent reference; padding rows `[count, cap)` of every array bit-zero on every reused-buffer tick. also conservation, noninterference, canaries, Miri `9/9`, `ip_firewall`, and `workspace_policy`. a golden is never re-blessed inside an optimization PR.
 - **retain / prune:** each PR keeps its change only if paired AB/BA `--windows 10 --flush-llc-mb 64` gmean `B/A` has a 95% bootstrap CI lower bound `> 1.00×` on the workloads it targets and no other row regresses with CI upper bound `< 1.00×`. the campaign succeeds only if final vs `cb5160f` reaches `>= 1.50×` on each row; rows that miss are reported as misses, not dropped.
+
+#### v0.3 campaign confirmation (`cb5160f` vs `bea722d`, PRs #4–#8, 2026-12-09 — **measurement**)
+- **host & toolchain:** AMD Ryzen 7 5800X (8C/16T), Windows 11 Pro N `10.0.26300` (`x86_64-pc-windows-msvc`), `rustc 1.100.1 (20ddd0171 2026-11-25)`, `--release`, `RulesetVersion::Standard2026_02`.
+- **protocol:** 10 balanced randomized AB/BA cross-binary windows per row (`order_seed=20261209`, 1 warmup + 10 timed pairs, `64 MiB` read-only LLC scrub before every timed segment, 2,000-resample percentile bootstrap 95% CI; `1.5s`/segment for `bench-env`/`bench-search`, full `20k` games for `soak`). every window (20/20 per row) asserted bit-exact golden parity.
+
+| workload | A (`cb5160f`) mean | B (`bea722d`) mean | paired gmean `B/A` (95% bootstrap CI) | absolute target | golden (20/20) | verdict |
+|---|---:|---:|---:|---:|---|---|
+| `bench-env` `1T`, `g=1`, `split` | `22,790` dec/s (`enc=10.51 ms`) | **`41,233` dec/s** (`enc=5.62 ms`) | **`1.802×`** `[1.684, 1.925]` | `>= 40,818` | `b391848274b105f7` | **PASS** |
+| `bench-env` `8T`, `g=1`, `split` | `85,089` dec/s (`enc=2.82 ms`) | **`177,752` dec/s** (`enc=1.31 ms`) | **`2.075×`** `[1.970, 2.215]` | `>= 125,354` | `b391848274b105f7` | **PASS** |
+| `bench-env` `8T`, `g=2`, `fused` | `93,218` dec/s (`enc=3.32 ms`) | **`170,243` dec/s** (`enc=1.77 ms`) | **`1.827×`** `[1.763, 1.893]` | `>= 164,360` | `b391848274b105f7` | **PASS** |
+| `bench-search` `batch=128`, `1T` | `35,785` ch/s | **`58,561` ch/s** | **`1.639×`** `[1.577, 1.699]` | `>= 51,147` | `5229ed3a70eb3c04` | **PASS** |
+| `bench-search` `batch=128`, `8T` | `123,377` ch/s | **`226,927` ch/s** | **`1.847×`** `[1.781, 1.904]` | `>= 176,415` | `5229ed3a70eb3c04` | **PASS** |
+| `bench-search` `batch=256`, `8T` | `115,834` ch/s | **`239,237` ch/s** | **`2.065×`** `[2.012, 2.114]` | `>= 177,903` | `d63fececc710d47a` | **PASS** |
+| `soak` `standard-all`, `20k` `8T` | `1,474,898` dec/s | **`2,703,351` dec/s** | **`1.833×`** `[1.811, 1.863]` | `>= 1,994,691` | `4c60c8dd1ddadf7f` | **PASS** |
+
+- **campaign verdict:** **7/7 PASS** (`1.639×–2.075×`, every 95% CI lower bound `>= 1.577×` above `1.50×`, every absolute target cleared, `1,079/1,079` workspace tests incl. `parity_prereg 4/4`, `ip_firewall 6/6`, `workspace_policy 4/4`, `0` clippy warnings, and `cargo +nightly miri test -p prizeline-ffi --lib` **`9/9` passed**). landed across PRs `#4` (`0775329`), `#5` (`5ba7f00`, `-647` LOC), `#6` (`c72efd3`), `#7` (`e4a4d15`), and `#8` (`bea722d`).
 
 ---
 
