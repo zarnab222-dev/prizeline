@@ -66,26 +66,124 @@ impl ArrayBuf<'_> {
         }
     }
 
-    fn copy_from(&mut self, at: usize, cells: &Cells) {
+    /// Write widened cells at `at`, narrowing to the wire dtype; returns the
+    /// number of cells written.
+    fn copy_from(&mut self, at: usize, cells: &Cells) -> usize {
         match (self, cells) {
             (ArrayBuf::I8(s), Cells::Int(c)) => {
                 for (d, &v) in s[at..at + c.len()].iter_mut().zip(c) {
                     *d = v.clamp(i32::from(i8::MIN), i32::from(i8::MAX)) as i8;
                 }
+                c.len()
             }
             (ArrayBuf::I16(s), Cells::Int(c)) => {
                 for (d, &v) in s[at..at + c.len()].iter_mut().zip(c) {
                     *d = v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
                 }
+                c.len()
             }
-            (ArrayBuf::I32(s), Cells::Int(c)) => s[at..at + c.len()].copy_from_slice(c),
+            (ArrayBuf::I32(s), Cells::Int(c)) => {
+                s[at..at + c.len()].copy_from_slice(c);
+                c.len()
+            }
             (ArrayBuf::F16(s), Cells::Float(c)) => {
                 for (d, &v) in s[at..at + c.len()].iter_mut().zip(c) {
                     *d = f32_to_f16_bits(v);
                 }
+                c.len()
             }
-            (ArrayBuf::F32(s), Cells::Float(c)) => s[at..at + c.len()].copy_from_slice(c),
+            (ArrayBuf::F32(s), Cells::Float(c)) => {
+                s[at..at + c.len()].copy_from_slice(c);
+                c.len()
+            }
             _ => unreachable!("dtype checked at view validation"),
+        }
+    }
+
+    /// Copy `n` already-narrowed cells starting at `src` of the slab's
+    /// same-dtype buffer to `at`.
+    fn copy_packed(&mut self, at: usize, slab: &PackedSlab, src: usize, n: usize) {
+        match self {
+            ArrayBuf::I8(s) => s[at..at + n].copy_from_slice(&slab.i8s[src..src + n]),
+            ArrayBuf::I16(s) => s[at..at + n].copy_from_slice(&slab.i16s[src..src + n]),
+            ArrayBuf::I32(s) => s[at..at + n].copy_from_slice(&slab.i32s[src..src + n]),
+            ArrayBuf::F16(s) => s[at..at + n].copy_from_slice(&slab.f16s[src..src + n]),
+            ArrayBuf::F32(s) => s[at..at + n].copy_from_slice(&slab.f32s[src..src + n]),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Native-dtype encode slab.
+// ---------------------------------------------------------------------------
+
+/// Reusable native wire-dtype cell storage shared by many encoded decisions.
+/// Cells are narrowed (clamped / rounded to binary16) at write time, so
+/// assembly is a plain slice copy.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PackedSlab {
+    pub i8s: Vec<i8>,
+    pub i16s: Vec<i16>,
+    pub i32s: Vec<i32>,
+    pub f16s: Vec<u16>,
+    pub f32s: Vec<f32>,
+}
+
+impl PackedSlab {
+    /// Drop every decision (capacity is kept).
+    pub fn clear(&mut self) {
+        self.i8s.clear();
+        self.i16s.clear();
+        self.i32s.clear();
+        self.f16s.clear();
+        self.f32s.clear();
+    }
+
+    /// Append `n` zero cells to `dtype`'s buffer; returns their start offset.
+    pub(super) fn grow(&mut self, dtype: DType, n: usize) -> usize {
+        fn grow<T: Copy>(v: &mut Vec<T>, n: usize, zero: T) -> usize {
+            let at = v.len();
+            v.resize(at + n, zero);
+            at
+        }
+        match dtype {
+            DType::I8 => grow(&mut self.i8s, n, 0),
+            DType::I16 => grow(&mut self.i16s, n, 0),
+            DType::I32 => grow(&mut self.i32s, n, 0),
+            DType::F16 => grow(&mut self.f16s, n, 0),
+            DType::F32 => grow(&mut self.f32s, n, 0.0),
+        }
+    }
+}
+
+/// One decision encoded into a `PackedSlab`: row counts plus the start offset
+/// of each array (indexed by `ArrayId`) within the slab's same-dtype buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PackedObs {
+    pub counts: [u32; 6],
+    pub native_seq_rows: u32,
+    pub off: [u32; ArrayId::COUNT],
+}
+
+/// Borrowed encoded decision in either storage form.
+#[derive(Clone, Copy)]
+pub(crate) enum ObsSrc<'a> {
+    Wide(&'a EncodedObs),
+    Packed(&'a PackedObs, &'a PackedSlab),
+}
+
+impl ObsSrc<'_> {
+    fn counts(&self) -> &[u32; 6] {
+        match self {
+            ObsSrc::Wide(o) => &o.counts,
+            ObsSrc::Packed(p, _) => &p.counts,
+        }
+    }
+
+    fn seq_rows(&self) -> u32 {
+        match self {
+            ObsSrc::Wide(o) => o.seq_rows(),
+            ObsSrc::Packed(p, _) => super::seq_rows(&p.counts, p.native_seq_rows),
         }
     }
 }
@@ -355,7 +453,7 @@ pub(crate) struct ActiveEntry<'a> {
     pub local: usize,
     pub global: usize,
     pub seat: Seat,
-    pub obs: &'a EncodedObs,
+    pub obs: ObsSrc<'a>,
     pub priv_bags: Option<&'a ([i32; PRIV_HAND_WIDTH], [i32; PRIV_PRIZE_WIDTH])>,
 }
 
@@ -395,7 +493,7 @@ pub(crate) fn assemble(
     let mut max_seq = 0u32;
     for e in active {
         for (f, r) in req_cap.iter_mut().enumerate() {
-            *r = (*r).max(e.obs.counts[f]);
+            *r = (*r).max(e.obs.counts()[f]);
         }
         max_seq = max_seq.max(e.obs.seq_rows());
     }
@@ -407,10 +505,6 @@ pub(crate) fn assemble(
     };
     out.meta = meta;
 
-    let mut batch_row = vec![-1i32; n];
-    for (bi, e) in active.iter().enumerate() {
-        batch_row[e.local] = bi as i32;
-    }
     for (i, r) in records.iter().enumerate() {
         let row = &mut out.records[i * rec::WIDTH..(i + 1) * rec::WIDTH];
         row[rec::LIVE] = r.live;
@@ -420,13 +514,16 @@ pub(crate) fn assemble(
         row[rec::OPTION_COUNT] = r.option_count;
         row[rec::SELECT_MIN] = r.select_min;
         row[rec::SELECT_MAX] = r.select_max;
-        row[rec::BATCH_ROW] = batch_row[i];
+        row[rec::BATCH_ROW] = -1;
         row[rec::TURN] = r.turn;
         row[rec::DECISION_INDEX] = r.decision_index;
         row[rec::PREFIX_LEN] = r.prefix_len;
         row[rec::CAN_SUBMIT] = r.can_submit;
         row[rec::VISIBLE_COUNT] = r.visible_count;
         row[rec::ORDERED] = r.ordered;
+    }
+    for (bi, e) in active.iter().enumerate() {
+        out.records[e.local * rec::WIDTH + rec::BATCH_ROW] = bi as i32;
     }
     if (0..Family::COUNT).any(|f| req_cap[f] > out.row_caps[f]) {
         return Err(EnvError::BufferTooSmall { req_cap });
@@ -435,15 +532,25 @@ pub(crate) fn assemble(
     for (bi, e) in active.iter().enumerate() {
         out.active_slots[bi] = e.global as i64;
         out.acting_seats[bi] = e.seat as i64;
+        let counts = e.obs.counts();
         for f in 0..Family::COUNT {
-            out.family_count[bi * Family::COUNT + f] = e.obs.counts[f] as i32;
+            out.family_count[bi * Family::COUNT + f] = counts[f] as i32;
         }
         for (a, buf) in ArrayId::ALL.iter().zip(out.arrays.iter_mut()) {
-            let cap = out.row_caps[a.family() as usize] as usize;
+            let fam = a.family() as usize;
+            let cap = out.row_caps[fam] as usize;
             let w = schema.width(*a);
             let base = bi * cap * w;
-            buf.zero(base..base + cap * w);
-            buf.copy_from(base, &e.obs.cells[*a as usize]);
+            // Rows first, then zero only the stale padding tail.
+            let written = match e.obs {
+                ObsSrc::Wide(o) => buf.copy_from(base, &o.cells[*a as usize]),
+                ObsSrc::Packed(p, slab) => {
+                    let n = counts[fam] as usize * w;
+                    buf.copy_packed(base, slab, p.off[*a as usize] as usize, n);
+                    n
+                }
+            };
+            buf.zero(base + written..base + cap * w);
         }
         if let Some((hand, prizes)) = e.priv_bags {
             let ph = out.priv_opp_hand.as_mut().expect("checked");

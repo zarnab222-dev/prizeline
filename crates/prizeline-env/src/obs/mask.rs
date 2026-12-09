@@ -261,7 +261,7 @@ impl HiddenRow {
 
 /// Emitted F1a / F1b rows plus the native-row -> emitted-row maps that every
 /// row reference is rebased through.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct RowPlan {
     pub(super) hidden: Vec<HiddenRow>,
     /// Emitted F1b rows, as native card-row indices.
@@ -290,52 +290,55 @@ impl RowPlan {
         }
     }
 
+    fn reset(&mut self) {
+        self.hidden.clear();
+        self.seen.clear();
+        self.hidden_at.clear();
+        self.seen_at.clear();
+        self.moved_look_count = 0;
+    }
+
     /// Native layout: all five buckets, then the named known deck tops in order, every
     /// card row, identity maps.
-    pub(super) fn native(hidden: &[(i32, i32, u8); 5], known: &[KnownTop], deck_zone: i32, n_cards: usize) -> Self {
-        Self {
-            hidden: hidden
-                .iter()
-                .enumerate()
-                .map(|(i, &(zone, owner, count))| HiddenRow {
-                    zone,
-                    owner,
-                    count: i32::from(count),
-                    ext_id: 0,
-                    bucket: Some(i),
-                    evidence: false,
-                    deck_pos: 0,
-                })
-                .chain(known.iter().map(|k| HiddenRow::known_top(k, deck_zone)))
-                .collect(),
-            seen: (0..n_cards).collect(),
-            hidden_at: (0..(hidden.len() + known.len()) as i64).collect(),
-            seen_at: (0..n_cards).map(|i| (Family::F1b, i)).collect(),
-            moved_look_count: 0,
-        }
+    pub(super) fn fill_native(
+        &mut self,
+        hidden: &[(i32, i32, u8); 5],
+        known: &[KnownTop],
+        deck_zone: i32,
+        n_cards: usize,
+    ) {
+        self.reset();
+        self.hidden.extend(hidden.iter().enumerate().map(|(i, &(zone, owner, count))| HiddenRow {
+            zone,
+            owner,
+            count: i32::from(count),
+            ext_id: 0,
+            bucket: Some(i),
+            evidence: false,
+            deck_pos: 0,
+        }));
+        self.hidden.extend(known.iter().map(|k| HiddenRow::known_top(k, deck_zone)));
+        self.seen.extend(0..n_cards);
+        self.hidden_at.extend(0..(hidden.len() + known.len()) as i64);
+        self.seen_at.extend((0..n_cards).map(|i| (Family::F1b, i)));
     }
 
     /// Served snapshot-belief layout over the native rows: empty buckets are
     /// dropped and the survivors become evidence-backed anonymous counts. On a
-    /// top-deck look (`to_deck[i]` marks the viewer's own looking rows) those
-    /// cards leave F1b and follow the buckets as named own-deck rows.
-    pub(super) fn snapshot(
+    /// top-deck look (`cards` yields `(ext_id, to_deck)` per native card row,
+    /// `to_deck` marking the viewer's own looking rows) those cards leave F1b
+    /// and follow the buckets as named own-deck rows.
+    pub(super) fn fill_snapshot(
+        &mut self,
         hidden: &[(i32, i32, u8); 5],
         known: &[KnownTop],
-        card_ext: &[i32],
-        to_deck: &[bool],
+        cards: impl Iterator<Item = (i32, bool)>,
         deck_zone: i32,
-    ) -> Self {
-        let mut plan = Self {
-            hidden: Vec::with_capacity(hidden.len() + known.len() + card_ext.len()),
-            seen: Vec::with_capacity(card_ext.len()),
-            hidden_at: Vec::with_capacity(hidden.len() + known.len()),
-            seen_at: Vec::with_capacity(card_ext.len()),
-            moved_look_count: 0,
-        };
+    ) {
+        self.reset();
         for (i, &(zone, owner, count)) in hidden.iter().enumerate() {
             if count > 0 {
-                plan.hidden.push(HiddenRow {
+                self.hidden.push(HiddenRow {
                     zone,
                     owner,
                     count: i32::from(count),
@@ -345,16 +348,16 @@ impl RowPlan {
                     deck_pos: 0,
                 });
             }
-            plan.hidden_at.push(plan.hidden.len() as i64 - 1);
+            self.hidden_at.push(self.hidden.len() as i64 - 1);
         }
         for k in known {
-            plan.hidden_at.push(plan.hidden.len() as i64);
-            plan.hidden.push(HiddenRow::known_top(k, deck_zone));
+            self.hidden_at.push(self.hidden.len() as i64);
+            self.hidden.push(HiddenRow::known_top(k, deck_zone));
         }
-        for (i, (&ext_id, &named)) in card_ext.iter().zip(to_deck).enumerate() {
+        for (i, (ext_id, named)) in cards.enumerate() {
             if named {
-                plan.seen_at.push((Family::F1a, plan.hidden.len()));
-                plan.hidden.push(HiddenRow {
+                self.seen_at.push((Family::F1a, self.hidden.len()));
+                self.hidden.push(HiddenRow {
                     zone: deck_zone,
                     owner: 0,
                     count: 1,
@@ -363,12 +366,31 @@ impl RowPlan {
                     evidence: true,
                     deck_pos: 0,
                 });
-                plan.moved_look_count += 1;
+                self.moved_look_count += 1;
             } else {
-                plan.seen_at.push((Family::F1b, plan.seen.len()));
-                plan.seen.push(i);
+                self.seen_at.push((Family::F1b, self.seen.len()));
+                self.seen.push(i);
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn native(hidden: &[(i32, i32, u8); 5], known: &[KnownTop], deck_zone: i32, n_cards: usize) -> Self {
+        let mut plan = Self::default();
+        plan.fill_native(hidden, known, deck_zone, n_cards);
+        plan
+    }
+
+    #[cfg(test)]
+    pub(super) fn snapshot(
+        hidden: &[(i32, i32, u8); 5],
+        known: &[KnownTop],
+        card_ext: &[i32],
+        to_deck: &[bool],
+        deck_zone: i32,
+    ) -> Self {
+        let mut plan = Self::default();
+        plan.fill_snapshot(hidden, known, card_ext.iter().copied().zip(to_deck.iter().copied()), deck_zone);
         plan
     }
 }
@@ -379,6 +401,7 @@ impl RowPlan {
 /// and the rows become named own-deck cards. The reference also adjusts two
 /// numeric cells this schema names no field for (the selection's looking count
 /// and the turn state's own-deck size); those stay native.
+#[cfg(test)]
 pub(super) fn snapshot_plan(
     d: &crate::SchemaDescriptor,
     code: PromptCode,
@@ -388,6 +411,23 @@ pub(super) fn snapshot_plan(
     cards: &[CardRow],
     f4: &mut [F4Row],
 ) -> RowPlan {
+    let mut plan = RowPlan::default();
+    fill_snapshot_plan(d, code, effect_ext, hidden, known, cards, f4, &mut plan);
+    plan
+}
+
+/// `snapshot_plan` into a reusable `plan`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn fill_snapshot_plan(
+    d: &crate::SchemaDescriptor,
+    code: PromptCode,
+    effect_ext: i32,
+    hidden: &[(i32, i32, u8); 5],
+    known: &[KnownTop],
+    cards: &[CardRow],
+    f4: &mut [F4Row],
+    plan: &mut RowPlan,
+) {
     let own_looking = |c: &CardRow| c.zone == d.zone_codes.looking && c.owner == 0;
     let offered = |r: &RowRef| r.fam == Family::F1b && own_looking(&cards[r.idx]);
     let recon_ov = d.overrides.recon_directive_ext_id;
@@ -427,7 +467,10 @@ pub(super) fn snapshot_plan(
             }
         }
     }
-    let card_ext: Vec<i32> = cards.iter().map(|c| c.r.ext_id).collect();
-    let to_deck: Vec<bool> = cards.iter().map(|c| top_look && own_looking(c)).collect();
-    RowPlan::snapshot(hidden, known, &card_ext, &to_deck, d.zone_codes.deck)
+    plan.fill_snapshot(
+        hidden,
+        known,
+        cards.iter().map(|c| (c.r.ext_id, top_look && own_looking(c))),
+        d.zone_codes.deck,
+    );
 }

@@ -24,9 +24,9 @@ pub use self::buffers::{
     ArrayBuf, OutBuffers, OutMeta, OutView, PRIV_HAND_WIDTH, PRIV_PRIZE_WIDTH, SlotRecord,
     f16_bits_to_f32, f32_to_f16_bits,
 };
-pub(crate) use self::buffers::{ActiveEntry, assemble};
+pub(crate) use self::buffers::{ActiveEntry, ObsSrc, PackedObs, PackedSlab, assemble};
 pub use self::encode::LegalOption;
-pub(crate) use self::encode::{DecisionView, encode_decision, legal_options};
+pub(crate) use self::encode::{DecisionView, EncodeScratch, encode_packed, encode_wide, legal_options};
 pub use self::mask::{
     LIVE_MASK_PRIMES, LIVE_MASK_SALTS, LiveMaskConfig, MaskKey, ObsMode, SelectionFields,
     SelectionInputs, live_mask_draws, served_selection_mask, served_unknown_pick,
@@ -75,8 +75,12 @@ impl EncodedObs {
     /// rows, never below the native layout's. The reference mask runs on a
     /// batch already padded for the native rows and does not shrink it.
     pub fn seq_rows(&self) -> u32 {
-        self.counts[..5].iter().sum::<u32>().max(self.native_seq_rows)
+        seq_rows(&self.counts, self.native_seq_rows)
     }
+}
+
+fn seq_rows(counts: &[u32; 6], native_seq_rows: u32) -> u32 {
+    counts[..5].iter().sum::<u32>().max(native_seq_rows)
 }
 
 /// Standalone observation packer (the same encoder the pools run on workers).
@@ -123,7 +127,7 @@ impl ObsPacker {
         } else {
             ActionMap::default()
         };
-        let obs = encode_decision(
+        let obs = encode_wide(
             &self.schema,
             &self.vocab,
             &self.mode,
@@ -154,7 +158,7 @@ impl ObsPacker {
                 local,
                 global: local,
                 seat,
-                obs,
+                obs: ObsSrc::Wide(obs),
                 priv_bags: None,
             })
             .collect();
