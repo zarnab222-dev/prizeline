@@ -939,19 +939,28 @@ pub(crate) fn encode_decision(
             if body.root.is_none() {
                 continue;
             }
+            // F2 already encodes the root creature's own attacks (ordinals 0 and 1 on
+            // `F2AttackId0`/`F2AttackId1`). Per the observation schema, F3 carries only
+            // extra attacks (`ordinal >= 2`, i.e., `depth >= 1` from attached tools or
+            // copied attack sources).
+            let mut extra_sources = st.attack_sources(spec, slot).enumerate().skip(1).peekable();
+            if extra_sources.peek().is_none() {
+                continue;
+            }
             let pool = st.attached_energy_pool(spec, slot);
-            for (depth, source) in st.attack_sources(spec, slot).enumerate() {
+            for (depth, source) in extra_sources {
                 let def_id = spec.def_id_of(source);
                 for (idx, atk) in spec.def(def_id).attacks.iter().enumerate() {
                     if let Some(atk) = atk {
+                        let ordinal = 2 * depth + idx;
                         f3.push(AtkRow {
                             body: i,
-                            ordinal: 2 * depth + idx,
+                            ordinal,
                             id: vocab.attack_id(dv.ext[source.0 as usize], def_id, idx),
                             cost_met: st.attack_cost_met(
                                 spec,
                                 slot,
-                                2 * depth + idx,
+                                ordinal,
                                 atk.cost,
                                 &pool,
                             ),

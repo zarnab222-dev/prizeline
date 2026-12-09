@@ -361,7 +361,7 @@ fn served_mask_is_the_reference_transform_of_the_native_encoding() {
     assert!(named > 100, "recon top-deck look never exercised: {named}");
     assert!(unknown > 100, "unknown-id pick never fired: {unknown}");
     assert!(cards > 100, "context card never written: {cards}");
-    assert!(f3_rows > 1_000, "body-attack rows missing: {f3_rows}");
+    assert_eq!(f3_rows, 0, "F3 must emit 0 rows when no extra attack sources (depth >= 1) exist: {f3_rows}");
 }
 
 /// A decision whose mask drops rows keeps the native sequence length through

@@ -1357,3 +1357,85 @@ fn hammers_parity_pick_zone_flat_hammer_move_damage_switch_and_confirm() {
     // 5. VmConfirmTrigger uses context 43 (trigger confirmation, not go-first 41).
     assert_eq!(d.prompt_codes[PromptKind::VmConfirmTrigger as usize].context, 43);
 }
+
+#[test]
+fn f3_emits_only_extra_attacks_with_ordinal_ge_2_and_unmapped_attack_id_is_zero() {
+    let mut pool = synthetic_card_pool();
+    // Give FX_BASIC_FIRE `CanUseOwnBenchAttacks` so bench allies contribute depth >= 1
+    // (ordinal >= 2) extra attacks while base attacks remain on F2 only.
+    pool.card_defs[FX_BASIC_FIRE.0 as usize].passive = PassiveEffect::CanUseOwnBenchAttacks;
+    let bench_atk = prizeline_core::AttackDef {
+        cost: prizeline_core::EnergyCost::colorless(1),
+        base_damage: 30,
+        effect: AttackEffect::None,
+        program: None,
+        usable_turn_one_going_first: false,
+    };
+    pool.card_defs[FX_BASIC_DRAWER.0 as usize].attacks = [Some(bench_atk), None];
+
+    let mut vocab = synthetic_vocab();
+    // Map only FX_BASIC_DRAWER's ext_id in `attack_by_ext`, intentionally leaving
+    // FX_BASIC_FIRE / FX_BASIC_WATER unmapped to verify P0-B returns 0 (never collides).
+    vocab.attack_by_ext = vec![(card(FX_BASIC_DRAWER).1, [9001, 0])];
+    let desc = SchemaDescriptor::reference_v4();
+    let p_nat = ObsPacker::new(
+        desc.clone(),
+        vocab.clone(),
+        pool.card_defs.len(),
+        ObsMode::NativePlayerView,
+        ActionAdapter::NativeDirect,
+    )
+    .unwrap();
+    let p_msk = ObsPacker::new(
+        desc,
+        vocab,
+        pool.card_defs.len(),
+        ObsMode::ServedLiveMasked(LiveMaskConfig::default()),
+        ActionAdapter::NativeDirect,
+    )
+    .unwrap();
+
+    // 1. Plain active creatures with no bench / extra attack sources emit 0 F3 rows,
+    //    and unmapped creatures in an external attack_by_ext table get attack_id = 0.
+    let (spec0, st0, ext0) = world(
+        &pool,
+        &Layout {
+            slots: vec![
+                (0, FX_BASIC_FIRE, vec![], vec![], 0),
+                (9, FX_BASIC_WATER, vec![], vec![], 0),
+            ],
+            stadium: None,
+            hand0: vec![],
+        },
+    );
+    let o0_nat = encode(&p_nat, &spec0, &st0, &ext0);
+    let o0_msk = encode(&p_msk, &spec0, &st0, &ext0);
+    assert_eq!(o0_nat.counts[Family::F3 as usize], 0);
+    assert_eq!(o0_msk.counts[Family::F3 as usize], 0);
+    assert_eq!(cell(&p_nat, &o0_nat, S::F2AttackId0, 0), 0.0);
+    assert_eq!(cell(&p_msk, &o0_msk, S::F2AttackId0, 0), 0.0);
+
+    // 2. Adding a benched ally (depth == 1) emits exactly 1 F3 row for the active's copied
+    //    attack with ordinal == 2 and mapped attack_id == 9001 (zero ordinal 0/1 rows).
+    let (spec1, st1, ext1) = world(
+        &pool,
+        &Layout {
+            slots: vec![
+                (0, FX_BASIC_FIRE, vec![FX_FIRE_ENERGY], vec![], 0),
+                (1, FX_BASIC_DRAWER, vec![], vec![], 0),
+                (9, FX_BASIC_WATER, vec![], vec![], 0),
+            ],
+            stadium: None,
+            hand0: vec![],
+        },
+    );
+    for (p, o, want_cost_met) in [
+        (&p_nat, encode(&p_nat, &spec1, &st1, &ext1), 1.0),
+        (&p_msk, encode(&p_msk, &spec1, &st1, &ext1), 0.0),
+    ] {
+        assert_eq!(o.counts[Family::F3 as usize], 1);
+        assert_eq!(cell(p, &o, S::F3AttackOrdinal, 0), 2.0);
+        assert_eq!(cell(p, &o, S::F3AttackId, 0), 9001.0);
+        assert_eq!(cell(p, &o, S::F3CostMet, 0), want_cost_met);
+    }
+}

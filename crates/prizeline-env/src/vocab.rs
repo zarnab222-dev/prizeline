@@ -111,12 +111,18 @@ impl VocabRemap {
         self.card_meta.get(def.0 as usize).copied().unwrap_or_default()
     }
 
-    /// Attack id of attack `idx` on the printing `ext_id`; falls back to a
-    /// definition-derived id (`2 * def + idx + 1`) when the printing is absent.
+    /// Attack id of attack `idx` on the printing `ext_id`.
+    /// When an external `attack_by_ext` table is supplied, unmapped printings return `0`
+    /// (unknown/padding) rather than fabricating a definition-derived id that could collide
+    /// with another card's real attack id. Synthetic callers with an empty table fall back
+    /// to `2 * def + idx + 1`.
     pub fn attack_id(&self, ext_id: i32, def: CardDefId, idx: usize) -> i32 {
+        if self.attack_by_ext.is_empty() {
+            return 2 * i32::from(def.0) + idx as i32 + 1;
+        }
         match self.attack_by_ext.binary_search_by_key(&ext_id, |e| e.0) {
             Ok(i) => self.attack_by_ext[i].1[idx.min(1)],
-            Err(_) => 2 * i32::from(def.0) + idx as i32 + 1,
+            Err(_) => 0,
         }
     }
 }
@@ -141,7 +147,7 @@ mod tests {
     }
 
     #[test]
-    fn attack_lookup_prefers_printing_then_falls_back_to_definition() {
+    fn attack_lookup_prefers_printing_and_returns_zero_when_unmapped_in_external_table() {
         let v = VocabRemap {
             card_def_to_ext: vec![1, 2],
             attack_by_ext: vec![(500, [70, 71]), (100, [10, 11])],
@@ -151,7 +157,18 @@ mod tests {
         .unwrap();
         assert_eq!(v.attack_id(500, CardDefId(1), 1), 71);
         assert_eq!(v.attack_id(100, CardDefId(1), 0), 10);
-        assert_eq!(v.attack_id(999, CardDefId(1), 0), 3);
+        // Unmapped printing in an external table must return 0 (never fabricate a colliding id).
+        assert_eq!(v.attack_id(999, CardDefId(1), 0), 0);
+
+        // Synthetic callers with an empty external table still use deterministic fallback ids.
+        let synth = VocabRemap {
+            card_def_to_ext: vec![1, 2],
+            attack_by_ext: Vec::new(),
+            card_meta: vec![CardObsMeta::default(); 2],
+        }
+        .validated(2)
+        .unwrap();
+        assert_eq!(synth.attack_id(999, CardDefId(1), 0), 3);
     }
 
     #[test]
