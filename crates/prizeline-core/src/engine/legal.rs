@@ -64,10 +64,21 @@ impl MatchState {
     pub(crate) fn collect_pile_defs_except(
         &self, spec: &MatchSpec, pile: usize, skip: u8, out: &mut [CardDefId; MAX_CARDS],
     ) -> usize {
+        // First-occurrence order; ids below 1024 dedupe through a stack bitset.
+        let mut seen = [0u64; 16];
         let mut len = 0;
         for card in self.pile_cards(pile).filter(|c| c.0 != skip) {
             let id = spec.def_id_of(card);
-            if !out[..len].contains(&id) {
+            let fresh = match seen.get_mut(usize::from(id.0 >> 6)) {
+                Some(word) => {
+                    let bit = 1u64 << (id.0 & 63);
+                    let fresh = *word & bit == 0;
+                    *word |= bit;
+                    fresh
+                }
+                None => !out[..len].contains(&id),
+            };
+            if fresh {
                 out[len] = id;
                 len += 1;
             }
@@ -112,6 +123,18 @@ impl MatchState {
         let ace_locked = self.is_ace_spec_locked(spec, seat);
         let evolve_locked = self.has_lasting_effect(EffectKind::EvolveFromHandLock, seat, 0);
         let has_open_bench = self.first_empty_bench_slot(seat).is_some();
+        let active_boosted = self
+            .root_effects(spec, active_slot(seat), |p| {
+                p == PassiveEffect::EvolveIgnoringTimingWhileActive
+            })
+            .next()
+            .is_some();
+        // `stadium_effects` can only yield `AllowSameTurnEvolution` if the Stadium prints one.
+        let stadium_same_turn_evolution = self.header.stadium_card != NONE_U8
+            && spec
+                .def_of(CardId(self.header.stadium_card))
+                .passives()
+                .any(|p| matches!(p.effect, PassiveEffect::AllowSameTurnEvolution { .. }));
 
         // 1. Hand-card actions: deduplicate distinct hand CardDefIds UPFRONT so
         //    even 22 copies of one Basic Energy emit at most 1 * board_slots actions.
@@ -143,18 +166,12 @@ impl MatchState {
                     {
                         for slot_idx in seat_slot_range(seat) {
                             let s = &self.board[slot_idx];
-                            let active_boosted = is_active_slot(slot_idx)
-                                && self
-                                    .root_effects(spec, slot_idx, |p| {
-                                        p == PassiveEffect::EvolveIgnoringTimingWhileActive
-                                    })
-                                    .next()
-                                    .is_some();
+                            let active_boosted = is_active_slot(slot_idx) && active_boosted;
                             if s.is_occupied()
                                 && (active_boosted
                                     || (s.flags & crate::state::SLOT_CANT_EVOLVE_THIS_TURN == 0
                                         && ((turn > 2 && s.turn_entered < turn)
-                                            || self.stadium_effects(spec,slot_idx,|p|matches!(p,PassiveEffect::AllowSameTurnEvolution{..})).any(|p|matches!(p,PassiveEffect::AllowSameTurnEvolution { element } if turn > 2 && def.element == element && spec.def_of(CardId(s.root_card)).element == element)))))
+                                            || (stadium_same_turn_evolution && self.stadium_effects(spec,slot_idx,|p|matches!(p,PassiveEffect::AllowSameTurnEvolution{..})).any(|p|matches!(p,PassiveEffect::AllowSameTurnEvolution { element } if turn > 2 && def.element == element && spec.def_of(CardId(s.root_card)).element == element))))))
                             {
                                 let target_def = spec.def_of(CardId(s.root_card));
                                 if target_def.species_id == req_species || (target_def.evolution_alias.is_some_and(|(species, filter)| species == req_species && def.matches_in(spec,filter,Some(target_def.species_id)))
@@ -250,6 +267,7 @@ impl MatchState {
         }
 
         // 2. Board abilities.
+        let mut self_ko_locked = None;
         for slot_idx in seat_slot_range(seat) {
             let s = &self.board[slot_idx];
             if !s.is_occupied() {
@@ -259,8 +277,8 @@ impl MatchState {
             if let Some(ab) = def.ability
                 && !self.abilities_locked(spec, slot_idx)
                 && !(ab.is_self_ko
-                    && (0..self.board.len())
-                        .any(|s| self.root_effects(spec, s, |p| p == PassiveEffect::LockSelfKoAbilities).next().is_some()))
+                    && *self_ko_locked.get_or_insert_with(|| (0..self.board.len())
+                        .any(|s| self.root_effects(spec, s, |p| p == PassiveEffect::LockSelfKoAbilities).next().is_some())))
             {
                 let not_used = match ab.named_group_bit {
                     Some(bit) => {
@@ -312,6 +330,7 @@ impl MatchState {
         // 3. Retreat.
         let act = active_slot(seat);
         let act_slot = &self.board[act];
+        let mut act_pool = None;
         let poison_locked = (act_slot.special_conditions & COND_POISONED) != 0
             && self.has_lasting_effect(EffectKind::PoisonedCantRetreat, seat, 0);
         if !self.has_lasting_effect(EffectKind::CantRetreat, seat, act_slot.incarnation)
@@ -321,7 +340,7 @@ impl MatchState {
             && (act_slot.special_conditions & (COND_ASLEEP | COND_PARALYZED)) == 0
         {
             let cost = self.effective_retreat_cost(spec, act);
-            let pool = self.attached_energy_pool(spec, act);
+            let pool = *act_pool.insert(self.attached_energy_pool(spec, act));
             let total_e: u8 = pool.iter().copied().fold(0u8, u8::saturating_add);
             if total_e >= cost {
                 let limit = self.header.bench_limit[seat as usize] as usize;
@@ -337,7 +356,7 @@ impl MatchState {
         }
 
         // 4. Attack.
-        self.collect_legal_attacks(spec, seat, list);
+        self.collect_legal_attacks_with_pool(spec, seat, list, act_pool);
 
         list.push(Action::EndTurn);
     }
@@ -348,11 +367,24 @@ impl MatchState {
         seat: Seat,
         list: &mut ActionList,
     ) {
+        self.collect_legal_attacks_with_pool(spec, seat, list, None);
+    }
+
+    /// `collect_legal_attacks` reusing the Active's `attached_energy_pool` when known.
+    fn collect_legal_attacks_with_pool(
+        &self,
+        spec: &MatchSpec,
+        seat: Seat,
+        list: &mut ActionList,
+        act_pool: Option<[u8; crate::spec::ENERGY_LANES]>,
+    ) {
         let turn = self.header.turn;
         let act = active_slot(seat);
         let act_slot = &self.board[act];
         if act_slot.is_occupied()
             && (act_slot.special_conditions & (COND_ASLEEP | COND_PARALYZED)) == 0
+            // Every attack requires the Active to be free of `CantAttack`.
+            && !self.has_lasting_effect(EffectKind::CantAttack, seat, act_slot.incarnation)
         {
             let mut requirements = self
                 .root_effects(spec, act, |p| {
@@ -381,7 +413,7 @@ impl MatchState {
             }) {
                 return;
             }
-            let pool = self.attached_energy_pool(spec, act);
+            let pool = act_pool.unwrap_or_else(|| self.attached_energy_pool(spec, act));
             for (i, (src_card, maybe_atk)) in self
                 .attack_sources(spec, act)
                 .flat_map(|card| {
@@ -392,7 +424,6 @@ impl MatchState {
             {
                 if let Some(atk) = maybe_atk
                     && (turn > 1 || spec.format.allow_turn1_attack || atk.usable_turn_one_going_first)
-                    && !self.has_lasting_effect(EffectKind::CantAttack, seat, act_slot.incarnation)
                     && !self.effects[..self.header.effect_len as usize]
                         .iter()
                         .any(|e| {

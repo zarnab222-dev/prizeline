@@ -520,27 +520,32 @@ impl MatchState {
                     Phase::SetupChooseActive | Phase::SetupChooseBench | Phase::SetupDealPrizes
                 ) || (self.phase()==Phase::AwaitChance && self.header.chance_kind==ChanceKind::SetupRedraw as u8 && self.chooser()!=opp) || self.header.prompt_kind == PromptKind::ChooseMulliganDrawCount as u8
             });
-        let mut hidden_slots: Vec<_> = seat_slot_range(opp)
-            .filter(|&slot| {
-                let root = self.board[slot].root_card;
-                setup_hand.is_some()
-                    && root != NONE_U8
-                    && self.cards[root as usize].reveal_mask & known_mask == 0
-            })
-            .collect();
+        let mut slot_buf = [0usize; MAX_BOARD_SLOTS];
+        let mut n_slots = 0usize;
+        for slot in seat_slot_range(opp) {
+            let root = self.board[slot].root_card;
+            if setup_hand.is_some()
+                && root != NONE_U8
+                && self.cards[root as usize].reveal_mask & known_mask == 0
+            {
+                slot_buf[n_slots] = slot;
+                n_slots += 1;
+            }
+        }
+        let hidden_slots = &mut slot_buf[..n_slots];
         // Fill narrower bench positions first. Every eligible bench root is also
         // eligible to start Active, while some Active starters can never start Benched.
-        if spec.card_defs.iter().any(|d| d.setup_place_active) {
+        if n_slots > 1 && spec.card_defs.iter().any(|d| d.setup_place_active) {
             hidden_slots.sort_by_key(|&s| is_active_slot(s));
         }
-        for &slot in &hidden_slots {
+        for &slot in hidden_slots.iter() {
             hidden[n_hidden] = CardId(self.board[slot].root_card);
             n_hidden += 1;
         }
         // Canonical concealed population: equal-information roots sharing a nonce
         // must sample identical worlds regardless of prior concealed traversal order.
         hidden[..n_hidden].sort_unstable_by_key(|&c| (spec.def_id_of(c), c.0));
-        for slot in hidden_slots {
+        for &slot in hidden_slots.iter() {
             let mut eligible = hidden[..n_hidden]
                 .iter()
                 .enumerate()

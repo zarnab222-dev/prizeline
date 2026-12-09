@@ -58,9 +58,10 @@ impl MatchState {
         slot: usize,
     ) -> [u8; crate::spec::ENERGY_LANES] {
         let mut pool = [0u8; crate::spec::ENERGY_LANES];
+        let mut doubled = None;
         for card in self.attachments(slot) {
             if self.cards[card.0 as usize].zone == Zone::AttachedEnergy as u8 {
-                let (index, amount) = self.energy_units(spec, slot, card);
+                let (index, amount) = self.energy_units_cached(spec, slot, card, &mut doubled);
                 pool[index] = pool[index].saturating_add(amount);
             }
         }
@@ -68,16 +69,38 @@ impl MatchState {
     }
 
     pub(crate) fn energy_units(&self, spec: &MatchSpec, slot: usize, card: CardId) -> (usize, u8) {
+        self.energy_units_cached(spec, slot, card, &mut None)
+    }
+
+    /// Element mask of `BasicEnergyProvidesDouble` passives in effect on `owner`'s board.
+    fn basic_energy_double_mask(&self, spec: &MatchSpec, owner: Seat) -> u16 {
+        seat_slot_range(owner)
+            .flat_map(|s| {
+                self.root_effects(spec, s, |p| matches!(p, PassiveEffect::BasicEnergyProvidesDouble(_)))
+            })
+            .fold(0, |mask, p| match p {
+                PassiveEffect::BasicEnergyProvidesDouble(e) => mask | (1 << e as u8),
+                _ => mask,
+            })
+    }
+
+    /// `energy_units` with `doubled` caching `basic_energy_double_mask` of `slot`'s owner
+    /// across calls on the same board.
+    fn energy_units_cached(
+        &self,
+        spec: &MatchSpec,
+        slot: usize,
+        card: CardId,
+        doubled: &mut Option<u16>,
+    ) -> (usize, u8) {
         let def = spec.def_of(card);
         match def.energy_provision {
             EnergyProvision::Standard => {
                 let mut amt = def.energy_amount;
                 if def.energy_kind == Some(EnergyKind::Basic) {
-                    let owner = slot_owner(slot);
-                    let doubled = seat_slot_range(owner).any(|s| {
-                        self.root_effects(spec, s, |p| p == PassiveEffect::BasicEnergyProvidesDouble(def.energy_provides)).next().is_some()
-                    });
-                    if doubled {
+                    let mask = *doubled
+                        .get_or_insert_with(|| self.basic_energy_double_mask(spec, slot_owner(slot)));
+                    if mask & (1 << def.energy_provides as u8) != 0 {
                         amt = amt.saturating_mul(2);
                     }
                 }
@@ -116,9 +139,10 @@ impl MatchState {
 
     pub(crate) fn energy_units_matching(&self, spec: &MatchSpec, slot: usize, elements: &[Element]) -> u16 {
         let mask = elements.iter().fold(0u16, |mask, &e| mask | (1 << e as u8));
+        let mut doubled = None;
         self.attachments(slot)
             .filter(|c| self.cards[c.0 as usize].zone == Zone::AttachedEnergy as u8)
-            .map(|c| self.energy_units(spec, slot, c))
+            .map(|c| self.energy_units_cached(spec, slot, c, &mut doubled))
             .filter(|&(lane, _)| mask == 0 || crate::spec::energy_lane_mask(lane) & mask != 0)
             .map(|(_, n)| u16::from(n))
             .sum()

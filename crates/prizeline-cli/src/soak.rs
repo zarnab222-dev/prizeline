@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use prizeline_core::{
-    CardDef, CardDefId, Element, EnergyKind, FormatConfig, MatchOutcome, MatchSpec, MatchState,
+    ActionList, CardDef, CardDefId, Element, EnergyKind, FormatConfig, MatchOutcome, MatchSpec, MatchState,
     RngDomain, Seat, Stage, StepOutcome, Supertype, keyed_u64,
 };
 
@@ -438,6 +438,7 @@ fn run_episode(
     ep: u64,
     opts: &Options,
     stats: &mut WorkerStats,
+    legal: &mut ActionList,
 ) -> Result<(), String> {
     let first_seat = if ep & 1 == 0 { Seat::P0 } else { Seat::P1 };
     let mut state = MatchState::new_initial(spec, seed, ep, first_seat);
@@ -498,9 +499,7 @@ fn run_episode(
                 } else {
                     None
                 };
-                step = state
-                    .apply_chance(spec, idx)
-                    .map_err(|e| format!("ep={ep} dec={dec} chance error: {e:?}"))?;
+                step = state.apply_verified_chance(spec, idx);
                 if let Some(perms) = shuffle_perms.as_mut() {
                     for (viewer, perm) in perms.iter_mut() {
                         perm.apply_chance(spec, idx)
@@ -569,15 +568,13 @@ fn run_episode(
                     stats.noninterference_checks += 1;
                     record_visible_defs(&state, spec, &mut stats.seen_defs);
                 }
-                let legal = state.legal_actions(spec);
+                state.fill_legal_actions(spec, legal);
                 if legal.is_empty() {
                     return Err(format!("ep={ep} dec={dec} zero legal actions in non-terminal"));
                 }
                 let pick = (keyed_u64(seed, ep, RngDomain::DrawChoice, u64::from(dec))
                     % legal.len() as u64) as usize;
-                step = state
-                    .apply_action(spec, legal.as_slice()[pick])
-                    .map_err(|e| format!("ep={ep} dec={dec} apply_action error: {e:?}"))?;
+                step = state.apply_verified_action(spec, legal.as_slice()[pick]);
                 dec += 1;
                 stats.decisions += 1;
             }
@@ -655,12 +652,13 @@ fn execute(opts: &Options) -> Result<String, String> {
             let hi = ((tid as u64 + 1) * chunk).min(opts.games);
             handles.push(s.spawn(move || {
                 let mut local = WorkerStats::new(pool_defs);
+                let mut legal = ActionList::new();
                 for ep in lo..hi {
                     let pair_idx = (keyed_u64(opts.seed ^ 0x517c_c1b7_2722_0a95, ep, RngDomain::DrawChoice, 0)
                         as usize)
                         % specs_ref.len();
                     let spec = &specs_ref[pair_idx];
-                    run_episode(spec, opts.seed, ep, opts, &mut local)?;
+                    run_episode(spec, opts.seed, ep, opts, &mut local, &mut legal)?;
                 }
                 Ok(local)
             }));
