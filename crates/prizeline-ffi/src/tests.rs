@@ -804,3 +804,130 @@ fn vocabulary_and_mask_configuration() {
     cfg.unknown_opponent_rate = f32::NAN;
     assert!(config::config(cfg).is_err());
 }
+
+#[test]
+fn search_mark_revealed_hand_and_ability_group_mask() {
+    // Synthetic pool with an ability carrying named_group_bit = Some(5) on def 0.
+    let mut r = synthetic_card_pool();
+    let mut ab = prizeline_core::spec::AbilityDef::new(prizeline_core::SimpleEffect::Draw { count: 1 });
+    ab.named_group_bit = Some(5);
+    r.card_defs[0].ability = Some(ab);
+
+    let n_defs = r.card_defs.len();
+    let ids: Vec<_> = (0..n_defs as i32).map(|i| 100 + i).collect();
+    let meta = vec![PrizelineCardObsMetaC::default(); n_defs];
+    let vocab = PrizelineVocabMapC {
+        card_def_to_ext_ptr: ids.as_ptr(),
+        n_defs: n_defs as u32,
+        card_meta_ptr: meta.as_ptr(),
+        n_card_meta: n_defs as u32,
+        ..Default::default()
+    };
+    let (defs, ext) = decks();
+    let spec = r.match_spec(&defs).unwrap();
+    let reg = REG.insert(r).unwrap();
+    let (mut pool, mut search) = (null_mut(), null_mut());
+    unsafe {
+        // 1. prizeline_registry_ability_group_mask checks valid, zero, and out-of-range defs.
+        let mut mask = u32::MAX;
+        assert_eq!(prizeline_registry_ability_group_mask(reg, 0, &mut mask), PRIZELINE_OK);
+        assert_eq!(mask, 1u32 << 5);
+        assert_eq!(prizeline_registry_ability_group_mask(reg, 1, &mut mask), PRIZELINE_OK);
+        assert_eq!(mask, 0);
+        assert_eq!(
+            prizeline_registry_ability_group_mask(reg, n_defs as u16, &mut mask),
+            PRIZELINE_ERR_UNSUPPORTED_CARD
+        );
+        assert_eq!(
+            prizeline_registry_ability_group_mask(reg, 0, null_mut()),
+            PRIZELINE_ERR_INVALID_ARG
+        );
+
+        // 2. prizeline_search_mark_revealed_hand pins revealed opponent hand cards across honest=true.
+        assert_eq!(prizeline_pool_create(reg, &config_c(1, 1), &schema_c(), &vocab, &mut pool), 0);
+        assert_eq!(prizeline_search_create(reg, &config_c(1, 1), &schema_c(), &vocab, &mut search), 0);
+        assert_eq!(prizeline_pool_reset_slot(pool, 0, defs.as_ptr(), ext.as_ptr(), 17), 0);
+        let mut node = 0;
+        assert_eq!(prizeline_search_fork_vec_slot(search, pool, 0, 1, &mut node), 0);
+
+        // Inspect opponent's current hand def_ids on the forked node.
+        let (opp_seat, opp_hand_defs) = SEARCH
+            .with(search, |s| {
+                let st = s.env.node_state(node)?;
+                let opp = st.chooser().opponent();
+                Ok((opp, st.hand_defs(&spec, opp)))
+            })
+            .unwrap();
+        assert!(!opp_hand_defs.is_empty());
+        let pinned_def = opp_hand_defs[0].0;
+
+        // Validation checks: bad seat, bad def_id, bad node, empty slice.
+        let mut marked = 99u32;
+        assert_eq!(
+            prizeline_search_mark_revealed_hand(search, node, 2, &pinned_def, 1, &mut marked),
+            PRIZELINE_ERR_INVALID_ARG
+        );
+        let bad_def = n_defs as u16;
+        assert_eq!(
+            prizeline_search_mark_revealed_hand(search, node, opp_seat as i32, &bad_def, 1, &mut marked),
+            PRIZELINE_ERR_UNSUPPORTED_CARD
+        );
+        assert_eq!(
+            prizeline_search_mark_revealed_hand(search, 999999, opp_seat as i32, &pinned_def, 1, &mut marked),
+            PRIZELINE_ERR_INVALID_ARG
+        );
+        assert_eq!(
+            prizeline_search_mark_revealed_hand(search, node, opp_seat as i32, null(), 0, &mut marked),
+            PRIZELINE_OK
+        );
+        assert_eq!(marked, 0);
+
+        // Mark exactly 1 copy of `pinned_def` in opponent's hand.
+        assert_eq!(
+            prizeline_search_mark_revealed_hand(search, node, opp_seat as i32, &pinned_def, 1, &mut marked),
+            PRIZELINE_OK
+        );
+        assert_eq!(marked, 1);
+
+        // Verify across 6 honest=true no-op steps with distinct nonces that the pinned copy stays in
+        // opponent's hand with REVEAL_PUBLIC set.
+        let k = 6usize;
+        let nodes = vec![node; k];
+        let actions = vec![-1i32; k];
+        let honest = vec![1u8; k];
+        let nonces: Vec<u64> = (1..=k as u64).map(|i| i * 97 + 13).collect();
+        let mut recs = vec![PrizelineSearchRecord::default(); k];
+        let mut buf = buffers(k, [10, 18, 5, 30, 32, 36]);
+        let mut m = PrizelineOutMeta::default();
+        let v = wire(&mut buf, &mut m);
+        assert_eq!(
+            prizeline_search_step_many(
+                search,
+                nodes.as_ptr(),
+                actions.as_ptr(),
+                honest.as_ptr(),
+                nonces.as_ptr(),
+                k as u32,
+                recs.as_mut_ptr(),
+                &v
+            ),
+            PRIZELINE_OK
+        );
+        for rec in &recs {
+            let rev = SEARCH
+                .with(search, |s| {
+                    let st = s.env.node_state(rec.child_id)?;
+                    Ok(st.revealed_hand_defs(&spec, opp_seat))
+                })
+                .unwrap();
+            assert!(
+                rev.iter().any(|d| d.0 == pinned_def),
+                "pinned revealed hand card was lost under honest=true resampling: {rev:?}"
+            );
+        }
+
+        assert_eq!(prizeline_search_destroy(search), 0);
+        assert_eq!(prizeline_pool_destroy(pool), 0);
+        assert_eq!(prizeline_registry_destroy(reg), 0);
+    }
+}

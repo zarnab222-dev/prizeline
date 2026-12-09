@@ -451,6 +451,41 @@ pub unsafe extern "C" fn prizeline_search_begin_live_main_with_turn_history(
     }
 }
 
+/// Mark up to one unrevealed hand copy of `seat` on `node` for each `card_defs[i]` as publicly
+/// revealed (`REVEAL_PUBLIC | reveal_bit_for(seat.opponent())`), so `honest=true` `step_many`
+/// resampling pins those cards in `seat`'s hand while still permuting unrevealed cards.
+/// Writes the number of copies newly marked to `out_marked`.
+/// # Safety
+/// All nonempty buffers must satisfy the crate-level allocation and access contract.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prizeline_search_mark_revealed_hand(
+    search: *mut c_void,
+    node: i64,
+    seat_raw: i32,
+    card_defs: *const u16,
+    n_cards: u32,
+    out_marked: *mut u32,
+) -> i32 {
+    unsafe {
+        boundary(|g| {
+            SEARCH.with(search, |s| {
+                let owner = seat(seat_raw)?;
+                let out = g.output(out_marked, 1)?;
+                let raw_defs = g.read(card_defs, n_cards as usize)?;
+                let mut defs = Vec::with_capacity(raw_defs.len());
+                for &d in raw_defs {
+                    if usize::from(d) >= s.card_defs.len() {
+                        return Err(Error::UnsupportedCard { def_id: d });
+                    }
+                    defs.push(CardDefId(d));
+                }
+                let marked = s.env.mark_revealed_hand(node, owner, &defs)?;
+                out.set(u32::try_from(marked).map_err(|_| invalid("marked count overflow"))?)
+            })
+        })
+    }
+}
+
 unsafe fn begin_live_root(
     search: *mut c_void,
     ctx: u32,

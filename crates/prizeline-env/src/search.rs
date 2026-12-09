@@ -59,6 +59,7 @@ pub struct SearchRecord {
     pub child_id: i64,
 }
 
+#[derive(Clone)]
 struct Node {
     ctx: u32,
     st: MatchState,
@@ -513,6 +514,23 @@ impl SearchPool {
     /// Read-only node state.
     pub fn node_state(&self, id: i64) -> Result<&MatchState, EnvError> {
         Ok(&self.node(id)?.st)
+    }
+
+    /// Mark up to one unrevealed hand copy of `seat` on `id` for each entry in `card_defs`
+    /// as publicly revealed so `honest=true` PIMC resampling pins them in `seat`'s hand.
+    /// Returns the number of copies newly marked.
+    pub fn mark_revealed_hand(
+        &mut self,
+        id: i64,
+        seat: Seat,
+        card_defs: &[prizeline_core::CardDefId],
+    ) -> Result<usize, EnvError> {
+        let node = self
+            .nodes
+            .get_mut(&id)
+            .ok_or(EnvError::InvalidArg("unknown node id"))?;
+        let inner = Arc::make_mut(node);
+        Ok(inner.st.mark_revealed_hand(&inner.spec, seat, card_defs))
     }
 
     /// Adapter column map at a decision node (empty for terminal nodes).

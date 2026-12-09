@@ -141,6 +141,43 @@ pub unsafe extern "C" fn prizeline_registry_resolve_printing(
     }
 }
 
+/// Return the bitmask of `named_group_bit` values declared by `def_id`'s abilities and triggers
+/// (for populating `PrizelineLiveMainHistoryC::ability_group_used`), or `0` if none.
+/// # Safety
+/// All nonempty buffers must satisfy the crate-level allocation and access contract.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prizeline_registry_ability_group_mask(
+    reg: *mut c_void,
+    def_id: u16,
+    out_mask: *mut u32,
+) -> i32 {
+    unsafe {
+        boundary(|g| {
+            REG.with(reg, |r| {
+                let out = g.output(out_mask, 1)?;
+                let def = r
+                    .card_defs
+                    .get(usize::from(def_id))
+                    .ok_or(Error::UnsupportedCard { def_id })?;
+                let mut mask = 0u32;
+                if let Some(ab) = &def.ability
+                    && let Some(bit) = ab.named_group_bit
+                    && bit < 32
+                {
+                    mask |= 1u32 << bit;
+                }
+                if let Some(tr) = &def.trigger
+                    && let Some(bit) = tr.named_group_bit
+                    && bit < 32
+                {
+                    mask |= 1u32 << bit;
+                }
+                out.set(mask)
+            })
+        })
+    }
+}
+
 fn create<R>(
     g: &mut Guard<'_>,
     reg: *mut c_void,

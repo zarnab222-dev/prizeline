@@ -53,6 +53,60 @@ fn shuffle_with_required_matches<T: Copy + Default>(
 }
 
 impl MatchState {
+    /// Mark up to one currently unrevealed hand copy of `seat` for each entry in `card_defs`
+    /// as publicly revealed (`REVEAL_PUBLIC | reveal_bit_for(seat.opponent())`), so subsequent
+    /// `clone_with_permuted_hidden` calls pin those cards in `seat`'s hand while still permuting
+    /// unrevealed cards across `seat`'s hidden zones. Returns the number of copies newly marked.
+    pub fn mark_revealed_hand(
+        &mut self,
+        spec: &MatchSpec,
+        seat: Seat,
+        card_defs: &[CardDefId],
+    ) -> usize {
+        let pile = hand_pile(seat);
+        let pub_bits = REVEAL_PUBLIC | reveal_bit_for(seat.opponent());
+        let mut marked = 0usize;
+        for &want in card_defs {
+            let mut cur = self.piles[pile].head;
+            while cur != NONE_U8 {
+                let cid = CardId(cur);
+                let row = &mut self.cards[cur as usize];
+                if spec.def_id_of(cid) == want && (row.reveal_mask & REVEAL_PUBLIC) == 0 {
+                    row.reveal_mask |= pub_bits;
+                    marked += 1;
+                    break;
+                }
+                cur = row.next;
+            }
+        }
+        marked
+    }
+
+    /// Return the definition ids of all currently `REVEAL_PUBLIC` cards in `seat`'s hand.
+    pub fn revealed_hand_defs(&self, spec: &MatchSpec, seat: Seat) -> Vec<CardDefId> {
+        let mut out = Vec::new();
+        let mut cur = self.piles[hand_pile(seat)].head;
+        while cur != NONE_U8 {
+            let row = &self.cards[cur as usize];
+            if (row.reveal_mask & REVEAL_PUBLIC) != 0 {
+                out.push(spec.def_id_of(CardId(cur)));
+            }
+            cur = row.next;
+        }
+        out
+    }
+
+    /// Return all card definition ids currently in `seat`'s hand (for tests and inspection).
+    pub fn hand_defs(&self, spec: &MatchSpec, seat: Seat) -> Vec<CardDefId> {
+        let mut out = Vec::new();
+        let mut cur = self.piles[hand_pile(seat)].head;
+        while cur != NONE_U8 {
+            out.push(spec.def_id_of(CardId(cur)));
+            cur = self.cards[cur as usize].next;
+        }
+        out
+    }
+
     /// Permute all cards hidden from `viewer`, respecting exact viewer-known constraints
     /// (known bottom-of-deck cards, active deck-search multiset, and kept setup opening
     /// hands containing >=1 Basic).
