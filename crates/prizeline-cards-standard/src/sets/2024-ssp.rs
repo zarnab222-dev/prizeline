@@ -25,6 +25,16 @@ define_set! {
         let fire = EnergyCost::single(Element::Fire, 1, 0);
     }
 
+    "13" basic("Rellor", Grass, 40).cats(&[DrawCards, ActiveAttackDamage])
+        .verified("A different card from the TEF 23 Rellor. Basic Grass, 40 HP, weak Fire, retreat 1. One Colorless draws one card. One Grass deals 10. Equivalent printing: https://limitlesstcg.com/cards/DRI/24."),
+        reprints [("DRI", "24")]
+    => creature(Fire, 1).attacks(vec![
+        attack(cost_c(1), 0, |b| {
+            b.draw(Actor, 1);
+        })?,
+        plain_attack(EnergyCost::single(Grass, 1, 0), 10)?,
+    ]);
+
     "21" basic("Victini", Fire, 70).cats(&[ContinuousStatModifier, ActiveAttackDamage])
         .verified("Each copy adds 10 before type modifiers when a friendly Fire Evolution hits the defending Active. Its own attack hits for 30.")
     => creature(Water, 1)
@@ -168,6 +178,17 @@ define_set! {
         plain_attack(cost_p(), 30)?,
     ]);
 
+    "100" stage2("Annihilape", Fighting, 140).cats(&[ActiveAttackDamage, ApplySpecialCondition])
+        .verified("A different card from the PBL 41 Annihilape. Stage 2 Fighting from Primeape, 140 HP, weak Psychic, retreat 2. One Fighting deals 130, then the attacker is Confused. Fighting plus Colorless knocks out both Active creatures; an opposing Active shielded from attack effects survives while the attacker is still knocked out.")
+    => creature(Psychic, 2).evolves("Primeape").attacks(vec![
+        attack(EnergyCost::single(Fighting, 1, 0), 130, |b| {
+            b.deal_active_damage(130).apply_condition(Actor, COND_CONFUSED);
+        })?,
+        attack(EnergyCost::single(Fighting, 1, 1), 0, |b| {
+            b.ko_opp_active().self_ko_host();
+        })?,
+    ]);
+
     "111" basic("Passimian", Fighting, 110).cats(&[ActiveAttackDamage])
         .verified_src("limitless:SSP/111; official-rulebook-2026-02", "Basic Fighting, 110 HP, weak Psychic, retreat 1; [F][C] does 20 damage per Basic creature its owner has in play")
     => creature(Psychic, 1).attacks(vec![attack(EnergyCost::single(Fighting, 1, 1), 0, |b| {
@@ -292,6 +313,18 @@ define_set! {
                 b.deal_active_damage(280).discard_host_energy_by_units(1);
             })?])
     };
+
+    "151" basic("Bouffalant", Colorless, 130).cats(&[ActiveAttackDamage, ReactiveTrigger, EnergyRemoval])
+        .verified("A different card from the SCR 119 Bouffalant. Basic Colorless, 130 HP, weak Fighting, retreat 2. Two Colorless deal 40; during the opponent's next turn, each time attack damage from an opposing creature hits this creature (even if it is Knocked Out) put 6 damage counters on the attacking creature. The effect ends if this creature leaves the Active Spot or evolves. Four Colorless deal 150 and discard 2 Energy from the attacker.")
+    => creature(Fighting, 2).attacks(vec![
+        attack(cost_c(2), 40, |b| {
+            b.deal_active_damage(40)
+                .apply_host_lock(HostLockKind::RetaliateCounters(6), DURING_OPP_NEXT_TURN);
+        })?,
+        attack(cost_c(4), 150, |b| {
+            b.deal_active_damage(150).discard_host_energy_by_units(2);
+        })?,
+    ]);
 
     "162" tool("Amulet of Hope").ace_spec().cats(&[ReactiveTrigger, DeckSearchAndShuffle])
         .verified("ACE SPEC Tool. When the holder is Knocked Out by damage from an opposing attack, its owner takes up to three cards of their choice from the deck into hand, then randomizes the deck.")

@@ -5,12 +5,12 @@ use crate::author::{
     AbilityDraft, CardDraft, ability, attack, cost_c, cost_p, pick, plain_attack, trigger,
 };
 use prizeline_core::RelSeat::{Actor, Opponent};
-use prizeline_core::bytecode::{DamageScale, HitKind, TargetedHits, TopDeckRest};
-use prizeline_core::predicates::{CardPred, Predicates};
+use prizeline_core::bytecode::{DamageScale, HitKind, HostLockKind, TargetedHits, TopDeckRest};
+use prizeline_core::predicates::{CardPred, Predicates, SlotPred};
 use prizeline_core::spec::CostScope;
 use prizeline_core::{
     BoardFilter, CardFilter, Condition, EffectKind, Element, EnergyCost, PassiveEffect, PickDest,
-    PickZone, RelSeat, Supertype, TriggerKind,
+    PickZone, RelSeat, Stage, Supertype, TriggerKind,
 };
 use prizeline_dsl::{
     BuildError, ProgramBuilder,
@@ -242,6 +242,17 @@ define_set! {
             )?])
     };
 
+    "119" basic("Bouffalant", Colorless, 100).cats(&[ContinuousStatModifier, ActiveAttackDamage])
+        .verified("Basic Colorless, 100 HP, weak Fighting, retreat 2. While its owner has at least one other creature named Bouffalant in play (either printing), each of that owner's Basic Colorless creatures takes 60 less damage from opposing attacks after Weakness and Resistance; several copies reduce by 60 once. Three Colorless deal 130 and the attacker cannot attack during its owner's next turn. Equivalent printing: https://limitlesstcg.com/cards/SVP/136."),
+        reprints [("SVP", "136")]
+    => CardDraft {
+        with_predicates: Some(curly_wall),
+        ..creature(Element::Fighting, 2).attacks(vec![attack(cost_c(3), 130, |b| {
+            b.deal_active_damage(130)
+                .apply_host_lock(HostLockKind::CantAttack, UNTIL_END_OF_NEXT_OWN_TURN);
+        })?])
+    };
+
     "124" basic("Wooloo", Colorless, 70).cats(&[ActiveAttackDamage])
         .verified("Basic Colorless 70 HP. Two-Colorless attack for a flat 30, after which the attacker's player may choose to discard the Stadium in play. Weak Fighting, no Resistance, retreat 1.")
     => creature(Fighting, 1).attacks(vec![attack(cost_c(2), 30, |b| {
@@ -413,4 +424,28 @@ fn fan_rotom_ability(
         program: b.build_with_predicates(predicates)?,
     });
     Ok(draft)
+}
+
+/// Curly Wall: Basic Colorless allies take 60 less while another Bouffalant is in play.
+fn curly_wall(draft: CardDraft, preds: &mut Predicates) -> Result<CardDraft, BuildError> {
+    let basic_colorless = slot_pred(
+        preds,
+        SlotPred {
+            stage_mask: 1 << Stage::Basic as u8,
+            element: Some(Element::Colorless),
+            ..SlotPred::default()
+        },
+    )?;
+    let bouffalant = BoardFilter::HasSpecies(registry_species("Bouffalant"));
+    Ok(draft.gated_passive(
+        Some(Condition::BoardCountAtLeast {
+            seat: Actor,
+            filter: bouffalant,
+            min: 2,
+        }),
+        PassiveEffect::DamageReductionForOwnBoardFilter {
+            filter: basic_colorless,
+            amount: 60,
+        },
+    ))
 }

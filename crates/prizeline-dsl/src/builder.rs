@@ -921,6 +921,19 @@ impl ProgramBuilder {
         })
     }
 
+    pub fn discard_all_attachments(
+        &mut self,
+        seat: RelSeat,
+        tools: bool,
+        special_energy: bool,
+    ) -> &mut Self {
+        self.emit(Instr::DiscardAllAttachments {
+            seat,
+            tools,
+            special_energy,
+        })
+    }
+
     pub fn ko_opp_active(&mut self) -> &mut Self {
         self.emit(Instr::KoOppActive)
     }

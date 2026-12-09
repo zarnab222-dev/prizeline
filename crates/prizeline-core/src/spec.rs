@@ -92,6 +92,8 @@ pub enum CardFilter {
     BasicEnergy,
     AnyEnergy,
     BasicEnergyOfElement(Element),
+    /// Basic Energy card of either element.
+    BasicEnergyOfEitherElement(Element, Element),
     BasicCreatureOrBasicEnergyOfElement(Element),
     /// Creature whose `trait_mask` intersects `0`, or Basic Energy of `1`.
     CreatureWithTraitOrBasicEnergyOfElement(u32, Element),
@@ -484,6 +486,19 @@ pub enum PassiveEffect {
     ExtraPoisonCheckupWhileActive {
         counters: u8,
     },
+    /// Stadium passive: each Poisoned creature (both players) whose element differs from
+    /// `exempt` takes `counters` more damage counters during Checkup.
+    ExtraPoisonCheckupStadium {
+        counters: u8,
+        exempt: Element,
+    },
+    /// While this creature is in play (and its gate holds), its owner's creatures matching
+    /// `filter` take `amount` less damage from opposing attacks after Weakness and Resistance.
+    /// Does not stack: several sources reduce by the largest `amount` once.
+    DamageReductionForOwnBoardFilter {
+        filter: BoardFilter,
+        amount: u16,
+    },
     CheckupPlaceCountersOnAbilities {
         counters: u8,
     },
@@ -794,8 +809,17 @@ impl CardDef {
             CardFilter::RuleBoxCreature => self.supertype == Supertype::Creature && self.has_rule_box,
             CardFilter::Tool => self.trainer_kind == Some(TrainerKind::Tool),
             CardFilter::Stadium => self.trainer_kind == Some(TrainerKind::Stadium),
-            CardFilter::BasicEnergyOfElement(elem) => self.element == elem && self.energy_kind == Some(EnergyKind::Basic),
-            CardFilter::BasicCreatureOrBasicEnergyOfElement(elem) => self.element == elem && (self.is_basic_creature() || self.energy_kind == Some(EnergyKind::Basic)),
+            CardFilter::BasicEnergyOfElement(elem) => {
+                self.element == elem && self.energy_kind == Some(EnergyKind::Basic)
+            }
+            CardFilter::BasicEnergyOfEitherElement(a, b) => {
+                (self.element == a || self.element == b)
+                    && self.energy_kind == Some(EnergyKind::Basic)
+            }
+            CardFilter::BasicCreatureOrBasicEnergyOfElement(elem) => {
+                self.element == elem
+                    && (self.is_basic_creature() || self.energy_kind == Some(EnergyKind::Basic))
+            }
             CardFilter::CreatureWithTraitOrBasicEnergyOfElement(mask, elem) => {
                 (self.supertype == Supertype::Creature && self.trait_mask & mask != 0)
                     || (self.element == elem && self.energy_kind == Some(EnergyKind::Basic))
@@ -1359,6 +1383,8 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                         | crate::EffectKind::ItemLock
                         | crate::EffectKind::AceSpecLock
                         | crate::EffectKind::ExtraPrizeOnActiveKoIfTera
+                        | crate::EffectKind::EvolveFromHandLock
+                        | crate::EffectKind::PoisonedCantRetreat
                 ) =>
             {
                 return Err("invalid seat lock");
@@ -1422,6 +1448,7 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                             CardFilter::Pred(_) | CardFilter::AnyEnergy
                                 | CardFilter::BasicEnergy
                                 | CardFilter::BasicEnergyOfElement(_)
+                                | CardFilter::BasicEnergyOfEitherElement(..)
                                 | CardFilter::SpecialEnergy
                                 | CardFilter::EnergyProviding(_)
                         ) {
@@ -1541,6 +1568,19 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                 {
                     return Err("pick inspects opponent hidden cards");
                 }
+                if dest == PickDest::SwapSelectedSlotRoot
+                    && (src != PickZone::Discard
+                        || zone_owner != RelSeat::Actor
+                        || max > 1
+                        || !matches!(
+                            filter,
+                            CardFilter::Pred(_)
+                                | CardFilter::BasicCreature { .. }
+                                | CardFilter::BasicCreatureOfElement { .. }
+                        ))
+                {
+                    return Err("root swap takes at most one own discarded Basic creature");
+                }
                 if dest == PickDest::ZoneOwnerDeckBottom
                     && (src != PickZone::Hand || (zone_owner == RelSeat::Actor && !reveal_public))
                 {
@@ -1582,6 +1622,7 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                             CardFilter::Pred(_) | CardFilter::AnyEnergy
                                 | CardFilter::BasicEnergy
                                 | CardFilter::BasicEnergyOfElement(_)
+                                | CardFilter::BasicEnergyOfEitherElement(..)
                         ) =>
                     {
                         return Err("attachment destination requires an energy filter");
@@ -1621,8 +1662,16 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                 if max == 0 || min > max {
                     return Err("invalid board energy discard bounds");
                 }
-                if !matches!(filter, CardFilter::Pred(_) | CardFilter::AnyEnergy | CardFilter::BasicEnergy |
-                    CardFilter::BasicEnergyOfElement(_) | CardFilter::SpecialEnergy | CardFilter::EnergyProviding(_)) {
+                if !matches!(
+                    filter,
+                    CardFilter::Pred(_)
+                        | CardFilter::AnyEnergy
+                        | CardFilter::BasicEnergy
+                        | CardFilter::BasicEnergyOfElement(_)
+                        | CardFilter::BasicEnergyOfEitherElement(..)
+                        | CardFilter::SpecialEnergy
+                        | CardFilter::EnergyProviding(_)
+                ) {
                     return Err("board energy discard requires an energy filter");
                 }
             }
@@ -1641,6 +1690,7 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                     CardFilter::Pred(_) | CardFilter::AnyEnergy
                         | CardFilter::BasicEnergy
                         | CardFilter::BasicEnergyOfElement(_)
+                        | CardFilter::BasicEnergyOfEitherElement(..)
                         | CardFilter::SpecialEnergy
                         | CardFilter::EnergyProviding(_)
                 ) {
@@ -1668,6 +1718,7 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                     CardFilter::Pred(_) | CardFilter::AnyEnergy
                         | CardFilter::BasicEnergy
                         | CardFilter::BasicEnergyOfElement(_)
+                        | CardFilter::BasicEnergyOfEitherElement(..)
                         | CardFilter::SpecialEnergy
                         | CardFilter::EnergyProviding(_)
                 ) {

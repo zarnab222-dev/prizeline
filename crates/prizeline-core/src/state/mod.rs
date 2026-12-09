@@ -99,14 +99,20 @@ pub const COND_BURNED: u8 = 1 << 1;
 pub const COND_CONFUSED: u8 = 1 << 2;
 pub const COND_PARALYZED: u8 = 1 << 3;
 pub const COND_POISONED: u8 = 1 << 4;
+/// Modifier on `COND_POISONED`: Checkup places `HEAVY_POISON_COUNTERS` instead of 1
+/// base counter. Only valid alongside `COND_POISONED`; a later plain Poison replaces it.
+pub const COND_POISON_HEAVY: u8 = 1 << 5;
+/// Base Checkup counters for a `COND_POISON_HEAVY` host.
+pub const HEAVY_POISON_COUNTERS: u16 = 16;
 
 /// Mutually exclusive rotational Special Conditions (official rulebook pp. 15-16).
 pub const COND_ROTATION_MASK: u8 = COND_ASLEEP | COND_CONFUSED | COND_PARALYZED;
 
 /// Valid simultaneous conditions on a single host, including the empty set.
 pub const fn valid_condition_mask(mask: u8) -> bool {
-    mask & !(COND_ROTATION_MASK | COND_BURNED | COND_POISONED) == 0
+    mask & !(COND_ROTATION_MASK | COND_BURNED | COND_POISONED | COND_POISON_HEAVY) == 0
         && (mask & COND_ROTATION_MASK).count_ones() <= 1
+        && (mask & COND_POISON_HEAVY == 0 || mask & COND_POISONED != 0)
 }
 
 /// Per-seat turn flags in `Header64::flags[seat]`.
@@ -274,6 +280,13 @@ pub enum EffectKind {
     IncreaseDamageTaken = 14,
     AttackHistory = 16,
     PreventDamageAndEffectsFromFilter = 15,
+    /// Seat lock: the subject seat cannot evolve by playing creatures from hand.
+    EvolveFromHandLock = 17,
+    /// Seat lock: the subject seat's Poisoned Active cannot retreat.
+    PoisonedCantRetreat = 18,
+    /// Host lock: whenever the subject is damaged by an opposing attack, put `param`
+    /// damage counters on the attacking creature.
+    RetaliateCounters = 19,
 }
 
 impl EffectKind {
@@ -295,6 +308,9 @@ impl EffectKind {
             14 => Self::IncreaseDamageTaken,
             16 => Self::AttackHistory,
             15 => Self::PreventDamageAndEffectsFromFilter,
+            17 => Self::EvolveFromHandLock,
+            18 => Self::PoisonedCantRetreat,
+            19 => Self::RetaliateCounters,
             _ => Self::None,
         }
     }

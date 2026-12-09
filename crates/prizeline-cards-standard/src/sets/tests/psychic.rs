@@ -897,7 +897,7 @@ fn mew_ex_teleportation_burst_deals_30_then_may_switch_with_the_bench() {
 
 #[test]
 fn annihilape_places_all_five_counters_on_one_chosen_bench_or_skips_an_empty_bench() {
-    let mut pos = super::metal::vs_excadrill(mon("Annihilape", &["Psychic Energy"; 2]));
+    let mut pos = super::metal::vs_excadrill(pmon("PBL 41", &["Psychic Energy"; 2]));
     let mut alone = pos.game();
     alone.act(ATTACK_0);
     assert_eq!(alone.damage(OPP), 100);
@@ -915,8 +915,8 @@ fn annihilape_places_all_five_counters_on_one_chosen_bench_or_skips_an_empty_ben
 
 #[test]
 fn annihilape_flips_only_on_lethal_attack_damage() {
-    let mut pos = super::metal::vs_excadrill(mon("Annihilape", &["Psychic Energy"; 2]));
-    pos.board[OPP] = mon("Annihilape", &[]);
+    let mut pos = super::metal::vs_excadrill(pmon("PBL 41", &["Psychic Energy"; 2]));
+    pos.board[OPP] = pmon("PBL 41", &[]);
     let mut nonlethal = pos.game();
     nonlethal.act(ATTACK_0);
     assert_eq!(nonlethal.damage(OPP), 100);
@@ -929,7 +929,7 @@ fn annihilape_flips_only_on_lethal_attack_damage() {
     g.flip(false);
     assert_eq!(g.slot_def(OPP), None);
     pos.board[OPP] = mon("Mega Excadrill ex", &[]);
-    pos.board[OPP_BENCH] = mon("Annihilape", &[]).dmg(100);
+    pos.board[OPP_BENCH] = pmon("PBL 41", &[]).dmg(100);
     let mut counters = pos.game();
     counters.act(ATTACK_0);
     counters.act(target(OPP_BENCH));

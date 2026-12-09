@@ -251,6 +251,8 @@ fn render_passive(p: PassiveEffect) -> Option<String> {
         PassiveEffect::PreventBenchDamageAndEffectsAll => Some("Protect your Bench from damage and effects of opposing attacks."),
         PassiveEffect::PreventOppAttackEffectsForBoardFilter { filter } => return Some(format!("Protect your {} from opposing attack effects.", prizeline_dsl::render_board_filter(filter))),
         PassiveEffect::MaxHpBonusIfTrait { trait_mask, amount } => return Some(format!("A host with trait mask {trait_mask:#x} gains {amount} maximum HP.")),
+        PassiveEffect::ExtraPoisonCheckupStadium { counters, exempt } => return Some(format!("During Pokemon Checkup, put {counters} more damage counters on each Poisoned non-{exempt:?} creature (both players).")),
+        PassiveEffect::DamageReductionForOwnBoardFilter { filter, amount } => return Some(format!("Your {} take {amount} less damage from opposing attacks after Weakness and Resistance. Doesn't stack.", prizeline_dsl::render_board_filter(filter))),
         PassiveEffect::ExtraPoisonCheckupWhileActive { counters } => return Some(format!("While Active, increase Poison on the opposing Active by {counters} counters per checkup.")),
         PassiveEffect::CheckupPlaceCountersOnAbilities { counters } => return Some(format!("At checkup place {counters} counters on each creature with an ability, excluding this species.")),
         PassiveEffect::LockOppItemsAndToolsWhileActive => Some("While Active, prevent the opponent from playing Items and Tools from hand."),

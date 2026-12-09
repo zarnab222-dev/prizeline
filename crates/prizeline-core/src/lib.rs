@@ -57,8 +57,8 @@ pub use spec::{
     TrainerKind,
 };
 pub use state::{
-    COND_ASLEEP, COND_BURNED, COND_CONFUSED, COND_PARALYZED, COND_POISONED, CardRow8, ChanceKind,
-    Effect16, EffectKind, Event8, Frame32, Header64, InPlay16, InvariantError, MatchState, NONE_U8,
+    COND_ASLEEP, COND_BURNED, COND_CONFUSED, COND_PARALYZED, COND_POISON_HEAVY, COND_POISONED,
+    CardRow8, ChanceKind, Effect16, HEAVY_POISON_COUNTERS, EffectKind, Event8, Frame32, Header64, InPlay16, InvariantError, MatchState, NONE_U8,
     Phase, Pile4, PromptKind, Zone, active_slot, bench_slot, deck_pile, discard_pile, hand_pile,
     lost_pile, prize_pile, reveal_pile,
 };

@@ -60,6 +60,10 @@ pub enum PickDest {
     RevealInHand = 14,
     /// Commit the search, then choose a single legal host for every selected energy.
     AttachAllToOneChosenSlot(BoardFilter) = 15,
+    /// Replace the root card of the frame's selected actor slot with the picked creature,
+    /// keeping the slot's incarnation, attachments, damage, conditions, turn entered, and
+    /// lasting effects; the old root goes to its owner's discard. Requires `max <= 1`.
+    SwapSelectedSlotRoot = 16,
 }
 
 /// Predicate over in-play board slots.
@@ -239,6 +243,8 @@ pub enum Condition {
         card: CardFilter,
         ignore_timing: bool,
     },
+    /// A Stadium is in play and its (first) card matches the filter.
+    StadiumMatches(CardFilter),
 }
 
 /// Reactive trigger timing windows (pinned to Standard2026_02 deferral semantics).
@@ -326,6 +332,9 @@ pub enum HostLockKind {
     PreventDamageAndEffectsFromFilter(BoardFilter),
     NoWeakness,
     IncreaseDamageTaken(u16),
+    /// Whenever the host is damaged by an opposing attack (even if Knocked Out), put this
+    /// many damage counters on the attacking creature.
+    RetaliateCounters(u8),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -351,6 +360,9 @@ pub enum SlotAction {
     ClearConditions,
     DiscardTool,
     DiscardEnergy { special_only: bool },
+    /// Move every damage counter from the target to the opponent's Active
+    /// (blocked by damage-counter movement locks and the Active's effect shields).
+    MoveAllCountersToOppActive,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -744,11 +756,18 @@ pub enum Instr {
         max_targets: u8,
         multiplier: u8,
     },
+    /// Discard every attached Tool (`tools`) and/or Special Energy (`special_energy`) from each
+    /// of `seat`'s creatures, skipping creatures shielded from effects. No choices.
+    DiscardAllAttachments {
+        seat: RelSeat,
+        tools: bool,
+        special_energy: bool,
+    },
 }
 
 impl Instr {
     /// Number of distinct opcodes; every `opcode_id()` is `< OPCODE_COUNT`.
-    pub const OPCODE_COUNT: u8 = 100;
+    pub const OPCODE_COUNT: u8 = 101;
 
     /// Dense opcode index (`0..OPCODE_COUNT`) for op-saturation tracking.
     pub const fn opcode_id(&self) -> u8 {
@@ -853,6 +872,7 @@ impl Instr {
             Self::SearchAndEvolveHostFromDeck => 80,
             Self::ClearHostConditions => 81,
             Self::SearchAttachToChosenBoard { .. } => 82,
+            Self::DiscardAllAttachments { .. } => 100,
         }
     }
 

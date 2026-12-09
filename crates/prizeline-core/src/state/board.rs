@@ -160,6 +160,10 @@ impl MatchState {
         if (cond & COND_ROTATION_MASK) != 0 {
             self.board[slot].special_conditions &= !COND_ROTATION_MASK;
         }
+        // A new Poison replaces the old one, including any heavier Checkup amount.
+        if (cond & COND_POISONED) != 0 {
+            self.board[slot].special_conditions &= !COND_POISON_HEAVY;
+        }
         self.board[slot].special_conditions |= cond;
     }
 

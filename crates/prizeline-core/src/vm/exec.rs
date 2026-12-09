@@ -469,6 +469,9 @@ impl MatchState {
                             HostLockKind::NoWeakness => (crate::EffectKind::NoWeakness, 0),
                             HostLockKind::IncreaseDamageTaken(amount) => (crate::EffectKind::IncreaseDamageTaken, amount),
                             HostLockKind::PreventDamageAndEffectsFromFilter(_) => (crate::EffectKind::PreventDamageAndEffectsFromFilter, frame_copy.program_id),
+                            HostLockKind::RetaliateCounters(counters) => {
+                                (crate::EffectKind::RetaliateCounters, u16::from(counters))
+                            }
                             HostLockKind::ReduceDamageTaken(amount) => {
                                 (crate::EffectKind::ReduceDamageTakenHost, amount)
                             }
@@ -753,6 +756,18 @@ impl MatchState {
                                 }
                             }
                             SlotAction::ClearConditions => self.board[slot].special_conditions = 0,
+                            SlotAction::MoveAllCountersToOppActive => {
+                                let dst = active_slot(actor.opponent());
+                                if dst != slot
+                                    && self.board[dst].is_occupied()
+                                    && !self.vm_effect_blocked(spec, dst)
+                                    && !self.counter_movement_blocked(spec)
+                                {
+                                    let moved = self.board[slot].damage;
+                                    self.reduce_slot_damage(spec, slot, moved);
+                                    self.add_slot_damage(spec, dst, moved);
+                                }
+                            }
                             SlotAction::DiscardTool | SlotAction::DiscardEnergy { .. } => {
                                 let options = {
                                     let mut matching = self.attachments(slot).filter(|&c| self.attachment_for_action(spec, c, action));
@@ -794,6 +809,31 @@ impl MatchState {
                             AttackerAction::ApplyCondition(_) => {}
                         }
                     }
+                    self.advance_vm_pc();
+                }
+                Instr::DiscardAllAttachments {
+                    seat,
+                    tools,
+                    special_energy,
+                } => {
+                    for slot in seat_slot_range(resolve_seat(actor, seat)) {
+                        if !self.board[slot].is_occupied() || self.vm_effect_blocked(spec, slot) {
+                            continue;
+                        }
+                        loop {
+                            let next = self.attachments(slot).find(|&c| {
+                                let zone = self.cards[usize::from(c.0)].zone;
+                                (tools && zone == Zone::AttachedTool as u8)
+                                    || (special_energy
+                                        && zone == Zone::AttachedEnergy as u8
+                                        && spec.def_of(c).energy_kind
+                                            == Some(crate::EnergyKind::Special))
+                            });
+                            let Some(card) = next else { break };
+                            self.discard_attached(spec, slot, card);
+                        }
+                    }
+                    self.update_bench_limits(spec);
                     self.advance_vm_pc();
                 }
                 Instr::KoOppActive => {

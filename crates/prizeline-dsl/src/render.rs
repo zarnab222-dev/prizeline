@@ -52,6 +52,7 @@ pub fn render_program_text(prog: &CompiledProgram) -> String {
 pub fn render_condition(cond: Condition) -> String {
     match cond {
         Condition::FirstTurnOnly => "this is your first turn".into(),
+        Condition::StadiumMatches(filter) => format!("a Stadium matching {filter:?} is in play"),
         Condition::ActiveMatches { seat, filter } => format!("{} Active matches {}", seat_possessive(seat), render_board_filter(filter)),
         Condition::HostMatches(f) => format!("this creature matches {}", render_board_filter(f)),
         Condition::HostRemainingHpAtMost(n) => format!("this creature has at most {n} HP remaining"),
@@ -172,6 +173,11 @@ pub fn render_card_filter(filter: CardFilter) -> String {
     match filter {
         CardFilter::Pred(id) => format!("catalog predicate {id}"),
         CardFilter::BasicEnergyOfElement(e) => format!("Basic {} Energy", render_element(e)),
+        CardFilter::BasicEnergyOfEitherElement(a, b) => format!(
+            "Basic {} or Basic {} Energy",
+            render_element(a),
+            render_element(b)
+        ),
         CardFilter::BasicCreatureOrBasicEnergyOfElement(e) => format!(
             "Basic {} creature or Basic {} Energy",
             render_element(e),
@@ -644,6 +650,15 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
             format!("Look at the top {look} cards. Take {min} to {max} matching {}{rev} {dest_str} and {rest}.", render_card_filter(filter))
         }
         Instr::DiscardStadium => "Discard the Stadium in play.".into(),
+        Instr::DiscardAllAttachments { seat, tools, special_energy } => {
+            let what = match (tools, special_energy) {
+                (true, true) => "Tools and Special Energy",
+                (true, false) => "Tools",
+                (false, true) => "Special Energy",
+                (false, false) => "nothing",
+            };
+            format!("Discard all {what} attached to each of {} creatures.", seat_possessive(seat))
+        }
         Instr::DevolveOwnSlot { element } => format!(
             "Devolve one of your {}creatures by returning any number of evolution cards on it to your hand (it cannot evolve during this turn).",
             element.map_or_else(String::new, |e| format!("{} ", render_element(e)))
@@ -657,6 +672,7 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
                 HostLockKind::OppOutgoingDamagePenalty(amt) => format!("The opposing Active deals {amt} less attack damage"),
                 HostLockKind::NoWeakness => "Ignore weakness".into(),
                 HostLockKind::IncreaseDamageTaken(amount) => format!("Increase incoming attack damage by {amount}"),
+                HostLockKind::RetaliateCounters(n) => format!("If this creature is damaged by an opposing attack (even if Knocked Out), put {n} damage counters on the attacking creature"),
                 HostLockKind::PreventDamageAndEffectsFromFilter(filter) => format!("Prevent damage and effects from matching attackers ({filter:?})"),
                 HostLockKind::PreventDamageFromBasic => "Prevent damage to this creature from Basic attackers".into(),
                 HostLockKind::PreventDamageFromEvolution => "Prevent damage to this creature from Evolution attackers".into(),
@@ -746,10 +762,18 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
                 "Opponent cannot play ACE SPEC cards (duration +{turns_ahead} {}).",
                 plural(turns_ahead as usize, "turn", "turns")
             ),
+            EffectKind::EvolveFromHandLock => format!(
+                "Opponent cannot play creatures from hand to evolve (duration +{turns_ahead} {}).",
+                plural(turns_ahead as usize, "turn", "turns")
+            ),
+            EffectKind::PoisonedCantRetreat => format!(
+                "Opponent's Poisoned creatures cannot retreat (duration +{turns_ahead} {}).",
+                plural(turns_ahead as usize, "turn", "turns")
+            ),
             EffectKind::ExtraPrizeOnActiveKoIfTera => {
                 "This turn, if opponent's Active creature is Knocked Out by damage from an attack by your creature with the bench damage shield trait, take 1 more Prize card.".to_string()
             }
-            EffectKind::CantRetreat | EffectKind::CantAttack | EffectKind::TurnDamageBoost | EffectKind::CantUseAttackSlot | EffectKind::PreventDamageAndEffectsHost | EffectKind::ReduceDamageTakenHost | EffectKind::OutgoingDamagePenalty | EffectKind::PreventDamageFromBasic | EffectKind::PreventDamageFromEvolution | EffectKind::AttackHistory | EffectKind::NoWeakness | EffectKind::IncreaseDamageTaken | EffectKind::PreventDamageAndEffectsFromFilter => "Invalid seat lock.".into(),
+            EffectKind::CantRetreat | EffectKind::CantAttack | EffectKind::TurnDamageBoost | EffectKind::CantUseAttackSlot | EffectKind::PreventDamageAndEffectsHost | EffectKind::ReduceDamageTakenHost | EffectKind::OutgoingDamagePenalty | EffectKind::PreventDamageFromBasic | EffectKind::PreventDamageFromEvolution | EffectKind::AttackHistory | EffectKind::NoWeakness | EffectKind::IncreaseDamageTaken | EffectKind::PreventDamageAndEffectsFromFilter | EffectKind::RetaliateCounters => "Invalid seat lock.".into(),
             EffectKind::None => "Apply no seat lock.".to_string(),
         },
         Instr::HealActive { amount } => {
@@ -970,6 +994,9 @@ fn render_pick_from_zone(
         PickDest::ZoneOwnerDiscard => format!("and discard {pronoun} from that player's zone"),
         PickDest::AttachToSelectedSlot => format!("and attach {pronoun} to the chosen creature"),
         PickDest::AttachToHost => format!("and attach {pronoun} to this creature"),
+        PickDest::SwapSelectedSlotRoot => format!(
+            "and switch {pronoun} with the chosen creature, keeping its attached cards, damage counters, Special Conditions, turns in play, and effects (discard the replaced creature)"
+        ),
         PickDest::SplitHandAndAttach => {
             "put 1 into your hand and attach 1 to the chosen creature".to_string()
         }

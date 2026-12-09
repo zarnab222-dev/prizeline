@@ -1,14 +1,14 @@
 //! `DLR`: canonical printings, reprint aliases, and card authoring.
 
 use super::shared::*;
-use crate::author::{CardDraft, attack, cost_c, pick, trigger};
-use crate::traits::TRAIT_MEGA;
+use crate::author::{CardDraft, ability, attack, cost_c, pick, plain_attack, trigger};
+use crate::traits::{TRAIT_LEGENDARY, TRAIT_MEGA};
 use prizeline_core::RelSeat::Opponent;
 use prizeline_core::bytecode::{DamageScale, TopDeckRest};
 use prizeline_core::predicates::{Predicates, SlotPred};
 use prizeline_core::{
-    BoardFilter, CardFilter, Condition, Element, EnergyCost, PassiveEffect, PickDest, PickZone,
-    RelSeat, TriggerKind,
+    BoardFilter, COND_PARALYZED, CardFilter, Condition, Element, EnergyCost, PassiveEffect,
+    PickDest, PickZone, RelSeat, TriggerKind,
 };
 use prizeline_dsl::{
     BuildError, VerifyError,
@@ -17,8 +17,8 @@ use prizeline_dsl::{
 define_set! {
     "DLR";
     prelude {
-        use Element::{Colorless, Fighting, Fire, Lightning};
-        use PickZone::Deck;
+        use Element::{Colorless, Fighting, Fire, Grass, Lightning, Water};
+        use PickZone::{Deck, Hand};
         use RelSeat::Actor;
     }
 
@@ -41,6 +41,88 @@ define_set! {
         with_predicates: Some(cacturne_attacks),
         ..creature(Fire, 2).evolves("Cacnea")
     };
+
+    "20" basic("Magmar", Fire, 90).cats(&[DeckSearchAndShuffle, ActiveAttackDamage])
+        .verified("Basic Fire, 90 HP, weak Water, retreat 2. One Colorless searches the deck for up to 2 Basic Energy cards, reveals them, puts them into hand, and shuffles (nothing happens with an empty deck). Fire plus Colorless deals 30.")
+    => creature(Water, 2).attacks(vec![
+        attack(cost_c(1), 0, |b| {
+            b.when(Condition::DeckNonEmpty(Actor), |b| {
+                pick(b, Deck, CardFilter::BasicEnergy, 0, 2, PickDest::ActorHand, true);
+                b.shuffle_deck(Actor);
+            });
+        })?,
+        plain_attack(EnergyCost::single(Fire, 1, 1), 30)?,
+    ]);
+
+    "21" stage1("Magmortar", Fire, 140).cats(&[ActiveAttackDamage])
+        .verified("Stage 1 Fire from Magmar, 140 HP, weak Water, retreat 3. Ability, once during its owner's turn per Magmortar: attach a Basic Fire Energy, a Basic Lightning Energy, or one of each from hand to the owner's Electivire and Magmortar in any combination (both may go to one creature). Two Fire plus Colorless deal 80. Equivalent printings: https://limitlesstcg.com/cards/MEP/112, https://limitlesstcg.com/cards/DLR/107."),
+        reprints [("DLR", "107"), ("MEP", "112")]
+    => creature(Water, 3)
+        .evolves("Magmar")
+        .ability(ability(None, false, |b| {
+            let partners = PickDest::AttachToMatchingActorSlots(BoardFilter::TwoSpecies(
+                registry_species("Electivire"),
+                registry_species("Magmortar"),
+            ));
+            // One or two cards of distinct elements: Fire, Lightning, or one of each.
+            let energy = CardFilter::BasicEnergyOfEitherElement(Fire, Lightning);
+            b.precondition(Condition::HasZoneMatching {
+                seat: Actor,
+                zone: Hand,
+                filter: energy,
+                min: 1,
+            })
+            .pick_from_zone(Actor, Hand, energy, 1, 2, true, partners, false);
+        })?)
+        .attacks(vec![plain_attack(EnergyCost::single(Fire, 2, 1), 80)?]);
+
+    "30" basic("Electabuzz", Lightning, 90).cats(&[DeckSearchAndShuffle, ActiveAttackDamage])
+        .verified("Basic Lightning, 90 HP, weak Fighting, retreat 2. One Colorless searches the deck for up to 2 Basic creatures and puts them onto the Bench, then shuffles (nothing happens with an empty deck or a full Bench). Two Lightning plus Colorless deal 60.")
+    => creature(Fighting, 2).attacks(vec![
+        attack(cost_c(1), 0, |b| {
+            b.when(Condition::DeckNonEmpty(Actor), |b| {
+                b.when(Condition::HasBenchSpace(Actor), |b| {
+                    pick(b, Deck, BASIC, 0, 2, PickDest::ActorBench, false);
+                    b.shuffle_deck(Actor);
+                });
+            });
+        })?,
+        plain_attack(EnergyCost::single(Lightning, 2, 1), 60)?,
+    ]);
+
+    "31" stage1("Electivire", Lightning, 140)
+        .cats(&[ActiveAttackDamage, CoinFlipChance, ApplySpecialCondition, EnergyRemoval])
+        .verified("Stage 1 Lightning from Electabuzz, 140 HP, weak Fighting, retreat 3. Two Colorless deal 30, then heads Paralyzes the opposing Active. Two Lightning plus two Colorless discard any number of Basic Energy cards from the attacker (the attacker's choice, possibly zero) and deal 60 per discarded card. Equivalent printing: https://limitlesstcg.com/cards/DLR/108."),
+        reprints [("DLR", "108")]
+    => creature(Fighting, 3).evolves("Electabuzz").attacks(vec![
+        attack(cost_c(2), 30, |b| {
+            b.deal_active_damage(30).on_heads(|b| {
+                b.apply_condition(Opponent, COND_PARALYZED);
+            });
+        })?,
+        attack(EnergyCost::single(Lightning, 2, 2), 0, |b| {
+            b.move_host_energy(0, VOLTAIC_HAMMER_MAX, CardFilter::BasicEnergy, false, false)
+                .deal_scaled_damage(0, 60, DamageScale::LastCount, false);
+        })?,
+    ]);
+
+    "53" basic("Groudon", Fighting, 150).cats(&[ActiveAttackDamage])
+        .verified("Basic Fighting, 150 HP, weak Grass, retreat 4. Fighting plus Colorless deals 40. Two Fighting plus Colorless deal 100, or 270 while the Stadium in play has Legendary in its name. Equivalent printing: https://limitlesstcg.com/cards/DLR/111."),
+        reprints [("DLR", "111")]
+    => creature(Grass, 4).attacks(vec![
+        plain_attack(EnergyCost::single(Fighting, 1, 1), 40)?,
+        attack(EnergyCost::single(Fighting, 2, 1), 100, |b| {
+            b.if_else(
+                Condition::StadiumMatches(CardFilter::HasTrait(TRAIT_LEGENDARY)),
+                |b| {
+                    b.deal_active_damage(270);
+                },
+                |b| {
+                    b.deal_active_damage(100);
+                },
+            );
+        })?,
+    ]);
 
     "80" basic("Azurill", Colorless, 30).cats(&[DeckSearchAndShuffle])
         .verified("The free attack fetches at most one Energy card of any kind from the deck onto a friendly Benched creature, then randomizes the deck. With no Bench no search or shuffle occurs. Equivalent printing: https://limitlesstcg.com/cards/DLR/115."),
@@ -174,7 +256,7 @@ define_set! {
         amount: 60,
     });
 
-    "94" stadium("Legendary Pyroduct").cats(&[PlayRestrictionLock])
+    "94" stadium("Legendary Pyroduct").traits(TRAIT_LEGENDARY).cats(&[PlayRestrictionLock])
         .verified("The left half pairs with DLR 95 in hand. The assembled Stadium suppresses Abilities on both players' Evolution creatures.")
     => CardDraft {
         is_combined_stadium: true,
@@ -183,7 +265,7 @@ define_set! {
         })
     };
 
-    "95" stadium("Legendary Pyroduct").cats(&[PlayRestrictionLock])
+    "95" stadium("Legendary Pyroduct").traits(TRAIT_LEGENDARY).cats(&[PlayRestrictionLock])
         .verified("The right half pairs with DLR 94. They occupy one Stadium position and leave play together.")
     => CardDraft {
         is_combined_stadium: true,
@@ -200,6 +282,10 @@ define_set! {
     })?;
 }
 
+
+/// Voltaic Hammer: the attacker picks any number of its Basic Energy cards (`u8::MAX` would
+/// force discarding all of them).
+const VOLTAIC_HAMMER_MAX: u8 = 60;
 
 /// Cards Aarune may take from the deck.
 const AARUNE_MAX_PICKS: u8 = 3;

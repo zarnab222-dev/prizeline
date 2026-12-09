@@ -6,14 +6,14 @@ use prizeline_core::RelSeat::Actor;
 use prizeline_core::bytecode::{DamageScale, HostLockKind, SlotAction, SlotTarget};
 use prizeline_core::spec::EnergyProvision;
 use prizeline_core::{
-    BoardFilter, COND_PARALYZED, CardFilter, Condition, EffectKind, Element, EnergyCost,
-    PassiveEffect, PickDest, PickZone, RelSeat,
+    BoardFilter, COND_PARALYZED, COND_POISON_HEAVY, COND_POISONED, CardFilter, Condition,
+    EffectKind, Element, EnergyCost, PassiveEffect, PickDest, PickZone, RelSeat,
 };
 
 define_set! {
     "CRI";
     prelude {
-        use Element::{Fighting, Fire, Grass, Lightning, Metal, Water};
+        use Element::{Darkness, Fighting, Fire, Grass, Lightning, Metal, Water};
         use PickDest::{ActorDeck, ActorDiscard};
         use PickZone::{Discard, Hand};
         use RelSeat::{Actor, Opponent};
@@ -137,6 +137,10 @@ define_set! {
             },
         )?]);
 
+    "58" basic("Skrelp", Darkness, 70).cats(&[ActiveAttackDamage])
+        .verified("Basic Darkness, 70 HP, weak Fighting, retreat 1. One Colorless deals 10.")
+    => creature(Fighting, 1).attacks(vec![plain_attack(cost_c(1), 10)?]);
+
     "59" basic("Beldum", Metal, 70).cats(&[ActiveAttackDamage])
         .verified("Basic Metal 70 HP, distinct from the TEF 113 printing. One-Metal attack for a flat 10; Metal plus Colorless attack for a flat 20. Weak Fire, resists Grass, retreat 1.")
     => creature(Fire, 1).resist(Grass).attacks(vec![
@@ -171,6 +175,19 @@ define_set! {
                     .bind_label(end);
             })?,
         ]);
+
+    "65" stage1("Mega Dragalge ex", Dragon, 330).mega_ex()
+        .cats(&[EnergyRemoval, ApplySpecialCondition, PlaceDamageCounters])
+        .verified("Mega Evolution ex Stage 1 from Skrelp (3 Prizes), 330 HP, no Weakness, no Resistance, retreat 2. Two Colorless discard every Tool and every Special Energy attached to each opposing creature (creatures shielded from attack effects keep theirs). Water plus Darkness Poisons the opposing Active with a Poison that places 16 damage counters instead of 1 at each Pokemon Checkup; other Checkup bonuses still add, and a later ordinary Poison replaces it. Equivalent printings: https://limitlesstcg.com/cards/CRI/104, https://limitlesstcg.com/cards/CRI/118."),
+        reprints [("CRI", "104"), ("CRI", "118")]
+    => no_weakness(2).evolves("Skrelp").attacks(vec![
+        attack(cost_c(2), 0, |b| {
+            b.discard_all_attachments(Opponent, true, true);
+        })?,
+        attack(EnergyCost::dual(Water, 1, Darkness, 1, 0), 0, |b| {
+            b.apply_condition(Opponent, COND_POISONED | COND_POISON_HEAVY);
+        })?,
+    ]);
 
     "70" basic("Patrat", Colorless, 70).cats(&[MoveDamageCounters, ActiveAttackDamage])
         .draft("Prevent transfers of existing damage counters on either side.")
@@ -266,6 +283,13 @@ define_set! {
         b.draw(Actor, 1);
     })?;
 
+    "81" supporter("Roxie's Performance").cats(&[PlayRestrictionLock])
+        .verified("Supporter. During the opponent's next turn, their Poisoned creatures cannot retreat, including creatures that become Poisoned during that turn (checked when retreating). Equivalent printings: https://limitlesstcg.com/cards/CRI/112, https://limitlesstcg.com/cards/CRI/121."),
+        reprints [("CRI", "112"), ("CRI", "121")]
+    => trainer(|b| {
+        b.add_seat_lock(EffectKind::PoisonedCantRetreat, DURING_OPP_NEXT_TURN);
+    })?;
+
     "82" item("Special Red Card").cats(&[HandShuffleDraw])
         .draft("Non-ACE-SPEC Item; gated on opp <=3 prizes; opp shuffles hand to deck bottom, if >=1 draws 3")
     => trainer(|b| {
@@ -277,6 +301,24 @@ define_set! {
         .when(Condition::LastCountPositive, |b| {
             b.draw(Opponent, 3);
         });
+    })?;
+
+    "83" item("Transformation Tome").cats(&[DiscardRecovery])
+        .verified("Item played as a pair: needs a second Transformation Tome in hand, which is discarded with it, and the effect resolves once. Choose one of the user's Basic creatures in play and one Basic creature in their discard; the discarded one takes its place, keeping every attached card, damage counter, Special Condition, turns in play, and lasting effect, and the replaced creature goes to the discard. Damage at or above the new creature's HP knocks it out.")
+    => trainer(|b| {
+        b.preconditions([
+            Condition::HasZoneMatching {
+                seat: Actor,
+                zone: Hand,
+                filter: CardFilter::SameSpeciesAsSource,
+                min: 1,
+            },
+            discarded(BASIC),
+            Condition::HasBoardMatching { seat: Actor, filter: BoardFilter::Basic },
+        ]);
+        pick(b, Hand, CardFilter::SameSpeciesAsSource, 1, 1, ActorDiscard, false);
+        b.choose_board_slot(Actor, BoardFilter::Basic);
+        pick(b, Discard, BASIC, 1, 1, PickDest::SwapSelectedSlotRoot, false);
     })?;
 
     "84" special_energy("Bubbly Water Energy").typed(Water).cats(&[ContinuousStatModifier])

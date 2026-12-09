@@ -6,10 +6,12 @@ use crate::author::{
 };
 use crate::traits::TRAIT_MEGA;
 use prizeline_core::bytecode::{DamageScale, HostLockKind, SlotTarget};
+use prizeline_core::predicates::{Predicates, SlotPred};
 use prizeline_core::{
-    BoardFilter, CardFilter, Condition, Element, EnergyCost, PassiveEffect, PickDest, PickZone,
-    RelSeat, TriggerKind,
+    BoardFilter, COND_BURNED, CardFilter, Condition, Element, EnergyCost, PassiveEffect, PickDest,
+    PickZone, RelSeat, TriggerKind,
 };
+use prizeline_dsl::BuildError;
 
 define_set! {
     "MEG";
@@ -116,6 +118,14 @@ define_set! {
         plain_attack(EnergyCost::single(Grass, 1, 0), 30)?,
         plain_attack(EnergyCost::single(Grass, 1, 1), 50)?,
     ]);
+
+    "22" stage1("Mega Camerupt ex", Fire, 340).mega_ex().cats(&[ActiveAttackDamage, EnergyRemoval])
+        .verified("Mega Evolution ex Stage 1 from Numel (3 Prizes), 340 HP, weak Water, retreat 4. One Fire deals 80, or 240 while the opposing Active is Burned. Fire plus three Colorless deal 280 and discard 2 Energy from the attacker. Equivalent printing: https://limitlesstcg.com/cards/MEG/156."),
+        reprints [("MEG", "156")]
+    => CardDraft {
+        with_predicates: Some(mega_camerupt_attacks),
+        ..creature(Water, 4).evolves("Numel")
+    };
 
     "26" basic("Scorbunny", Fire, 70).cats(&[CoinFlipChance, ActiveAttackDamage])
         .verified("Basic Fire creature (70 HP, Water weakness, retreat 1). One Colorless flips a coin and deals 30 to the opposing Active only on heads.")
@@ -358,7 +368,7 @@ define_set! {
     "77" stage1("Mega Lucario ex", Fighting, 340).mega_ex()
         .cats(&[ActiveAttackDamage, DiscardRecovery, PlayRestrictionLock])
         .draft("Mega Evolution ex Stage 1 (3 prizes); [F] 130 + attach up to 3 basic Fighting energy from discard to own bench; [F][F] 270, unusable next turn; weak Psychic, retreat 2"),
-        reprints [("ASC", "113"), ("MEG", "160"), ("MEG", "179"), ("MEG", "188"), ("MEP", "12")]
+        reprints [("ASC", "113"), ("MEG", "160"), ("MEG", "179"), ("MEG", "188"), ("MEP", "12"), ("MEP", "33")]
     => creature(Psychic, 2).evolves("Riolu").attacks(vec![
         attack(cost_f(1), 130, |b| {
             b.deal_active_damage(130);
@@ -679,3 +689,37 @@ pub(super) const LUNAR_GROUP_BIT: u8 = 9;
 /// Disjoint named-group bit for `Mega Kangaskhan ex`'s once-per-turn Active draw
 /// ability (Shard 2B budget: bits 4, 5).
 pub(super) const RUN_ERRAND_GROUP_BIT: u8 = 4;
+
+/// Roasting Heat reads "the opposing Active is Burned" as the negation of an unburned match.
+fn mega_camerupt_attacks(
+    mut draft: CardDraft,
+    preds: &mut Predicates,
+) -> Result<CardDraft, BuildError> {
+    let unburned = slot_pred(
+        preds,
+        SlotPred {
+            missing_condition_mask: COND_BURNED,
+            ..SlotPred::default()
+        },
+    )?;
+    draft.attacks = vec![
+        attack(EnergyCost::single(Element::Fire, 1, 0), 80, |b| {
+            b.if_else(
+                Condition::ActiveMatches {
+                    seat: RelSeat::Opponent,
+                    filter: unburned,
+                },
+                |b| {
+                    b.deal_active_damage(80);
+                },
+                |b| {
+                    b.deal_active_damage(240);
+                },
+            );
+        })?,
+        attack(EnergyCost::single(Element::Fire, 1, 3), 280, |b| {
+            b.deal_active_damage(280).discard_host_energy_by_units(2);
+        })?,
+    ];
+    Ok(draft)
+}

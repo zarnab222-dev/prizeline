@@ -263,6 +263,12 @@ impl MatchState {
                 BoardFilter::RuleBox,
             ),
             Condition::StadiumInPlay => self.header.stadium_card != NONE_U8,
+            Condition::StadiumMatches(filter) => {
+                self.header.stadium_card != NONE_U8
+                    && spec
+                        .def_of(CardId(self.header.stadium_card))
+                        .matches_in(spec, filter, None)
+            }
             Condition::HostHasSpecialCondition => host_slot.is_some_and(|s| {
                 self.board[s].is_occupied() && self.board[s].special_conditions != 0
             }),

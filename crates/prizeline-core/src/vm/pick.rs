@@ -48,6 +48,7 @@ impl MatchState {
                             | PickDest::AttachToSelectedSlot
                             | PickDest::AttachToChosenActorSlots
                             | PickDest::AttachToMatchingActorSlots(_)
+                            | PickDest::SwapSelectedSlotRoot
                     );
                 if src == PickZone::Deck {
                     if public_dest {
@@ -131,6 +132,30 @@ impl MatchState {
                             && self.board[selected_slot as usize].is_occupied()
                         {
                             self.attach_energy_from_zone(spec, selected_slot as usize, cid, src);
+                        } else {
+                            let owner = Seat::from_u8(self.cards[cid.0 as usize].owner);
+                            self.push_discard(owner, cid);
+                        }
+                    }
+                    PickDest::SwapSelectedSlotRoot => {
+                        let slot = usize::from(selected_slot);
+                        if selected_slot != NONE_U8
+                            && self.board[slot].is_occupied()
+                            && slot_owner(slot) == actor
+                        {
+                            let old = CardId(self.board[slot].root_card);
+                            let row = &mut self.cards[cid.0 as usize];
+                            row.zone = Zone::BoardRoot as u8;
+                            row.host = slot as u8;
+                            row.prev = NONE_U8;
+                            row.next = NONE_U8;
+                            row.flags = 0;
+                            row.reveal_mask = REVEAL_PUBLIC | REVEAL_P0 | REVEAL_P1;
+                            self.board[slot].root_card = cid.0;
+                            let old_owner = Seat::from_u8(self.cards[old.0 as usize].owner);
+                            self.push_discard(old_owner, old);
+                            self.discard_invalid_energy(spec, slot);
+                            self.update_bench_limits(spec);
                         } else {
                             let owner = Seat::from_u8(self.cards[cid.0 as usize].owner);
                             self.push_discard(owner, cid);
@@ -258,6 +283,11 @@ impl MatchState {
                     0
                 }
             }
+            PickDest::SwapSelectedSlotRoot => u8::from(
+                selected_slot != NONE_U8
+                    && self.board[usize::from(selected_slot)].is_occupied()
+                    && slot_owner(usize::from(selected_slot)) == actor,
+            ),
             PickDest::AttachToHost => {
                 if self
                     .top_frame()

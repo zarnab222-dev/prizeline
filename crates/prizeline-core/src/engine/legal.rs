@@ -110,6 +110,7 @@ impl MatchState {
         let item_locked =
             item_tool_locked || self.has_lasting_effect(EffectKind::ItemLock, seat, 0);
         let ace_locked = self.is_ace_spec_locked(spec, seat);
+        let evolve_locked = self.has_lasting_effect(EffectKind::EvolveFromHandLock, seat, 0);
         let has_open_bench = self.first_empty_bench_slot(seat).is_some();
 
         // 1. Hand-card actions: deduplicate distinct hand CardDefIds UPFRONT so
@@ -136,7 +137,8 @@ impl MatchState {
                             list.push(Action::PlayBasicToBench { def_id });
                         }
                     }
-                    if matches!(def.stage, Some(Stage::Stage1 | Stage::Stage2))
+                    if !evolve_locked
+                        && matches!(def.stage, Some(Stage::Stage1 | Stage::Stage2))
                         && let Some(req_species) = def.evolves_from_species
                     {
                         for slot_idx in seat_slot_range(seat) {
@@ -310,7 +312,10 @@ impl MatchState {
         // 3. Retreat.
         let act = active_slot(seat);
         let act_slot = &self.board[act];
+        let poison_locked = (act_slot.special_conditions & COND_POISONED) != 0
+            && self.has_lasting_effect(EffectKind::PoisonedCantRetreat, seat, 0);
         if !self.has_lasting_effect(EffectKind::CantRetreat, seat, act_slot.incarnation)
+            && !poison_locked
             && (flags & SEAT_FLAG_RETREATED) == 0
             && act_slot.is_occupied()
             && (act_slot.special_conditions & (COND_ASLEEP | COND_PARALYZED)) == 0

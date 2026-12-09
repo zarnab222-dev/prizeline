@@ -329,6 +329,8 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                         | prizeline_core::EffectKind::ItemLock
                         | prizeline_core::EffectKind::AceSpecLock
                         | prizeline_core::EffectKind::ExtraPrizeOnActiveKoIfTera
+                        | prizeline_core::EffectKind::EvolveFromHandLock
+                        | prizeline_core::EffectKind::PoisonedCantRetreat
                 ) =>
             {
                 return Err(VerifyError::InvalidSeatLock { pc });
@@ -423,6 +425,7 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                             CardFilter::Pred(_) | CardFilter::AnyEnergy
                                 | CardFilter::BasicEnergy
                                 | CardFilter::BasicEnergyOfElement(_)
+                                | CardFilter::BasicEnergyOfEitherElement(..)
                                 | CardFilter::SpecialEnergy
                                 | CardFilter::EnergyProviding(_)
                         ) {
@@ -436,9 +439,21 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                 if max == 0 || min > max {
                     return Err(VerifyError::InvalidPickBounds { pc, min, max });
                 }
-                if !matches!(filter, CardFilter::Pred(_) | CardFilter::AnyEnergy | CardFilter::BasicEnergy |
-                    CardFilter::BasicEnergyOfElement(_) | CardFilter::SpecialEnergy | CardFilter::EnergyProviding(_)) {
-                    return Err(VerifyError::IncompatibleFilterForDest { pc, filter, dest: PickDest::AttachToHost });
+                if !matches!(
+                    filter,
+                    CardFilter::Pred(_)
+                        | CardFilter::AnyEnergy
+                        | CardFilter::BasicEnergy
+                        | CardFilter::BasicEnergyOfElement(_)
+                        | CardFilter::BasicEnergyOfEitherElement(..)
+                        | CardFilter::SpecialEnergy
+                        | CardFilter::EnergyProviding(_)
+                ) {
+                    return Err(VerifyError::IncompatibleFilterForDest {
+                        pc,
+                        filter,
+                        dest: PickDest::AttachToHost,
+                    });
                 }
             }
             Instr::HealBoardFiltered { amount: 0, .. } => return Err(VerifyError::NonPositiveCount { pc, op: "HealBoardFiltered" }),
@@ -459,6 +474,7 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                     CardFilter::Pred(_) | CardFilter::AnyEnergy
                         | CardFilter::BasicEnergy
                         | CardFilter::BasicEnergyOfElement(_)
+                        | CardFilter::BasicEnergyOfEitherElement(..)
                         | CardFilter::SpecialEnergy
                         | CardFilter::EnergyProviding(_)
                 ) {
@@ -494,6 +510,7 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                     CardFilter::Pred(_) | CardFilter::AnyEnergy
                         | CardFilter::BasicEnergy
                         | CardFilter::BasicEnergyOfElement(_)
+                        | CardFilter::BasicEnergyOfEitherElement(..)
                         | CardFilter::SpecialEnergy
                         | CardFilter::EnergyProviding(_)
                 ) {
@@ -803,6 +820,7 @@ fn hidden_zone_read_by_condition(cond: Condition) -> Option<PickZone> {
         | Condition::DeckNonEmpty(_)
         | Condition::OppActiveHasRuleBox
         | Condition::StadiumInPlay
+        | Condition::StadiumMatches(_)
         | Condition::HostHasSpecialCondition
         | Condition::LastCountAtLeast(_)
         | Condition::BoardCountAtLeast { .. }
@@ -842,7 +860,14 @@ fn filter_fits_dest(filter: CardFilter, dest: PickDest) -> bool {
         | PickDest::AttachToSelectedSlot
         | PickDest::AttachToHost
         | PickDest::SplitHandAndAttach => {
-            matches!(filter, CardFilter::BasicEnergy | CardFilter::Pred(_) | CardFilter::AnyEnergy | CardFilter::BasicEnergyOfElement(_))
+            matches!(
+                filter,
+                CardFilter::BasicEnergy
+                    | CardFilter::Pred(_)
+                    | CardFilter::AnyEnergy
+                    | CardFilter::BasicEnergyOfElement(_)
+                    | CardFilter::BasicEnergyOfEitherElement(..)
+            )
         }
         PickDest::RevealInHand | PickDest::ActorHand
         | PickDest::ActorDeck
@@ -850,6 +875,12 @@ fn filter_fits_dest(filter: CardFilter, dest: PickDest) -> bool {
         | PickDest::ZoneOwnerDeckBottom
         | PickDest::ZoneOwnerDiscard
         | PickDest::ActorTopDeckOrdered => true,
+        PickDest::SwapSelectedSlotRoot => matches!(
+            filter,
+            CardFilter::Pred(_)
+                | CardFilter::BasicCreature { .. }
+                | CardFilter::BasicCreatureOfElement { .. }
+        ),
     }
 }
 

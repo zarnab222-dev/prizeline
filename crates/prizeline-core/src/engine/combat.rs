@@ -445,6 +445,23 @@ impl MatchState {
                     damage = damage.saturating_sub(amount);
                 }
             }
+            let board_reduction = seat_slot_range(slot_owner(target))
+                .flat_map(|s| {
+                    self.root_effects(spec, s, |p| {
+                        matches!(p, PassiveEffect::DamageReductionForOwnBoardFilter { .. })
+                    })
+                })
+                .filter_map(|p| match p {
+                    PassiveEffect::DamageReductionForOwnBoardFilter { filter, amount }
+                        if self.slot_matches_board_filter(spec, target, filter) =>
+                    {
+                        Some(amount)
+                    }
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(0);
+            damage = damage.saturating_sub(board_reduction);
             for p in self.stadium_effects(spec,target,|p|matches!(p,PassiveEffect::DamageReductionForElementStadium{..})) {
                 if let PassiveEffect::DamageReductionForElementStadium{element,amount}=p && defender.element==element {damage=damage.saturating_sub(amount);}
             }
@@ -608,6 +625,23 @@ impl MatchState {
         }
         if damage > 0 && is_active_slot(target) && slot_owner(source) != slot_owner(target) {
             self.capture_active_damaged_tool_triggers(spec, target, self.board[source].incarnation);
+        }
+        if damage > 0
+            && slot_owner(source) != slot_owner(target)
+            && self.board[source].is_occupied()
+        {
+            let target_inc = self.board[target].incarnation;
+            let counters: u16 = self.effects[..usize::from(self.header.effect_len)]
+                .iter()
+                .filter(|e| {
+                    e.kind == EffectKind::RetaliateCounters as u8
+                        && e.subject_incarnation == target_inc
+                })
+                .map(|e| e.param)
+                .sum();
+            if counters > 0 {
+                self.add_slot_damage(spec, source, 10 * counters);
+            }
         }
     }
 

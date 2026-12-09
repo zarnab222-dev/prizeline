@@ -1,14 +1,14 @@
 //! `TEF` — Temporal Forces: canonical printings, reprint aliases, and card authoring.
 
 use super::shared::*;
-use crate::author::{CardDraft, ability, attack, cost_c, pick, plain_attack, trigger};
+use crate::author::{CardDraft, ability, attack, cost_c, cost_p, pick, plain_attack, trigger};
 use crate::traits::TRAIT_FUTURE;
 use prizeline_core::RelSeat::Opponent;
 use prizeline_core::bytecode::{Comparison, DamageScale, HostLockKind, TopDeckRest};
 use prizeline_core::predicates::{CardPred, Predicates};
 use prizeline_core::spec::EnergyProvision;
 use prizeline_core::{
-    BoardFilter, CardFilter, Condition, Element, EnergyCost, MAX_BOARD_SLOTS, PassiveEffect,
+    BoardFilter, CardFilter, Condition, EffectKind, Element, EnergyCost, MAX_BOARD_SLOTS, PassiveEffect,
     PickDest, PickZone, RelSeat, Supertype, TriggerKind,
 };
 use prizeline_dsl::{
@@ -79,6 +79,31 @@ define_set! {
                 .apply_host_lock(HostLockKind::CantAttack, UNTIL_END_OF_NEXT_OWN_TURN);
         })?])
     };
+
+    "68" basic("Bronzor", Psychic, 80).cats(&[ActiveAttackDamage])
+        .verified("Basic Psychic, 80 HP, weak Darkness, resists Fighting, retreat 3. One Psychic deals 10, plus 30 more while the opposing Active is a Psychic creature. Equivalent printing: https://limitlesstcg.com/cards/TEF/170."),
+        reprints [("TEF", "170")]
+    => creature(Darkness, 3).resist(Fighting).attacks(vec![attack(cost_p(), 10, |b| {
+        b.if_else(
+            Condition::ActiveMatches { seat: Opponent, filter: BoardFilter::HasElement(Psychic) },
+            |b| {
+                b.deal_active_damage(40);
+            },
+            |b| {
+                b.deal_active_damage(10);
+            },
+        );
+    })?]);
+
+    "69" stage1("Bronzong", Psychic, 110).cats(&[ActiveAttackDamage, PlayRestrictionLock])
+        .verified("Stage 1 from Bronzor, 110 HP, weak Darkness, resists Fighting, retreat 3. One Psychic deals 30 and, during the opponent's next turn, bars them from playing creatures from hand to evolve (Items that put an evolution onto a creature and deck evolutions are not plays from hand to evolve). Psychic plus two Colorless deals 100.")
+    => creature(Darkness, 3).resist(Fighting).evolves("Bronzor").attacks(vec![
+        attack(cost_p(), 30, |b| {
+            b.deal_active_damage(30)
+                .add_seat_lock(EffectKind::EvolveFromHandLock, DURING_OPP_NEXT_TURN);
+        })?,
+        plain_attack(EnergyCost::single(Psychic, 1, 2), 100)?,
+    ]);
 
     "78" basic("Flutter Mane", Psychic, 90).traits(TRAIT_ANCIENT)
         .cats(&[PlayRestrictionLock, ActiveAttackDamage, PlaceDamageCounters])
@@ -340,6 +365,10 @@ define_set! {
         }
         b.bind_label(end);
     })?;
+
+    "156" stadium("Perilous Jungle").cats(&[PlaceDamageCounters, ContinuousStatModifier])
+        .verified("Stadium. During each Pokemon Checkup, every Poisoned creature in play (both players) that is not a Darkness creature takes 2 more damage counters from Poison.")
+    => passive(PassiveEffect::ExtraPoisonCheckupStadium { counters: 2, exempt: Darkness });
 
     "157" item("Prime Catcher").ace_spec().cats(&[SwitchActive])
         .draft_src("https://limitlesstcg.com/cards/TEF/157", "The user selects the opposing replacement first. After that switch, replace the friendly Active if there is a Bench."),

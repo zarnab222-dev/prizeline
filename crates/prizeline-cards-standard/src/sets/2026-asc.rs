@@ -1,14 +1,16 @@
 //! `ASC` — Ascended Heroes: canonical printings, reprint aliases, and card authoring.
 
 use super::shared::*;
-use crate::author::{AbilityDraft, CardDraft, ability, attack, cost_c, pick, plain_attack, prog};
+use crate::author::{
+    AbilityDraft, CardDraft, ability, attack, cost_c, pick, plain_attack, prog, trigger,
+};
 use crate::traits::{TRAIT_HOP, TRAIT_TEAM_ROCKET};
 use prizeline_core::RelSeat::{Actor, Opponent};
-use prizeline_core::bytecode::{DamageScale, HostLockKind, SlotTarget};
+use prizeline_core::bytecode::{AttackerAction, DamageScale, HostLockKind, SlotTarget};
 use prizeline_core::spec::{CostScope, EnergyProvision};
 use prizeline_core::{
-    BoardFilter, COND_ASLEEP, COND_PARALYZED, CardFilter, Condition, EffectKind, Element,
-    EnergyCost, PassiveEffect, PickDest, PickZone, RelSeat,
+    BoardFilter, COND_ASLEEP, COND_BURNED, COND_PARALYZED, CardFilter, Condition, EffectKind,
+    Element, EnergyCost, PassiveEffect, PickDest, PickZone, RelSeat, TriggerKind,
 };
 use prizeline_dsl::ProgramBuilder;
 
@@ -70,6 +72,15 @@ define_set! {
             b.bench_snipe_filtered(280, BoardFilter::Any, false, 1)
                 .discard_host_energy_by_units(3);
         })?]);
+
+    "27" basic("Numel", Fire, 80).cats(&[ReactiveTrigger, ApplySpecialCondition, ActiveAttackDamage])
+        .verified("Basic Fire, 80 HP, weak Water, retreat 3. Ability: whenever this creature is in the Active Spot and is damaged by an attack from an opposing creature (even if Knocked Out), the attacking creature is now Burned (only while it is still Active). Fire plus Colorless deals 20. Equivalent printing: https://limitlesstcg.com/cards/ASC/223."),
+        reprints [("ASC", "223")]
+    => creature(Water, 3)
+        .trigger(trigger(TriggerKind::OnActiveDamagedByOppAttack, false, None, |b| {
+            b.act_on_attacker(AttackerAction::ApplyCondition(COND_BURNED));
+        })?)
+        .attacks(vec![plain_attack(EnergyCost::single(Fire, 1, 1), 20)?]);
 
     "39" basic("Psyduck", Water, 70).cats(&[PlayRestrictionLock, ActiveAttackDamage])
         .draft("Suppress self-knockout abilities on both sides of the field."),

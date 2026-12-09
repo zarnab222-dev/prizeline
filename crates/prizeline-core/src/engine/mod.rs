@@ -11,7 +11,8 @@ use crate::spec::{
     Supertype, TrainerKind,
 };
 use crate::state::{
-    COND_ASLEEP, COND_BURNED, COND_CONFUSED, COND_PARALYZED, COND_POISONED, ChanceKind, Effect16,
+    COND_ASLEEP, COND_BURNED, COND_CONFUSED, COND_PARALYZED, COND_POISON_HEAVY, COND_POISONED,
+    ChanceKind, Effect16, HEAVY_POISON_COUNTERS,
     EffectKind, Frame32, MatchState, NONE_U8, PUB_EVENT_MULLIGAN_REVEAL, PUB_EVENT_SEARCH_REVEAL,
     Phase, PromptKind, REVEAL_P0, REVEAL_P1, REVEAL_PUBLIC, SEAT_FLAG_ENERGY_ATTACHED,
     SEAT_FLAG_KO_BY_OPP_THIS_TURN, SEAT_FLAG_KO_DURING_OPP_LAST_TURN, SEAT_FLAG_RETREATED,
@@ -301,6 +302,7 @@ pub(crate) fn encode_filter(filter: CardFilter) -> (u8, u32) {
         CardFilter::BasicEnergy => (12, 0),
         CardFilter::AnyEnergy => (13, 0),
         CardFilter::BasicEnergyOfElement(elem) => (14, elem as u32),
+        CardFilter::BasicEnergyOfEitherElement(a, b) => (44, a as u32 | (b as u32) << 8),
         CardFilter::BasicCreatureOrBasicEnergyOfElement(elem) => (15, elem as u32),
         CardFilter::RuleBoxCreature => (16, 0),
         CardFilter::Tool => (17, 0),
@@ -387,6 +389,7 @@ pub(crate) fn decode_filter(tag: u8, param: u32) -> CardFilter {
         39 => CardFilter::CreatureWithTrait(param),
         40 => CardFilter::SupporterWithTrait(param),
         41 => CardFilter::SupporterOrStadium,
+        44 => CardFilter::BasicEnergyOfEitherElement(element_of(param & 0xff), element_of(param >> 8)),
         42 => CardFilter::BasicCreatureMaxHpOfElement { element: element_of(param & 0xff), max_hp: (param >> 8) as u16 },
         _ => CardFilter::Any,
     }

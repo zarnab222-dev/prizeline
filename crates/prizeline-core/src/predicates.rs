@@ -121,7 +121,7 @@ impl Predicates {
                 p.supertype_mask == 1 << Supertype::Energy as u8
             }
             PickDest::ActorBenchAnyStage => creatures,
-            PickDest::ActorBench | PickDest::ZoneOwnerBench => {
+            PickDest::ActorBench | PickDest::ZoneOwnerBench | PickDest::SwapSelectedSlotRoot => {
                 creatures && p.stage_mask == 1 << Stage::Basic as u8
             }
             _ => true,

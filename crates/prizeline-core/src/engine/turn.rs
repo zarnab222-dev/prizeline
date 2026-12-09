@@ -281,7 +281,26 @@ impl MatchState {
                                 PassiveEffect::ExtraPoisonCheckupWhileActive { counters } => u16::from(counters),
                                 _ => 0,
                             }).sum();
-                            self.add_slot_damage(spec, slot, 10 * (1 + extra));
+                            let element = spec.def_of(CardId(self.board[slot].root_card)).element;
+                            let stadium: u16 = self
+                                .stadium_effects(spec, slot, |p| {
+                                    matches!(p, PassiveEffect::ExtraPoisonCheckupStadium { .. })
+                                })
+                                .map(|p| match p {
+                                    PassiveEffect::ExtraPoisonCheckupStadium {
+                                        counters,
+                                        exempt,
+                                    } if element != exempt => u16::from(counters),
+                                    _ => 0,
+                                })
+                                .sum();
+                            let base =
+                                if self.board[slot].special_conditions & COND_POISON_HEAVY != 0 {
+                                    HEAVY_POISON_COUNTERS
+                                } else {
+                                    1
+                                };
+                            self.add_slot_damage(spec, slot, 10 * (base + extra + stadium));
                         }
                     }
                     self.header.checkup_stage = 1;

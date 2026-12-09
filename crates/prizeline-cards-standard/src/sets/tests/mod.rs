@@ -1,6 +1,7 @@
 //! Card behavior tests grouped by deck archetype. A card's definition lives in
 //! `sets/<set>.rs`; these suites exercise interactions across printings and sets.
 
+mod arceus_ladder;
 mod darkness;
 mod decklists;
 mod dragon_colorless;

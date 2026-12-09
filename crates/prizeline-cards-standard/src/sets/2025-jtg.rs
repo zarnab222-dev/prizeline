@@ -51,6 +51,34 @@ define_set! {
                 .apply_host_lock(HostLockKind::CantAttack, 3);
         })?]);
 
+    "26" basic("N's Darumaka", Fire, 80).traits(TRAIT_N).cats(&[ActiveAttackDamage])
+        .verified("Basic Fire N's creature, 80 HP, weak Water, retreat 2. Two Colorless deal 20. Two Fire plus Colorless deal 50. Equivalent printing: https://limitlesstcg.com/cards/ASC/32."),
+        reprints [("ASC", "32")]
+    => creature(Water, 2).attacks(vec![
+        plain_attack(cost_c(2), 20)?,
+        plain_attack(EnergyCost::single(Fire, 2, 1), 50)?,
+    ]);
+
+    "27" stage1("N's Darmanitan", Fire, 140).traits(TRAIT_N)
+        .cats(&[ActiveAttackDamage, BenchSnipeDamage, EnergyRemoval])
+        .verified("Stage 1 Fire N's creature from N's Darumaka, 140 HP, weak Water, retreat 3. Two Colorless deal 30 per Basic Energy card in the opponent's discard pile. Two Fire plus Colorless deal 90, discard every Energy from the attacker, and deal 90 to one opposing Benched creature (no Weakness or Resistance on the Bench). Equivalent printings: https://limitlesstcg.com/cards/SVP/181, https://limitlesstcg.com/cards/ASC/33."),
+        reprints [("ASC", "33"), ("SVP", "181")]
+    => creature(Water, 3).evolves("N's Darumaka").attacks(vec![
+        attack(cost_c(2), 0, |b| {
+            b.deal_scaled_damage(
+                0,
+                30,
+                DamageScale::ZoneCount(Opponent, PickZone::Discard, CardFilter::BasicEnergy),
+                false,
+            );
+        })?,
+        attack(EnergyCost::single(Fire, 2, 1), 90, |b| {
+            b.deal_active_damage(90)
+                .move_host_energy(0, u8::MAX, CardFilter::AnyEnergy, false, false)
+                .bench_snipe_filtered(90, BoardFilter::BenchOnly, false, 1);
+        })?,
+    ]);
+
     "31" basic("Volcanion ex", Fire, 220).ex().cats(&[ApplySpecialCondition, ActiveAttackDamage])
         .verified("Each Active copy can burn the defender once per turn. Its attack hits for 160 before transferring one of its Energy to its owner's Bench.")
     => creature(Water, 3)

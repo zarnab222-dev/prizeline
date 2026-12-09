@@ -51,6 +51,8 @@ pub mod traits {
     pub const TRAIT_STEVEN: u32 = 1 << 12;
     pub const TRAIT_CYNTHIA: u32 = 1 << 13;
     pub const TRAIT_FESTIVAL: u32 = 1 << 14;
+    /// Printed name contains "Legendary" (pinned by `legendary_trait_tracks_printed_names`).
+    pub const TRAIT_LEGENDARY: u32 = 1 << 15;
 }
 
 pub use decklist::{

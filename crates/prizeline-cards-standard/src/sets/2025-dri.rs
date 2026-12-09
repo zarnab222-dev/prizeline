@@ -335,6 +335,21 @@ define_set! {
         )?])
     };
 
+    "82" basic("Team Rocket's Wobbuffet", Psychic, 110).traits(TRAIT_TEAM_ROCKET)
+        .cats(&[MoveDamageCounters, ActiveAttackDamage])
+        .verified("Basic Psychic Team Rocket's creature, 110 HP, weak Darkness, resists Fighting, retreat 2. Psychic plus Colorless moves every damage counter from one chosen friendly Benched Team Rocket's creature to the opposing Active (moving counters is not damage; counter-movement locks and the defender's attack-effect shields stop it). Psychic plus two Colorless deal 70. Equivalent printing: https://limitlesstcg.com/cards/SVP/203."),
+        reprints [("SVP", "203")]
+    => creature(Darkness, 2).resist(Fighting).attacks(vec![
+        attack(EnergyCost::single(Psychic, 1, 1), 0, |b| {
+            let rockets = BoardFilter::BenchWithTrait(TRAIT_TEAM_ROCKET);
+            b.when(Condition::HasBoardMatching { seat: Actor, filter: rockets }, |b| {
+                b.choose_board_slot(Actor, rockets)
+                    .slot_op(SlotTarget::Selected, SlotAction::MoveAllCountersToOppActive);
+            });
+        })?,
+        plain_attack(EnergyCost::single(Psychic, 1, 2), 70)?,
+    ]);
+
     "85" basic("Team Rocket's Chingling", Psychic, 30).traits(TRAIT_TEAM_ROCKET)
         .cats(&[OpponentHandRevealDiscard])
         .verified("Basic Team Rocket Psychic 30 HP. Zero-cost attack: one uniformly random card from the opponent's hand goes to their discard pile. Weak Darkness, resists Fighting, free retreat.")

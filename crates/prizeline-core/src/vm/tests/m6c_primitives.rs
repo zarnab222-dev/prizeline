@@ -350,7 +350,7 @@ fn m7a_admission_opcodes_53_to_59_and_validation() {
     ids.sort_unstable();
     ids.dedup();
     assert_eq!(ids, (53..60).collect::<Vec<u8>>());
-    assert_eq!(Instr::OPCODE_COUNT, 100);
+    assert_eq!(Instr::OPCODE_COUNT, 101);
     assert!(try_expansion_spec(new_ops.to_vec()).is_ok());
 
     for bad in [
