@@ -155,10 +155,6 @@ impl ProgramRegistry {
         self.card_op_masks.len()
     }
 
-    pub fn get(&self, id: ProgramId) -> Option<&CompiledProgram> {
-        self.programs.get(id.0 as usize)
-    }
-
     pub fn programs(&self) -> &[CompiledProgram] {
         &self.programs
     }

@@ -22,7 +22,7 @@ all unmeasured targets below are **engineering predictions / proposed gates**, n
 - `prizeline-env` (`VecEnvPool`, `ObsPacker`, `SearchPool`, `#![forbid(unsafe_code)]`) and Miri-checked `prizeline-ffi` C ABI.
 - `1M`-game CPU fuzz soaks with conservation and two-seat noninterference checks.
 - frequency-weighted Standard expansion toward full competitive tournament pool coverage (tracking opcode saturation and complete-decklist playability).
-- remaining for v0.2: complete the 2026 Standard pool, add CI + `loom`/`shuttle` concurrency checks, and benchmark in-process Rust CPU opponent inference.
+- remaining for v0.2: `loom`/`shuttle` concurrency checks and in-process Rust CPU opponent inference benchmarks.
 
 ### v0.3 — exact solver, belief tracking, and search ladder (planned)
 - game-agnostic `infoset` crate: Kuhn/Leduc validation, micro-set Gambit `.efg` export cross-checked against OpenSpiel (`1e-9`), tabular CFR+/DCFR (`NashConv <= 1e-4`), multi-turn `df-pn` puzzle solver.

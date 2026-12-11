@@ -128,11 +128,6 @@ impl Rational {
     pub fn avg_two(a: Self, b: Self) -> Self {
         checked_mean(&[a, b]).expect("reduced mean exceeds u128")
     }
-
-    /// Lossy conversion for display and logging only.
-    pub fn to_f64(self) -> f64 {
-        self.num as f64 / self.den as f64
-    }
 }
 
 // Little-endian base-2^32 limbs for the rare case where an intermediate

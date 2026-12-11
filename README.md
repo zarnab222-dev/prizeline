@@ -104,7 +104,7 @@ flowchart TD
 | [`prizeline-core`](crates/prizeline-core) | `MatchState`, rules kernel (`advance`, `legal_actions`, `apply_action`, `apply_chance`), bytecode VM, `PlayerView`, replay/rewind, exact puzzle solver | no |
 | [`prizeline-dsl`](crates/prizeline-dsl) | `ProgramBuilder`, static admission verifier, `ProgramRegistry` + opcode saturation, IR text renderer | no |
 | [`prizeline-cards-micro`](crates/prizeline-cards-micro) | synthetic card set, slow independent reference oracle, `10` tactical puzzles | no |
-| [`prizeline-cards-standard`](crates/prizeline-cards-standard) | Standard registry (`458` definitions, `856` printings across `sets/YYYY-<code>.rs`), Limitless/PTCGL decklist parser & validator, `12` Worlds 2026 tactical puzzles, IP firewall & workspace policy | **yes, only here** |
+| [`prizeline-cards-standard`](crates/prizeline-cards-standard) | Standard registry (`sets/YYYY-<code>.rs`; live counts via `coverage`), Limitless/PTCGL decklist parser & validator, `12` Worlds 2026 tactical puzzles, IP firewall & workspace policy | **yes, only here** |
 | [`prizeline-env`](crates/prizeline-env) | `VecEnvPool`, `ObsPacker`, `SearchPool`, action adapters (`#![forbid(unsafe_code)]`) | no |
 | [`prizeline-ffi`](crates/prizeline-ffi) | `extern "C"` handles for registry, vectorized pool, and search pool | no |
 | [`prizeline-cli`](crates/prizeline-cli) | `soak`, `bench-env`, `bench-search`, `coverage`, `export-catalog` | no |
