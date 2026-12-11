@@ -1262,6 +1262,7 @@ fn encode_decision<K: CellSink>(
     w.sink.begin(schema, &counts);
 
     // F2.
+    let retreat_costs = st.effective_retreat_costs(spec);
     for (i, &slot) in bodies.iter().enumerate() {
         let body = body_at(vis, slot);
         let owner_seat = prizeline_core::state::slot_owner(slot);
@@ -1341,7 +1342,7 @@ fn encode_decision<K: CellSink>(
         // Total includes the trailing any-element (wildcard) entry.
         let total: i32 = pool.iter().map(|&u| i32::from(u)).sum();
         w.set_i32(i, S::F2EnergyTotal, total);
-        w.set_i32(i, S::F2RetreatCost, i32::from(st.effective_retreat_cost(spec, slot)));
+        w.set_i32(i, S::F2RetreatCost, i32::from(retreat_costs[slot]));
         w.set_i32(i, S::F2PrizeValue, i32::from(meta.prize_value));
         w.set_i32(
             i,

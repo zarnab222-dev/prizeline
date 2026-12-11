@@ -829,6 +829,32 @@ fn shield_and_boost_damage_order_and_energy_reaction() {
 }
 
 #[test]
+fn batched_retreat_costs_match_per_slot_for_board_root_grants_by_source_seat() {
+    let mut spec = expansion_spec(vec![]);
+    let mut st = ready_main_state(&spec, 3);
+    let (p0, p1) = (active_slot(Seat::P0), active_slot(Seat::P1));
+    let src = CardId(st.board[p1].root_card);
+    // Only P1's root is a public grant source.
+    let p0_root = st.board[p0].root_card as usize;
+    st.cards[p0_root].reveal_mask &= !crate::state::REVEAL_PUBLIC;
+    for def in [spec.def_id_of(CardId(st.board[p0].root_card)), spec.def_id_of(src)] {
+        spec.card_defs[def.0 as usize].retreat_cost = 2;
+    }
+    let def = spec.def_id_of(src).0 as usize;
+    for (both_players, p0_cost) in [(false, 2), (true, 0)] {
+        spec.card_defs[def].passive = PassiveEffect::ZeroRetreatForBoardFilter {
+            filter: BoardFilter::Any,
+            both_players,
+        };
+        let batched = st.effective_retreat_costs(&spec);
+        for (slot, &cost) in batched.iter().enumerate() {
+            assert_eq!(cost, st.effective_retreat_cost(&spec, slot), "slot {slot}");
+        }
+        assert_eq!((batched[p0], batched[p1]), (p0_cost, 0), "both_players {both_players}");
+    }
+}
+
+#[test]
 fn attached_hp_retreat_and_stadium_condition_continuous_effects() {
     let mut spec = expansion_spec(vec![]);
     let seat = Seat::P0;

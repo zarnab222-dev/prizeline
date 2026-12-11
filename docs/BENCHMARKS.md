@@ -168,6 +168,14 @@ receipts for the counts quoted in `README.md`. correctness and inventory only; t
 - **protocol:** `bench-env --windows 10 --flush-llc-mb 64 --vs` cross-binary, `1.5 s`/segment, `seed=202602`, golden `trace_hash b391848274b105f7` every window; rows `1T g=1 split`, `8T g=1 split`, `8T g=2 fused` (masked), plus `bench-search batch=128 1T` digest `5229ed3a70eb3c04` as a no-regression row.
 - **parity:** batched cost equals `effective_retreat_cost` for all 18 slots at every decision of 100 random Worlds 2026 games (grant-active slots counted `> 0`), `parity_prereg`, full workspace tests, clippy.
 - **retain / prune:** keep only if the `1T` row's 95% bootstrap CI lower bound `> 1.00×` and no row's CI upper bound `< 1.00×`; predicted (**prediction**) `~1.05–1.15×` on `1T` by Amdahl (`~15–20%` of tick time, `~85%` removed). otherwise revert.
+- **result (2026-12-11, `36d187b` vs this slice, **measurement**):** AMD Ryzen 7 5800X (8C/16T, shared with concurrent sprint agents), Windows 11 Pro N `10.0.26300`, `rustc 1.100.1`, `--release`, `seed=202602`, masked, `slots=256`. cross-process paired driver (1 warmup + 10 windows, randomized order seed `20261211`, `1.5 s`/segment, no LLC scrub, 2,000-resample bootstrap); `trace_hash b391848274b105f7` on both binaries in `60/60` segments.
+  - `1T g=1 split`: `37,489` -> `41,792` dec/s, gmean **`1.115×`** `[1.084, 1.147]` (gate row: **pass**).
+  - `8T g=1 split`: `205,179` -> `220,406` dec/s, `1.069×` `[0.994, 1.151]` (no regression).
+  - `8T g=2 fused`: `244,481` -> `265,331` dec/s, `1.085×` `[1.054, 1.120]`.
+  - proxy: board-scan `root_effects` calls fall from `18` per body to `18` per decision by construction; not counted at runtime.
+  - parity: `effective_retreat_costs == effective_retreat_cost` on `342,036` slot checks (100 Worlds games) and on a scripted root-grant state; mutations (dropped grants, wrong source seat) fail the scripted test, and random Worlds play never reaches a root grant. workspace `1,082` passed / `0` failed, `parity_prereg 4/4`, clippy `0`.
+  - deviations: windows were `8 AB / 2 BA`, not balanced; no in-binary LLC scrub; the `bench-search` row was **not run**.
+  - **verdict: retain.**
 
 ---
 

@@ -190,6 +190,7 @@ fn worlds_2026_finals_100_random_games_invariants_and_noninterference() {
     let mut abilities_used = 0usize;
     let mut attacks = 0usize;
     let mut winners: BTreeMap<String, usize> = BTreeMap::new();
+    let mut retreat_checks = 0usize;
 
     for episode in 0u64..100 {
         let first = if episode.is_multiple_of(2) {
@@ -236,6 +237,14 @@ fn worlds_2026_finals_100_random_games_invariants_and_noninterference() {
                 }
                 StepOutcome::Decision { .. } => {
                     decisions += 1;
+                    for (slot, &cost) in st.effective_retreat_costs(&spec).iter().enumerate() {
+                        assert_eq!(
+                            cost,
+                            st.effective_retreat_cost(&spec, slot),
+                            "batched retreat cost ep {episode} step {steps} slot {slot}"
+                        );
+                        retreat_checks += 1;
+                    }
                     let legal = st.legal_actions(&spec);
                     assert!(
                         !legal.is_empty(),
@@ -272,6 +281,7 @@ fn worlds_2026_finals_100_random_games_invariants_and_noninterference() {
         trainers_played.len()
     );
     assert_eq!(completed, 100);
+    assert_eq!(retreat_checks, decisions * prizeline_core::MAX_BOARD_SLOTS);
     assert!(decisions > 5_000);
     assert!(chances > 500);
     assert!(attacks > 100);
