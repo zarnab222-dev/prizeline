@@ -485,17 +485,29 @@ impl MatchState {
             return 0;
         }
         let root_def = spec.def_of(CardId(self.board[slot].root_card));
-        // Each scan includes only the effect it consumes, so unrelated roots skip the
-        // ability-lock resolution `host_passives` would run.
-        if (self
-            .host_effects(spec, slot, |p| p == PassiveEffect::ZeroRetreatIfNoEnergy)
-            .next()
-            .is_some()
-            && !self.slot_has_attached_energy(spec, slot, false))
+        let owner = slot_owner(slot);
+        // One pass over `slot`'s own host effects collects every modifier it carries.
+        // Every query here is `&self`-pure, so evaluation order cannot change the result.
+        let own = |p| {
+            matches!(
+                p,
+                PassiveEffect::ZeroRetreatIfNoEnergy
+                    | PassiveEffect::RetreatCostIncreaseWhileActive { both_actives: true, .. }
+                    | PassiveEffect::RetreatCostReduction { .. }
+            )
+        };
+        let (mut free_if_no_energy, mut own_increase, mut reduction) = (false, 0u32, 0u32);
+        for p in self.host_effects(spec, slot, own) {
+            match p {
+                PassiveEffect::ZeroRetreatIfNoEnergy => free_if_no_energy = true,
+                PassiveEffect::RetreatCostIncreaseWhileActive { amount, .. } => own_increase += u32::from(amount),
+                PassiveEffect::RetreatCostReduction { amount } => reduction += u32::from(amount),
+                _ => {}
+            }
+        }
+        if (free_if_no_energy && !self.slot_has_attached_energy(spec, slot, false))
             || self.attachments(slot).any(|c| spec.def_of(c).energy_provision == EnergyProvision::ElementFreeRetreat(root_def.element))
         { return 0; }
-        let mut cost = root_def.retreat_cost;
-        let owner = slot_owner(slot);
         let grants_free = |passive, source_seat| {
             matches!(passive, PassiveEffect::ZeroRetreatForBoardFilter { filter, both_players }
             if (source_seat == owner || both_players) && self.slot_matches_board_filter(spec, slot, filter))
@@ -507,6 +519,10 @@ impl MatchState {
         {
             return 0;
         }
+        // Saturating `u8` additions commute, as do the subtractions applied after them,
+        // so adding (subtracting) each pass's clamped sum is exact.
+        let clamp = |n: u32| u8::try_from(n).unwrap_or(u8::MAX);
+        let mut cost = root_def.retreat_cost;
         if is_active_slot(slot) {
             for source in seat_slot_range(owner.opponent()) {
                 if self.root_is_concealed(source) {continue;}
@@ -514,31 +530,22 @@ impl MatchState {
                     if let PassiveEffect::IncreaseOppActiveRetreatWhileInPlay{amount}=effect {cost=cost.saturating_add(amount);}
                 }
             }
-            for seat in [Seat::P0, Seat::P1] {
-                let source = active_slot(seat);
-                if !self.board[source].is_occupied() || self.root_is_concealed(source) {
-                    continue;
-                }
+            // `slot` is its owner's Active, so its own `both_actives` increases came from
+            // the pass above; the opposing Active's increases always apply.
+            if !self.root_is_concealed(slot) {
+                cost = cost.saturating_add(clamp(own_increase));
+            }
+            let source = active_slot(owner.opponent());
+            if self.board[source].is_occupied() && !self.root_is_concealed(source) {
                 let increase = |p| matches!(p, PassiveEffect::RetreatCostIncreaseWhileActive { .. });
                 for passive in self.host_effects(spec, source, increase) {
-                    if let PassiveEffect::RetreatCostIncreaseWhileActive {
-                        amount,
-                        both_actives,
-                    } = passive
-                        && (both_actives || owner != seat)
-                    {
+                    if let PassiveEffect::RetreatCostIncreaseWhileActive { amount, .. } = passive {
                         cost = cost.saturating_add(amount);
                     }
                 }
             }
         }
-        let reduction = |p| matches!(p, PassiveEffect::RetreatCostReduction { .. });
-        for passive in self.host_effects(spec, slot, reduction) {
-            if let PassiveEffect::RetreatCostReduction { amount } = passive {
-                cost = cost.saturating_sub(amount);
-            }
-        }
-        cost
+        cost.saturating_sub(clamp(reduction))
     }
 }
 
