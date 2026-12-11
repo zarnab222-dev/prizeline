@@ -443,6 +443,44 @@ impl MatchState {
 
     /// Effective retreat cost of `slot`, accounting for Tool continuous modifiers.
     pub fn effective_retreat_cost(&self, spec: &MatchSpec, slot: usize) -> u8 {
+        self.retreat_cost_with(spec, slot, |grants_free| {
+            (0..self.board.len())
+                .filter(|&s| !self.root_is_concealed(s))
+                .any(|s| {
+                    self.root_effects(spec, s, is_zero_retreat_grant)
+                        .any(|p| grants_free(p, slot_owner(s)))
+                })
+        })
+    }
+
+    /// `effective_retreat_cost` of every board slot, scanning the board roots'
+    /// `ZeroRetreatForBoardFilter` grants once instead of once per slot.
+    pub fn effective_retreat_costs(&self, spec: &MatchSpec) -> [u8; MAX_BOARD_SLOTS] {
+        // At most two passives per root.
+        let mut grants = [(PassiveEffect::None, Seat::P0); 2 * MAX_BOARD_SLOTS];
+        let mut n = 0;
+        for s in (0..self.board.len()).filter(|&s| !self.root_is_concealed(s)) {
+            for p in self.root_effects(spec, s, is_zero_retreat_grant) {
+                grants[n] = (p, slot_owner(s));
+                n += 1;
+            }
+        }
+        let grants = &grants[..n];
+        std::array::from_fn(|slot| {
+            self.retreat_cost_with(spec, slot, |grants_free| {
+                grants.iter().any(|&(p, seat)| grants_free(p, seat))
+            })
+        })
+    }
+
+    /// Retreat cost of `slot`; `board_grants_free` reports whether any board
+    /// root's `ZeroRetreatForBoardFilter` grant (by its source seat) applies.
+    fn retreat_cost_with(
+        &self,
+        spec: &MatchSpec,
+        slot: usize,
+        board_grants_free: impl FnOnce(&dyn Fn(PassiveEffect, Seat) -> bool) -> bool,
+    ) -> u8 {
         if !self.board[slot].is_occupied() {
             return 0;
         }
@@ -462,16 +500,10 @@ impl MatchState {
             matches!(passive, PassiveEffect::ZeroRetreatForBoardFilter { filter, both_players }
             if (source_seat == owner || both_players) && self.slot_matches_board_filter(spec, slot, filter))
         };
-        let grants = |p| matches!(p, PassiveEffect::ZeroRetreatForBoardFilter { .. });
         if self
-            .stadium_effects(spec, slot, grants)
+            .stadium_effects(spec, slot, is_zero_retreat_grant)
             .any(|p| grants_free(p, Seat::from_u8(self.header.stadium_owner)))
-            || (0..self.board.len())
-                .filter(|&s| !self.root_is_concealed(s))
-                .any(|s| {
-                    self.root_effects(spec, s, grants)
-                        .any(|p| grants_free(p, slot_owner(s)))
-                })
+            || board_grants_free(&grants_free)
         {
             return 0;
         }
@@ -508,4 +540,8 @@ impl MatchState {
         }
         cost
     }
+}
+
+fn is_zero_retreat_grant(p: PassiveEffect) -> bool {
+    matches!(p, PassiveEffect::ZeroRetreatForBoardFilter { .. })
 }
