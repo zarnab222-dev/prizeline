@@ -15,6 +15,7 @@ mod provenance_promotions;
 mod psychic;
 mod rocket;
 mod special_energy;
+mod staple_trainer_promotions;
 mod stadiums_tools;
 mod stage2_regressions;
 mod supporters;
