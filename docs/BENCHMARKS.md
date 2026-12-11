@@ -191,6 +191,14 @@ receipts for the counts quoted in `README.md`. correctness and inventory only; t
   - **no-regression:** `bench-search --batch 128 --threads 1 --obs-mode masked --seconds 1.5` and `--threads 8`, `digest 5229ed3a70eb3c04`; `bench-env --slots 256 --threads 1 --groups 1 --api split --obs-mode masked --seconds 1.5`, `trace_hash b391848274b105f7`.
 - **parity (tests first):** `vm::tests::retreat_oracle` keeps the pre-fusion `effective_retreat_cost` verbatim as an oracle and compares it with `effective_retreat_cost` and `effective_retreat_costs` on all 18 slots of 4,000 randomized boards (retreat passives on roots and tools, `both_actives`, concealed roots, ability locks, Stadium tool shutdown and grants, `ElementFreeRetreat` energy, base costs and amounts up to `255`); the test fails if saturation, reduction, own-`both_actives`, or concealed-own-Active branches are never reached. also the existing per-game batched-vs-single checks, `parity_prereg`, full workspace tests, clippy `-D warnings`.
 - **retain / prune:** keep only if the target row's 95% CI lower bound `> 1.00×` and no row's CI upper bound `< 1.00×`; otherwise revert. predicted (**prediction**) `~1.03–1.07×` on soak (≈19% of time, ~30% of it removed), `~1.00–1.02×` on the bench-search and bench-env rows.
+- **result (2026-12-11, `09ff73a` vs `ef06663`, **measurement**):** AMD Ryzen 7 5800X (8C/16T, shared with a desktop game client at ~26% host load and concurrent agents), Windows 11 Pro N `10.0.26300`, `rustc 1.100.1 (20ddd0171 2026-11-25)`, `--release`. cross-binary driver as pre-registered: 1 warmup pair + 10 balanced windows (`5 AB / 5 BA`, `order_seed=20261211`), fresh process per segment, 64 MiB scrub before every segment, 2,000-resample percentile bootstrap. every segment (`22/22` per row) reproduced its golden.
+  - **target** `soak standard-all 20k 8T`: `2,537,041` -> `2,681,377` dec/s, gmean **`1.057×`** `[1.042, 1.073]`, `trace_xor 4c60c8dd1ddadf7f` (gate row: **pass**).
+  - `bench-search batch=128 1T masked`: `67,201` -> `70,669` ch/s, `1.052×` `[1.030, 1.075]`, `digest 5229ed3a70eb3c04`.
+  - `bench-search batch=128 8T masked`: `269,739` -> `280,930` ch/s, `1.041×` `[1.029, 1.052]`, `digest 5229ed3a70eb3c04`.
+  - `bench-env 1T g=1 split masked`: `63,703` -> `68,461` dec/s, `1.075×` `[1.062, 1.088]`, `trace_hash b391848274b105f7` (encode's own retreat-cost calls also go through the fused pass).
+  - parity: `retreat_oracle` passes and fails under all three mutations tried (dropped concealed-own guard, truncating sum, non-`both_actives` own increase); workspace `1,089` passed / `0` failed / `0` ignored; clippy `-D warnings` `0`.
+  - deviations: the driver is external Python (`--windows`/`--vs` in-binary mode compares flags, not binaries); the host was not idle.
+  - **verdict: retain.**
 
 ---
 
