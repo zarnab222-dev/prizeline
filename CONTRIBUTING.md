@@ -14,6 +14,6 @@ small, checkable PRs are easiest to review: one card, one rules fix with a faili
 - match local formatting; do not run `cargo fmt --all` on unrelated files.
 - any new observation path needs a noninterference test (`clone_with_permuted_hidden`) and a canary leak test.
 - benchmarks must follow [docs/BENCHMARKS.md](docs/BENCHMARKS.md) (measurement tag, pinned host/toolchain/commit/seed/command, multi-launch spread).
-- CI enforces `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (including `ip_firewall` and `workspace_policy`), `soak`, and Miri on `prizeline-ffi`.
+- run what [CI](.github/workflows/ci.yml) runs before opening a PR.
 
 contributions are dual-licensed under MIT OR Apache-2.0. report security or provenance issues privately via [SECURITY.md](SECURITY.md).

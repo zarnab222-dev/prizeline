@@ -9,8 +9,6 @@ pub mod registry;
 pub mod render;
 pub mod verify;
 
-use prizeline_core::Visibility;
-
 pub use builder::{BuildError, EffectStmt, Label, ProgramBuilder, compile_program};
 pub use registry::{OpSaturationBucket, OpSaturationReport, ProgramRegistry};
 pub use render::{render_board_filter, render_card_filter, render_condition, render_program_text};
@@ -125,44 +123,6 @@ pub enum EffectCategory {
     ReactiveTrigger,
     /// Special energy providing typed energy + on-attach effect.
     SpecialEnergyAttachTrigger,
-}
-
-/// Capability-checked IR opcode metadata (v0.1 scaffold; expanded in Stage 2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OpKind {
-    MoveCard,
-    DealAttackDamage,
-    PlaceDamageCounters,
-    MoveDamageCounters,
-    Draw,
-    Shuffle,
-    PutBottomDeck,
-    CoinFlip,
-    SwitchBoard,
-    ApplyCondition,
-    AddLastingEffect,
-    SearchDeck,
-    PeekTopDeck,
-    DiscardAttached,
-}
-
-impl OpKind {
-    pub const fn default_visibility(self) -> Visibility {
-        match self {
-            Self::MoveCard
-            | Self::DealAttackDamage
-            | Self::PlaceDamageCounters
-            | Self::MoveDamageCounters
-            | Self::Shuffle
-            | Self::PutBottomDeck
-            | Self::CoinFlip
-            | Self::SwitchBoard
-            | Self::ApplyCondition
-            | Self::AddLastingEffect
-            | Self::DiscardAttached => Visibility::Public,
-            Self::Draw | Self::SearchDeck | Self::PeekTopDeck => Visibility::Hidden,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -421,14 +381,6 @@ mod tests {
                 .is_err()
             );
         }
-    }
-
-    #[test]
-    fn draw_defaults_to_hidden_visibility() {
-        assert_eq!(OpKind::Draw.default_visibility(), Visibility::Hidden);
-        assert_eq!(OpKind::SearchDeck.default_visibility(), Visibility::Hidden);
-        assert_eq!(OpKind::PeekTopDeck.default_visibility(), Visibility::Hidden);
-        assert_eq!(OpKind::CoinFlip.default_visibility(), Visibility::Public);
     }
 
     #[test]

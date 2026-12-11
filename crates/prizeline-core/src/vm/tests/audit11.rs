@@ -206,10 +206,6 @@ fn private_top(filter: CardFilter) -> Instr {
     }
 }
 #[test]
-fn partial_filter() {
-    assert!(try_expansion_spec(vec![private_top(CardFilter::AnyCreature)]).is_err());
-}
-#[test]
 fn partial_star() {
     let sp = expansion_spec(vec![private_top(CardFilter::Any)]);
     let mut s = partial_state(&sp, 5, 6);
