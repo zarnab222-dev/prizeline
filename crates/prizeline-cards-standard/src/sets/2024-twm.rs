@@ -519,7 +519,7 @@ define_set! {
         })?]);
 
     "126" basic("Applin", Dragon, 40).cats(&[DeckSearchAndShuffle, ActiveAttackDamage])
-        .draft("Dragon printing: attack searching the deck for 1 Pokemon to hand, plus a vanilla 30-damage attack"),
+        .verified("Basic Dragon, 40 HP, no Weakness, retreat 1. One Colorless fetches any one creature from the deck, shown to the opponent, then the deck is randomized; Grass plus Fire pays for a plain 30."),
         reprints [("TWM", "185")]
     => no_weakness(1).attacks(vec![
         attack(cost_c(1), 0, |b| {
@@ -538,7 +538,7 @@ define_set! {
     ]);
 
     "128" basic("Dreepy", Dragon, 70).cats(&[ActiveAttackDamage])
-        .draft("Basic Dragon Pokemon; two vanilla attacks")
+        .verified("Basic Dragon, 70 HP, no Weakness, retreat 1. One Psychic pays for a plain 10; Fire plus Psychic pays for a plain 40.")
     => no_weakness(1).attacks(vec![
         plain_attack(cost_p(), 10)?,
         plain_attack(cost_rp(), 40)?,

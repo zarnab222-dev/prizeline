@@ -73,7 +73,7 @@ define_set! {
         )?]);
 
     "8" basic("Chikorita", Grass, 70).cats(&[ActiveAttackDamage])
-        .draft("Basic Grass Pokemon; one vanilla 20-damage attack"),
+        .verified("Basic Grass, 70 HP, weak Fire, retreat 1; one Grass pays for a plain 20-damage attack."),
         reprints [("MEP", "69")]
     => creature(Fire, 1).attacks(vec![plain_attack(EnergyCost::single(Grass, 1, 0), 20)?]);
 

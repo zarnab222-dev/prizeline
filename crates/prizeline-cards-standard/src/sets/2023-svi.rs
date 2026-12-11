@@ -12,7 +12,7 @@ define_set! {
     }
 
     "171" item("Energy Retrieval").cats(&[DiscardRecovery])
-        .draft("Recover up to 2 Basic Energy from discard pile to hand"),
+        .verified("Item moving one or two Basic Energy cards from the discard to hand; Special Energy never qualifies."),
         reprints [("CRI", "108"), ("CRZ", "127"), ("SSH", "160"), ("WHT", "82")]
     => trainer(|b| {
         b.precondition(Condition::HasZoneMatching {

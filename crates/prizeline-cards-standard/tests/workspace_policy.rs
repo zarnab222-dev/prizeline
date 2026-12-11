@@ -218,8 +218,8 @@ fn standard_registry_provenance_programs_and_aliases_are_valid() {
         .filter(|e| e.provenance.status != CardVerificationStatus::Verified)
         .count();
     assert!(
-        draft_count <= 99,
-        "new cards must be Verified; legacy Draft count must not exceed 99 (got {draft_count})"
+        draft_count <= 85,
+        "new cards must be Verified; legacy Draft count must not exceed 85 (got {draft_count})"
     );
 
     for entry in all {

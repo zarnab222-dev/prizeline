@@ -11,6 +11,7 @@ mod grass;
 mod items;
 mod lightning;
 mod metal;
+mod provenance_promotions;
 mod psychic;
 mod rocket;
 mod special_energy;

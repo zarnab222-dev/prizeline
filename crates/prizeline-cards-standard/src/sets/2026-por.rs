@@ -415,7 +415,7 @@ define_set! {
     })?;
 
     "81" item("Poké Pad").cats(&[DeckSearchAndShuffle])
-        .draft("Search deck for 1 non-Rule-Box Pokemon to hand and shuffle")
+        .verified("Item fetching one creature without a Rule Box from the deck, shown to the opponent, then the deck is randomized; ex creatures never qualify.")
     => trainer(|b| {
         b.precondition(Condition::DeckNonEmpty(Actor));
         pick(

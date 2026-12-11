@@ -673,7 +673,7 @@ define_set! {
     })?;
 
     "176" supporter("Team Rocket's Petrel").traits(TRAIT_TEAM_ROCKET).cats(&[DeckSearchAndShuffle])
-        .draft("Supporter: search deck for 1 Trainer, reveal, to hand, shuffle"),
+        .verified("Supporter fetching one Trainer of any kind from the deck, shown to the opponent, then the deck is randomized."),
         reprints [("ASC", "207"), ("DRI", "226")]
     => trainer(|b| {
         b.precondition(Condition::DeckNonEmpty(Actor));
