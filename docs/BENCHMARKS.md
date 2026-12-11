@@ -172,9 +172,10 @@ receipts for the counts quoted in `README.md`. correctness and inventory only; t
   - `1T g=1 split`: `37,489` -> `41,792` dec/s, gmean **`1.115×`** `[1.084, 1.147]` (gate row: **pass**).
   - `8T g=1 split`: `205,179` -> `220,406` dec/s, `1.069×` `[0.994, 1.151]` (no regression).
   - `8T g=2 fused`: `244,481` -> `265,331` dec/s, `1.085×` `[1.054, 1.120]`.
+  - `bench-search batch=128 1T depth=48` (balanced `5 AB / 5 BA`): `62,899` -> `68,119` ch/s, `1.094×` `[1.025, 1.201]`, median window `1.054×`; window `w2` is a host-noise outlier (A `41,116` ch/s, ratio `1.584×`); `digest 5229ed3a70eb3c04` in `20/20` segments (no regression).
   - proxy: board-scan `root_effects` calls fall from `18` per body to `18` per decision by construction; not counted at runtime.
   - parity: `effective_retreat_costs == effective_retreat_cost` on `342,036` slot checks (100 Worlds games) and on a scripted root-grant state; mutations (dropped grants, wrong source seat) fail the scripted test, and random Worlds play never reaches a root grant. workspace `1,082` passed / `0` failed, `parity_prereg 4/4`, clippy `0`.
-  - deviations: windows were `8 AB / 2 BA`, not balanced; no in-binary LLC scrub; the `bench-search` row was **not run**.
+  - deviations: `bench-env` windows were `8 AB / 2 BA`, not balanced; no in-binary LLC scrub.
   - **verdict: retain.**
 
 ---
