@@ -466,8 +466,8 @@ define_set! {
     })?;
 
     "114" supporter("Boss's Orders").cats(&[SwitchActive])
-        .draft("Caster chooses 1 opponent Benched Pokemon to switch with Active"),
-        reprints [("BRS", "132"), ("PAL", "172")]
+        .verified_src("https://limitlesstcg.com/cards/MEG/114; official-rulebook-2026-02", "Supporter, needs an opposing Bench: the player picks one opposing benched creature and it trades places with the opposing Active."),
+        reprints [("ASC", "183"), ("ASC", "256"), ("BRS", "132"), ("PAL", "172")]
     => trainer(|b| {
         b.precondition(Condition::HasBenchCreature(Opponent))
             .switch_active(Opponent);
@@ -634,7 +634,7 @@ define_set! {
     })?;
 
     "130" item("Switch").cats(&[SwitchActive])
-        .draft("Exchange the player's Active Pokemon with 1 of their Benched Pokemon"),
+        .verified_src("https://limitlesstcg.com/cards/MEG/130; official-rulebook-2026-02", "Item, needs an own Bench: the player's Active trades places with a benched creature of the player's choice; the opposing side is untouched."),
         reprints [("30C", "127"), ("CRZ", "144"), ("MEW", "206"), ("PFL", "123"), ("SSH", "183"), ("SVI", "194")]
     => trainer(|b| {
         b.precondition(Condition::HasBenchCreature(Actor))
@@ -642,8 +642,8 @@ define_set! {
     })?;
 
     "131" item("Ultra Ball").cats(&[DeckSearchAndShuffle])
-        .draft("Requires discarding 2 other hand cards; search deck for any 1 Pokemon"),
-        reprints [("PAF", "91"), ("SVI", "196")]
+        .verified_src("https://limitlesstcg.com/cards/MEG/131; official-rulebook-2026-02", "Item whose cost is discarding exactly two other hand cards; then up to one creature of any stage or rule box is revealed from the deck into hand and the deck is randomized."),
+        reprints [("30C", "128"), ("ASC", "213"), ("ASC", "264"), ("PAF", "91"), ("SVI", "196")]
     => trainer(|b| {
         b.preconditions([
             Condition::HasHandDiscardable(2),
