@@ -169,6 +169,7 @@ pub(crate) fn compile_cards_with(
         card_defs,
         programs: registry.into_programs(),
         card_text,
+        display_names: cards.iter().map(|entry| entry.canonical_name.to_owned()).collect(),
         op_saturation,
     })
 }

@@ -601,6 +601,11 @@ impl VecEnvPool {
         &self.shared.cfg
     }
 
+    /// The card pool this env was built from (presentation exports read display names).
+    pub fn cards(&self) -> &CardPool {
+        &self.shared.cards
+    }
+
     pub fn schema(&self) -> &SchemaDescriptor {
         &self.shared.schema.desc
     }

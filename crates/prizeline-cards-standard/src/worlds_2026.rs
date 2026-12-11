@@ -78,6 +78,8 @@ pub struct CompiledCardPool {
     pub programs: Vec<CompiledProgram>,
     /// Auto-rendered card text (from IR only), parallel to `card_defs`.
     pub card_text: Vec<String>,
+    /// Canonical display names, parallel to `card_defs`.
+    pub display_names: Vec<String>,
     /// Opcode-saturation telemetry in registry admission order.
     pub op_saturation: OpSaturationReport,
 }

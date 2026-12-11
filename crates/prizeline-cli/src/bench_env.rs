@@ -212,6 +212,7 @@ impl Driver {
             programs: spec.programs().to_vec(),
             predicates: spec.predicates,
             card_defs: spec.card_defs,
+            display_names: Vec::new(),
         };
         let schema = SchemaDescriptor::reference_v4();
         let widths = schema.array_widths;

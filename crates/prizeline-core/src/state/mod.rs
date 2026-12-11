@@ -696,6 +696,30 @@ pub enum InvariantError {
 }
 
 impl MatchState {
+    /// Public read-only ordered-card snapshot used by downstream presentation layers.
+    ///
+    /// This exposes only definition and external-printing identities that are already
+    /// represented by the existing view APIs; hidden-information policy is the caller's
+    /// responsibility.
+    pub fn ordered_pile_with_ext(
+        &self,
+        spec: &MatchSpec,
+        pile: usize,
+        deck_ext_ids: &[i32; MAX_CARDS],
+    ) -> Vec<(CardDefId, i32)> {
+        let mut out = Vec::with_capacity(self.piles[pile].len as usize);
+        let mut cur = self.piles[pile].head;
+        while cur != NONE_U8 {
+            let card = CardId(cur);
+            out.push((
+                spec.def_id_of(card),
+                deck_ext_ids[cur as usize],
+            ));
+            cur = self.cards[cur as usize].next;
+        }
+        out
+    }
+
     pub(crate) fn await_prompt(&mut self, chooser: Seat, prompt: PromptKind) {
         self.header.chooser = chooser as u8;
         self.header.prompt_kind = prompt as u8;

@@ -266,6 +266,7 @@ pub fn synthetic_card_pool() -> CardPool {
         format: FormatConfig::STANDARD_2026_02,
         card_defs: synthetic_card_defs(),
         programs: Vec::new(),
+        display_names: synthetic_card_defs().iter().map(|d| format!("Card {}", d.id.0)).collect(),
     }
 }
 

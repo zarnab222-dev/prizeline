@@ -91,12 +91,22 @@ pub struct CardPool {
     pub format: FormatConfig,
     pub card_defs: Vec<CardDef>,
     pub programs: Vec<CompiledProgram>,
+    /// Optional display labels for the dense definition order. This is consumed
+    /// only by presentation exports; it is deliberately not part of game state.
+    pub display_names: Vec<String>,
 }
 
 impl CardPool {
     /// Physical cards per match (`2 * deck_size_per_seat`).
     pub fn match_cards(&self) -> usize {
         2 * self.format.deck_size_per_seat as usize
+    }
+
+    pub fn display_name(&self, def: prizeline_core::CardDefId) -> &str {
+        self.display_names
+            .get(usize::from(def.0))
+            .map(String::as_str)
+            .unwrap_or("Card")
     }
 
     /// Build a `MatchSpec` from `[seat0 deck, seat1 deck]` definition ids.

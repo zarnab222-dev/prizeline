@@ -90,6 +90,7 @@ pub unsafe extern "C" fn prizeline_registry_create_standard(out: *mut *mut c_voi
                 card_defs: compiled.card_defs,
                 predicates:compiled.predicates,
                 programs: compiled.programs,
+                display_names: compiled.display_names,
             })?)
         })
     }
@@ -298,6 +299,8 @@ mod pool;
 pub use pool::*;
 mod search;
 pub use search::*;
+mod snapshot;
+pub use snapshot::prizeline_pool_snapshot_json;
 
 #[cfg(test)]
 mod layout_tests;

@@ -931,3 +931,352 @@ fn search_mark_revealed_hand_and_ability_group_mask() {
         assert_eq!(prizeline_registry_destroy(reg), 0);
     }
 }
+
+/// Minimal JSON value + parser for validating `prizeline_pool_snapshot_json` (std only).
+#[derive(Debug, Clone, PartialEq)]
+enum J {
+    Null,
+    Bool(bool),
+    Num(f64),
+    Str(String),
+    Arr(Vec<J>),
+    Obj(Vec<(String, J)>),
+}
+impl J {
+    fn get(&self, k: &str) -> &J {
+        match self {
+            J::Obj(m) => &m.iter().find(|(key, _)| key == k).unwrap_or_else(|| panic!("missing key {k}")).1,
+            _ => panic!("not an object looking up {k}"),
+        }
+    }
+    fn keys(&self) -> Vec<&str> {
+        match self {
+            J::Obj(m) => m.iter().map(|(k, _)| k.as_str()).collect(),
+            _ => panic!("not an object"),
+        }
+    }
+    fn arr(&self) -> &[J] {
+        match self {
+            J::Arr(v) => v,
+            _ => panic!("not an array: {self:?}"),
+        }
+    }
+    fn num(&self) -> f64 {
+        match self {
+            J::Num(n) => *n,
+            _ => panic!("not a number: {self:?}"),
+        }
+    }
+    fn str(&self) -> &str {
+        match self {
+            J::Str(s) => s,
+            _ => panic!("not a string: {self:?}"),
+        }
+    }
+}
+fn parse_json(s: &str) -> J {
+    fn ws(b: &[u8], i: &mut usize) {
+        while *i < b.len() && b[*i].is_ascii_whitespace() {
+            *i += 1;
+        }
+    }
+    fn string(s: &str, i: &mut usize) -> String {
+        let b = s.as_bytes();
+        assert_eq!(b[*i], b'"');
+        *i += 1;
+        let mut out = String::new();
+        loop {
+            let c = s[*i..].chars().next().expect("unterminated string");
+            *i += c.len_utf8();
+            match c {
+                '"' => return out,
+                '\\' => {
+                    let e = b[*i];
+                    *i += 1;
+                    match e {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'b' => out.push('\u{8}'),
+                        b'f' => out.push('\u{c}'),
+                        b'u' => {
+                            let code = u32::from_str_radix(&s[*i..*i + 4], 16).expect("bad \\u escape");
+                            *i += 4;
+                            out.push(char::from_u32(code).expect("surrogates unsupported"));
+                        }
+                        _ => panic!("bad escape"),
+                    }
+                }
+                c => {
+                    assert!(u32::from(c) >= 0x20, "raw control char in string");
+                    out.push(c);
+                }
+            }
+        }
+    }
+    fn value(s: &str, i: &mut usize) -> J {
+        let b = s.as_bytes();
+        ws(b, i);
+        let v = match b[*i] {
+            b'{' => {
+                *i += 1;
+                let mut m = Vec::new();
+                ws(b, i);
+                if b[*i] == b'}' {
+                    *i += 1;
+                } else {
+                    loop {
+                        ws(b, i);
+                        let k = string(s, i);
+                        ws(b, i);
+                        assert_eq!(b[*i], b':');
+                        *i += 1;
+                        let v = value(s, i);
+                        assert!(m.iter().all(|(key, _): &(String, J)| *key != k), "duplicate key {k}");
+                        m.push((k, v));
+                        ws(b, i);
+                        *i += 1;
+                        match b[*i - 1] {
+                            b',' => continue,
+                            b'}' => break,
+                            c => panic!("expected , or }} got {}", c as char),
+                        }
+                    }
+                }
+                J::Obj(m)
+            }
+            b'[' => {
+                *i += 1;
+                let mut v = Vec::new();
+                ws(b, i);
+                if b[*i] == b']' {
+                    *i += 1;
+                } else {
+                    loop {
+                        v.push(value(s, i));
+                        ws(b, i);
+                        *i += 1;
+                        match b[*i - 1] {
+                            b',' => continue,
+                            b']' => break,
+                            c => panic!("expected , or ] got {}", c as char),
+                        }
+                    }
+                }
+                J::Arr(v)
+            }
+            b'"' => J::Str(string(s, i)),
+            b't' if s[*i..].starts_with("true") => {
+                *i += 4;
+                J::Bool(true)
+            }
+            b'f' if s[*i..].starts_with("false") => {
+                *i += 5;
+                J::Bool(false)
+            }
+            b'n' if s[*i..].starts_with("null") => {
+                *i += 4;
+                J::Null
+            }
+            _ => {
+                let start = *i;
+                while *i < b.len() && matches!(b[*i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
+                    *i += 1;
+                }
+                J::Num(s[start..*i].parse().unwrap_or_else(|_| panic!("bad number at {start}")))
+            }
+        };
+        ws(b, i);
+        v
+    }
+    let mut i = 0;
+    let v = value(s, &mut i);
+    assert_eq!(i, s.len(), "trailing bytes after JSON document");
+    v
+}
+
+const RECORD_WIDTH: usize = 14; // wire record: SlotRecord + batchRow at 7
+const SNAP_PLAYER_KEYS: [&str; 9] = [
+    "active", "bench", "hand", "prizes", "deckCount", "discardCount", "discardTop", "discardRecent", "status",
+];
+const SNAP_MON_KEYS: [&str; 7] = ["name", "hp", "maxHp", "dmg", "energies", "tools", "new"];
+const ENERGY_KEYS: [&str; 11] = [
+    "grass", "fire", "water", "lightning", "psychic", "fighting", "dark", "metal", "dragon", "colorless", "fairy",
+];
+
+/// Two-call sizing protocol, returning the parsed document.
+fn snapshot(pool: *mut c_void, slot: u32) -> J {
+    let mut len = 0u32;
+    unsafe {
+        assert_eq!(prizeline_pool_snapshot_json(pool, slot, null_mut(), 0, &mut len), -2);
+        assert!(len > 2);
+        let mut short = vec![0u8; len as usize - 1];
+        let mut len2 = 0u32;
+        assert_eq!(
+            prizeline_pool_snapshot_json(pool, slot, short.as_mut_ptr(), len - 1, &mut len2),
+            -2
+        );
+        assert_eq!(len2, len, "BUFFER_TOO_SMALL reports the same size");
+        assert!(short.iter().all(|&b| b == 0), "nothing written on BUFFER_TOO_SMALL");
+        let mut buf = vec![0xAAu8; len as usize + 16];
+        let mut len3 = 0u32;
+        assert_eq!(
+            prizeline_pool_snapshot_json(pool, slot, buf.as_mut_ptr(), buf.len() as u32, &mut len3),
+            0
+        );
+        assert_eq!(len3, len);
+        assert!(buf[len as usize..].iter().all(|&b| b == 0xAA), "no bytes past out_len");
+        parse_json(std::str::from_utf8(&buf[..len as usize]).expect("utf-8"))
+    }
+}
+
+fn check_board(doc: &J) {
+    for k in ["turn", "firstPlayer", "supporterPlayed", "energyAttached", "retreated", "stadium", "players", "select"] {
+        doc.get(k);
+    }
+    let players = doc.get("players").arr();
+    assert_eq!(players.len(), 2);
+    for p in players {
+        assert_eq!(p.keys(), SNAP_PLAYER_KEYS);
+        assert!(p.get("active").arr().len() <= 1);
+        assert!(p.get("bench").arr().len() <= 8);
+        for mon in p.get("active").arr().iter().chain(p.get("bench").arr()) {
+            assert_eq!(mon.keys(), SNAP_MON_KEYS);
+            let (hp, max_hp, dmg) = (mon.get("hp").num(), mon.get("maxHp").num(), mon.get("dmg").num());
+            assert!(max_hp > 0.0 && dmg >= 0.0);
+            assert_eq!(hp, (max_hp - dmg).max(0.0));
+            for e in mon.get("energies").arr() {
+                assert!(ENERGY_KEYS.contains(&e.get("key").str()));
+                assert!(!e.get("name").str().is_empty());
+            }
+        }
+        for c in p.get("hand").arr() {
+            assert!(!c.get("name").str().is_empty());
+        }
+        let recent = p.get("discardRecent").arr();
+        let count = p.get("discardCount").num() as usize;
+        assert_eq!(recent.len(), count.min(5));
+        match p.get("discardTop") {
+            J::Null => assert_eq!(count, 0),
+            top => assert_eq!(top.get("name").str(), recent.last().unwrap().str()),
+        }
+        assert!(p.get("prizes").num() <= 6.0);
+    }
+}
+
+#[test]
+fn snapshot_json_contract_and_action_alignment() {
+    let r = synthetic_card_pool();
+    let n = r.card_defs.len();
+    let ids: Vec<_> = (0..n as i32).map(|i| 100 + i).collect();
+    let meta = vec![PrizelineCardObsMetaC::default(); n];
+    let vocab = PrizelineVocabMapC {
+        card_def_to_ext_ptr: ids.as_ptr(),
+        n_defs: n as u32,
+        card_meta_ptr: meta.as_ptr(),
+        n_card_meta: n as u32,
+        ..Default::default()
+    };
+    let cfg = PrizelinePoolConfigC {
+        action_adapter: 1, // ditto_compat, as the Matchup Lab drives it
+        ..config_c(2, 1)
+    };
+    let (defs, ext) = decks();
+    let mut buf = buffers(2, [16, 32, 16, 64, 64, 64]);
+    let mut m = PrizelineOutMeta::default();
+    let v = wire(&mut buf, &mut m);
+    unsafe {
+        let reg = REG.insert(r).unwrap();
+        let mut pool = null_mut();
+        assert_eq!(prizeline_pool_create(reg, &cfg, &schema_c(), &vocab, &mut pool), 0);
+        let mut len = 0u32;
+        // Null / stale handles, null out_len, never-reset and out-of-range slots.
+        assert_eq!(prizeline_pool_snapshot_json(null_mut(), 0, null_mut(), 0, &mut len), -1);
+        assert_eq!(prizeline_pool_snapshot_json(reg, 0, null_mut(), 0, &mut len), -1);
+        assert_eq!(prizeline_pool_snapshot_json(pool, 0, null_mut(), 0, null_mut()), -1);
+        assert_eq!(prizeline_pool_snapshot_json(pool, 0, null_mut(), 0, &mut len), -1);
+        let both_defs: Vec<u16> = defs.iter().chain(&defs).copied().collect();
+        let both_ext: Vec<i32> = ext.iter().chain(&ext).copied().collect();
+        assert_eq!(
+            prizeline_pool_reset_all(pool, both_defs.as_ptr(), both_ext.as_ptr(), [11u64, 12].as_ptr(), 2),
+            0
+        );
+        assert_eq!(prizeline_pool_snapshot_json(pool, 2, null_mut(), 0, &mut len), -1);
+        assert_eq!(prizeline_pool_snapshot_json(pool, u32::MAX, null_mut(), 0, &mut len), -1);
+
+        let initial = snapshot(pool, 0);
+        check_board(&initial);
+        let mut seen_types = std::collections::BTreeSet::new();
+        let mut saw_submit = false;
+        let mut saw_board = false;
+        let mut terminal_checked = [false; 2];
+        let mut fin = [PrizelineFinishedGame::default(); 2];
+        for decision in 0..5000u32 {
+            assert_eq!(prizeline_pool_encode_sync(pool, -1, &v), 0);
+            let mut actions = [-1i32; 2];
+            for slot in 0..2usize {
+                let rec = &buf.records[slot * RECORD_WIDTH..(slot + 1) * RECORD_WIDTH];
+                let (live, terminal, select_player, can_submit, visible) = (rec[0], rec[1], rec[3], rec[11], rec[12]);
+                let doc = snapshot(pool, slot as u32);
+                check_board(&doc);
+                let sel = doc.get("select");
+                if terminal == 1 {
+                    assert_eq!(sel.get("seat").num(), -1.0);
+                    assert_eq!(sel.get("promptType").str(), "Terminal");
+                    assert_eq!(sel.get("promptContext").str(), "GameOver");
+                    assert!(sel.get("options").arr().is_empty());
+                    terminal_checked[slot] = true;
+                    continue;
+                }
+                assert_eq!(live, 1);
+                assert_eq!(sel.get("seat").num(), f64::from(select_player));
+                let ptype = sel.get("promptType").str().to_owned();
+                assert!(["Main", "Select", "YesNo"].contains(&ptype.as_str()), "{ptype}");
+                assert!(!sel.get("promptContext").str().is_empty());
+                let opts = sel.get("options").arr();
+                assert_eq!(opts.len(), visible as usize, "options cover every encoded column");
+                for (i, o) in opts.iter().enumerate() {
+                    assert_eq!(o.keys(), ["action", "label"]);
+                    assert_eq!(o.get("action").num(), i as f64, "action index == F4 column");
+                    let label = o.get("label").str();
+                    assert!(!label.is_empty() && !label.starts_with("Action#"));
+                }
+                if can_submit == 1 {
+                    saw_submit = true;
+                    assert!(opts.last().unwrap().get("label").str().starts_with("Done"));
+                }
+                saw_board |= doc.get("players").arr().iter().all(|p| !p.get("active").arr().is_empty());
+                seen_types.insert(ptype);
+                // Deterministic spread over the columns; every column must step cleanly.
+                actions[slot] = ((decision as i32) * 7 + slot as i32 * 3) % visible;
+            }
+            if terminal_checked == [true, true] {
+                break;
+            }
+            let mut count = 0u32;
+            assert_eq!(
+                prizeline_pool_step_sync(
+                    pool, -1, actions.as_ptr(), 2, null(), null(), null(), null(), 0,
+                    fin.as_mut_ptr(), 2, &mut count
+                ),
+                0
+            );
+        }
+        assert_eq!(terminal_checked, [true, true], "both games reached a terminal snapshot");
+        assert!(seen_types.contains("Main") && seen_types.contains("Select"), "{seen_types:?}");
+        assert!(saw_submit && saw_board);
+        assert_eq!(prizeline_pool_destroy(pool), 0);
+        assert_eq!(prizeline_pool_snapshot_json(pool, 0, null_mut(), 0, &mut len), -1);
+        assert_eq!(prizeline_registry_destroy(reg), 0);
+    }
+}
+
+#[test]
+fn snapshot_json_escapes_strings() {
+    let mut s = String::new();
+    snapshot::escape(&mut s, "Ace\u{2019}s \"Card\"\\\n\t\u{1}é");
+    assert_eq!(parse_json(&s), J::Str("Ace\u{2019}s \"Card\"\\\n\t\u{1}é".to_owned()));
+}
