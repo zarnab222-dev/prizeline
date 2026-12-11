@@ -646,7 +646,8 @@ define_set! {
     })?;
 
     "148" item("Enhanced Hammer").cats(&[EnergyRemoval])
-        .verified_src("https://limitlesstcg.com/cards/TWM/148; official-rulebook-2026-02", "Item: one Special Energy attached to any opposing creature goes to its owner's discard; basic Energy is never a target, and it is unplayable without such a target.")
+        .verified_src("https://limitlesstcg.com/cards/TWM/148; official-rulebook-2026-02", "Item: one Special Energy attached to any opposing creature goes to its owner's discard; basic Energy is never a target, and it is unplayable without such a target."),
+        reprints [("TWM", "224")]
     => trainer(|b| {
         b.precondition(Condition::HasBoardMatching {
             seat: Opponent,

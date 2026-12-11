@@ -224,3 +224,29 @@ fn night_stretcher_recovers_one_creature_or_basic_energy_never_special_energy() 
         );
     }
 }
+
+#[test]
+fn in_format_reprints_of_promoted_staples_resolve_to_their_canonical_printing() {
+    for (canonical, reprints) in [
+        ("MEG 114", &["ASC 183", "ASC 256"][..]),
+        ("MEG 131", &["30C 128", "ASC 213", "ASC 264"][..]),
+        ("TWM 148", &["TWM 224"][..]),
+        ("ASC 181", &["BLK 79", "MEG 166"][..]),
+        ("ASC 196", &["MEG 173", "SFA 61", "SSP 251"][..]),
+    ] {
+        for reprint in reprints {
+            assert_eq!(printed(reprint).0, printed(canonical).0, "{reprint}");
+        }
+    }
+    let list = "4 Boss's Orders ASC 256\n4 Ultra Ball 30C 128\n4 Air Balloon BLK 79\n\
+                4 Night Stretcher SSP 251\n4 Enhanced Hammer TWM 224\n4 Chikorita MEG 8\n36 Grass Energy MEE 9\n";
+    assert_eq!(parse_and_validate_standard_deck(list).err(), None);
+    let five = list.replace(
+        "4 Boss's Orders ASC 256",
+        "4 Boss's Orders ASC 256\n1 Boss's Orders MEG 114",
+    );
+    assert!(
+        parse_and_validate_standard_deck(&five.replace("36 Grass", "35 Grass")).is_err(),
+        "reprints share the four-copy limit"
+    );
+}
