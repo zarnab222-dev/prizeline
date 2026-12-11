@@ -449,7 +449,7 @@ define_set! {
     ]);
 
     "181" tool("Air Balloon").cats(&[ContinuousStatModifier])
-        .draft("Tool reducing attached Pokemon Retreat Cost by 2")
+        .verified_src("https://limitlesstcg.com/cards/ASC/181; official-rulebook-2026-02", "Tool, not ACE SPEC: its host's Retreat Cost is two Colorless lower (floored at zero).")
     => passive(PassiveEffect::RetreatCostReduction { amount: 2 });
 
     "185" supporter("Canari").cats(&[DeckSearchAndShuffle])
@@ -474,7 +474,7 @@ define_set! {
     })?;
 
     "196" item("Night Stretcher").cats(&[DiscardRecovery])
-        .draft("Recover 1 Pokemon or Basic Energy from discard to hand"),
+        .verified_src("https://limitlesstcg.com/cards/ASC/196; official-rulebook-2026-02", "Item: one creature or one basic Energy card returns from the player's discard to hand; Special Energy and Trainers are never targets. Same text: https://limitlesstcg.com/cards/SFA/61."),
         reprints [("SFA", "61")]
     => trainer(|b| {
         b.precondition(Condition::HasZoneMatching {

@@ -646,7 +646,7 @@ define_set! {
     })?;
 
     "148" item("Enhanced Hammer").cats(&[EnergyRemoval])
-        .draft("Discard 1 Special Energy attached to 1 opponent Pokemon")
+        .verified_src("https://limitlesstcg.com/cards/TWM/148; official-rulebook-2026-02", "Item: one Special Energy attached to any opposing creature goes to its owner's discard; basic Energy is never a target, and it is unplayable without such a target.")
     => trainer(|b| {
         b.precondition(Condition::HasBoardMatching {
             seat: Opponent,

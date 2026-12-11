@@ -2,9 +2,39 @@
 //! MEG 114, MEG 130, MEG 131, TWM 148, ASC 181, ASC 196. Each test pins a printed filter,
 //! count, chooser, or amount that a plausible mis-authoring would get wrong.
 
-use crate::compile_standard_card_pool;
 use crate::test_harness::*;
+use crate::{CardVerificationStatus, all_standard_cards, compile_standard_card_pool};
 use prizeline_core::{PublicEvent, Supertype, TrainerKind};
+
+const PROMOTED: [(&str, &str); 6] = [
+    ("MEG", "114"),
+    ("MEG", "130"),
+    ("MEG", "131"),
+    ("TWM", "148"),
+    ("ASC", "181"),
+    ("ASC", "196"),
+];
+
+#[test]
+fn promoted_staple_trainers_stay_verified_and_cite_the_rulebook() {
+    for (set, number) in PROMOTED {
+        let entry = all_standard_cards()
+            .iter()
+            .find(|e| e.canonical_set == set && e.canonical_number == number)
+            .unwrap_or_else(|| panic!("{set} {number} registered"));
+        assert_eq!(
+            entry.provenance.status,
+            CardVerificationStatus::Verified,
+            "{set} {number}"
+        );
+        let source = entry.provenance.ruling.source;
+        assert!(
+            source.contains(&format!("limitlesstcg.com/cards/{set}/{number}"))
+                && source.contains("official-rulebook-2026-02"),
+            "{set} {number}: {source}"
+        );
+    }
+}
 
 #[test]
 fn staple_trainers_have_their_printed_card_types() {
