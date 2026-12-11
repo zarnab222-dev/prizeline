@@ -160,6 +160,15 @@ receipts for the counts quoted in `README.md`. correctness and inventory only; t
 
 - **campaign verdict:** **7/7 PASS** (`1.639×–2.075×`, every 95% CI lower bound `>= 1.577×` above `1.50×`, every absolute target cleared, `1,079/1,079` workspace tests incl. `parity_prereg 4/4`, `ip_firewall 6/6`, `workspace_policy 4/4`, `0` clippy warnings, and `cargo +nightly miri test -p prizeline-ffi --lib` **`9/9` passed**). landed across PRs `#4` (`0775329`), `#5` (`5ba7f00`, `-647` LOC), `#6` (`c72efd3`), `#7` (`e4a4d15`), and `#8` (`bea722d`).
 
+### v0.4 slice R1: hoisted board-wide retreat-grant scan in obs encode (pre-registered 2026-12-11)
+- **profile (`36d187b`, **measurement**, single 2s launch, `Instant` stage probes, not a benchmark):** `bench-env worlds2026 1T g=1 split native`: encode ≈ `1.75 s` of `2.0 s`; F2 body rows `779 ms`, of which `effective_retreat_cost` `371 ms` (~`4.2 µs`/decision) and `effective_hp` `125 ms`. memset/copy traffic is only ~`16 KB`/decision (copy `5.1 KB`, tail-zero `6.2 KB`, slab zero-fill `5.1 KB`) ≈ `1.5 µs` at ~`10 GB/s`, so a literal-byte slice is capped near `~6–10%`; the hotspot is the O(bodies × 18) `root_effects` board scan for `ZeroRetreatForBoardFilter` grants that every body's retreat cost repeats.
+- **mechanism:** collect the grant passives (and their source seat) from the 18 board roots once per decision; each body tests that list. sources' gated conditions depend only on the source slot, and every call is `&self`-pure, so values are identical.
+- **proxy (replaces the literal-byte proxy; work, not bytes):** board-scan `root_effects` calls per encoded decision, predicted from `bodies × 18` to `18`: `>= 85%` reduction, deterministic on the frozen seed.
+- **null:** paired gmean `B/A = 1.00` on `bench-env 1T g=1 split masked`.
+- **protocol:** `bench-env --windows 10 --flush-llc-mb 64 --vs` cross-binary, `1.5 s`/segment, `seed=202602`, golden `trace_hash b391848274b105f7` every window; rows `1T g=1 split`, `8T g=1 split`, `8T g=2 fused` (masked), plus `bench-search batch=128 1T` digest `5229ed3a70eb3c04` as a no-regression row.
+- **parity:** batched cost equals `effective_retreat_cost` for all 18 slots at every decision of 100 random Worlds 2026 games (grant-active slots counted `> 0`), `parity_prereg`, full workspace tests, clippy.
+- **retain / prune:** keep only if the `1T` row's 95% bootstrap CI lower bound `> 1.00×` and no row's CI upper bound `< 1.00×`; predicted (**prediction**) `~1.05–1.15×` on `1T` by Amdahl (`~15–20%` of tick time, `~85%` removed). otherwise revert.
+
 ---
 
 ## 3. research & search gates (v0.3)
