@@ -477,7 +477,7 @@ impl MatchState {
             .flat_map(move |card| self.gated_effects(spec, card, slot, include))
     }
 
-    pub(super) fn host_effects<'a>(
+    pub(crate) fn host_effects<'a>(
         &'a self,
         spec: &'a MatchSpec,
         slot: usize,

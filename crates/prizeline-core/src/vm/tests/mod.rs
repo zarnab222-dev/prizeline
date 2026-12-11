@@ -2707,6 +2707,7 @@ fn admission_rejects_backward_jumps() {
 }
 
 mod m6a_primitives;
+mod retreat_oracle;
 mod audit_regressions;
 mod m6c_primitives;
 mod audit11;
