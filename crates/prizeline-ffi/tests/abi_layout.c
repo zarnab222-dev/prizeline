@@ -37,6 +37,12 @@ PL_OFF(PrizelinePolicySpan, first_row, 8);
 PL_OFF(PrizelinePolicySpan, rows, 12);
 PL_OFF(PrizelinePolicySpan, padded_rows, 16);
 PL_OFF(PrizelinePolicySpan, seq_len, 20);
+PL_SIZE(PrizelineInferenceBatch, 32);
+PL_OFF(PrizelineInferenceBatch, policy, 0);
+PL_OFF(PrizelineInferenceBatch, first_row, 8);
+PL_OFF(PrizelineInferenceBatch, rows, 16);
+PL_OFF(PrizelineInferenceBatch, padded_rows, 24);
+PL_OFF(PrizelineInferenceBatch, seq_len, 28);
 
 PL_SIZE(PrizelineBatchView, 48);
 PL_OFF(PrizelineBatchView, view, 0);
@@ -236,6 +242,9 @@ PL_SIG(prizeline_pool_batch_wait,
        int32_t (*)(void *, int32_t, uint32_t, const PrizelineBatchView *,
                    PrizelineFinishedGame *, uint32_t, uint32_t *));
 PL_SIG(prizeline_pool_batch_release, int32_t (*)(void *, uint64_t));
+PL_SIG(prizeline_pool_batch_ready, int32_t (*)(void *, int32_t, uint32_t *));
+PL_SIG(prizeline_pool_inference_batches,
+       int32_t (*)(void *, uint64_t, uint64_t, PrizelineInferenceBatch *, uint32_t, uint32_t *));
 PL_SIG(prizeline_registry_create_standard, int32_t (*)(void **));
 PL_SIG(prizeline_registry_destroy, int32_t (*)(void *));
 PL_SIG(prizeline_registry_card_count, int32_t (*)(void *, uint32_t *));

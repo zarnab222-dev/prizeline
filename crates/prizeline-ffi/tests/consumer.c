@@ -80,7 +80,7 @@ static void consume(const Buffer *b, const uint64_t *policy, int32_t *actions, i
 }
 
 int main(void) {
-    void *reg = NULL, *pool = NULL, *search = NULL, *old = NULL;
+    void *reg = NULL, *pool = NULL, *search = NULL, *old = NULL, *paired = NULL;
     PrizelinePoolConfigC cfg = {0};
     PrizelineSchemaDescriptorC schema = {0};
     PrizelineVocabMapC vocab = {0};
@@ -121,6 +121,8 @@ int main(void) {
     OK(prizeline_pool_create(reg, &cfg, &schema, &vocab, &old));
     OK(prizeline_pool_create_versioned(reg, &cfg, &schema, NULL, 0, &vocab, PRIZELINE_V2, &pool));
     OK(prizeline_search_create_versioned(reg, &cfg, &schema, NULL, 0, &vocab, PRIZELINE_V2, &search));
+    cfg.n_groups = 2;
+    OK(prizeline_pool_create(reg, &cfg, &schema, NULL, 0, &vocab, &paired));
     OK(prizeline_registry_destroy(reg));
     free(ids);
     free(meta);
@@ -157,10 +159,11 @@ int main(void) {
     CHECK(prizeline_pool_batch_wait(pool, -1, 1, &b.batch, done, N, &count) == -1);
     b.batch.capacity = N;
     b.view.array_row_caps[0] = 0;
-    b.ticket = 0;
+    b.ticket = 99;
+    b.span_count = 99;
     count = 99;
     CHECK(prizeline_pool_batch_wait(pool, -1, 1, &b.batch, done, N, &count) == -2);
-    CHECK(!b.ticket && b.meta.req_cap[0] && count == 0);
+    CHECK(!b.ticket && !b.span_count && b.meta.req_cap[0] && count == 0);
     CHECK(prizeline_pool_batch_submit(pool, -1, a.ticket, actions, N, NULL, NULL, NULL, NULL, 0) == -1);
     b.view.array_row_caps[0] = CAP;
     OK(prizeline_pool_batch_encode(pool, -1, 1, &b.batch));
@@ -180,6 +183,32 @@ int main(void) {
     OK(prizeline_search_destroy(search));
     OK(prizeline_pool_batch_release(pool, a.ticket));
     OK(prizeline_pool_destroy(pool));
+    /* One policy can read two disjoint buffers without waiting for a new cohort. */
+    const uint64_t common[N * 2] = {0};
+    PrizelineInferenceBatch merged[N];
+    uint32_t ready = 0;
+    OK(prizeline_pool_reset_all(paired, defs, ext, seeds, N));
+    OK(prizeline_pool_configure_batches(paired, common, N, MULTIPLE, 2));
+    OK(prizeline_pool_batch_encode(paired, 1, 1, &b.batch));
+    OK(prizeline_pool_batch_encode(paired, 0, 0, &a.batch));
+    CHECK(prizeline_pool_inference_batches(paired, b.ticket, a.ticket, merged, N, &count) == -1);
+    OK(prizeline_pool_inference_batches(paired, a.ticket, b.ticket, merged, N, &count));
+    CHECK(count == 1 && merged[0].policy == 0 && merged[0].padded_rows == 8);
+    CHECK(merged[0].rows[0] == 2 && merged[0].rows[1] == 3);
+    CHECK(merged[0].first_row[0] == 0 && merged[0].first_row[1] == 0);
+    CHECK(merged[0].seq_len == (a.meta.seq_len > b.meta.seq_len ? a.meta.seq_len : b.meta.seq_len));
+    OK(prizeline_pool_batch_release(paired, a.ticket));
+    OK(prizeline_pool_batch_release(paired, b.ticket));
+    OK(prizeline_pool_batch_submit(paired, 1, b.ticket, actions + 2, 3, NULL, NULL, NULL, NULL, 0));
+    OK(prizeline_pool_batch_submit(paired, 0, a.ticket, actions, 2, NULL, NULL, NULL, NULL, 0));
+    OK(prizeline_pool_batch_ready(paired, 1, &ready));
+    CHECK(ready <= 1);
+    OK(prizeline_pool_batch_wait(paired, 0, 0, &a.batch, done, N, &count));
+    OK(prizeline_pool_batch_wait(paired, 1, 1, &b.batch, done, N, &count));
+    CHECK(a.records[0][9] == 1 && b.records[0][9] == 1);
+    OK(prizeline_pool_batch_release(paired, a.ticket));
+    OK(prizeline_pool_batch_release(paired, b.ticket));
+    OK(prizeline_pool_destroy(paired));
     for (size_t i = 0; i < 24; ++i) {
         free(a.view.arrays[i]);
         free(b.view.arrays[i]);

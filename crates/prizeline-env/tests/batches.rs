@@ -214,3 +214,87 @@ fn leased_buffers_and_action_tickets_have_independent_lifetimes() {
     pool.release_batch(last).unwrap();
     pool.configure_batches(&policies, 1, 4).unwrap();
 }
+
+#[test]
+fn ready_lanes_form_one_device_batch_per_policy_without_crossing_generations() {
+    let mut cfg = PoolConfig::new(7, 3);
+    cfg.n_groups = 2;
+    let mut pool = make_pool(cfg);
+    // Two common policies, plus one exclusive to each lane. Include id zero.
+    let policies = [9, 0, 7, 0, 7, 4, 7].map(|id| [id; 2]);
+    pool.configure_batches(&policies, 4, 2).unwrap();
+    let mut a = buffers(3, BIG_CAPS, false);
+    let mut b = buffers(4, BIG_CAPS, false);
+    let right = pool.batch_encode(1, 1, &mut b.view()).unwrap().ticket;
+    let only = pool
+        .inference_batches([0, right])
+        .unwrap()
+        .collect::<Vec<_>>();
+    assert_eq!(only.len(), 3);
+    assert!(only.iter().all(|p| p.rows[0] == 0));
+    assert!(pool.inference_batches([0, 0]).is_err());
+    let left = pool.batch_encode(0, 0, &mut a.view()).unwrap().ticket;
+    assert!(pool.inference_batches([right, left]).is_err());
+    let plan = pool
+        .inference_batches([left, right])
+        .unwrap()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        plan.iter().map(|p| p.policy).collect::<Vec<_>>(),
+        [0, 4, 7, 9]
+    );
+    let mut offsets = [0, 0];
+    for span in &plan {
+        let mut last = None;
+        for (i, buf) in [&a, &b].into_iter().enumerate() {
+            if span.rows[i] == 0 {
+                continue;
+            }
+            assert_eq!(span.first_row[i], offsets[i]);
+            offsets[i] += span.rows[i];
+            for j in span.first_row[i]..offsets[i] {
+                let s = buf.active_slots[j as usize] as usize;
+                assert!(last.is_none_or(|v| s > v));
+                last = Some(s);
+                assert_eq!(
+                    policies[s][buf.acting_seats[j as usize] as usize],
+                    span.policy
+                );
+            }
+        }
+        assert_eq!(span.padded_rows, 4);
+        assert!(span.seq_len > 0 && span.seq_len % 16 == 0);
+    }
+    assert_eq!(offsets, [3, 4]);
+    assert_eq!(plan[2].rows, [1, 2]);
+    pool.release_batch(left).unwrap();
+    assert!(pool.inference_batches([left, right]).is_err());
+    assert!(pool.batch_ready(0).is_err());
+    pool.batch_submit(0, left, &StepInputs::actions_only(&[0; 3]))
+        .unwrap();
+    assert!(pool.inference_batches([0, right]).is_ok());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !pool.batch_ready(0).unwrap() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert!(pool.batch_ready(0).unwrap());
+    assert_eq!(pool.group_state(0).unwrap(), GroupState::SteppingInFlight);
+    let next = pool
+        .batch_wait(0, 0, &mut vec![], &mut a.view())
+        .unwrap()
+        .ticket;
+    assert!(pool.batch_ready(0).is_err());
+    assert!(pool.inference_batches([left, right]).is_err());
+    let changed = pool.inference_batches([next, right]).unwrap();
+    assert!(
+        changed
+            .map(|p| (p.policy, p.rows))
+            .eq(plan.iter().map(|p| (p.policy, p.rows)))
+    );
+    pool.batch_submit(1, right, &StepInputs::actions_only(&[0; 4]))
+        .unwrap();
+    assert!(pool.inference_batches([next, right]).is_err());
+    pool.release_batch(next).unwrap();
+    pool.release_batch(right).unwrap();
+}

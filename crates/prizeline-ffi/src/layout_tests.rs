@@ -9,6 +9,12 @@ fn wire_layouts() {
     assert_eq!(offset_of!(PrizelinePolicySpan, rows), 12);
     assert_eq!(offset_of!(PrizelinePolicySpan, padded_rows), 16);
     assert_eq!(offset_of!(PrizelinePolicySpan, seq_len), 20);
+    assert_eq!(size_of::<PrizelineInferenceBatch>(), 32);
+    assert_eq!(offset_of!(PrizelineInferenceBatch, policy), 0);
+    assert_eq!(offset_of!(PrizelineInferenceBatch, first_row), 8);
+    assert_eq!(offset_of!(PrizelineInferenceBatch, rows), 16);
+    assert_eq!(offset_of!(PrizelineInferenceBatch, padded_rows), 24);
+    assert_eq!(offset_of!(PrizelineInferenceBatch, seq_len), 28);
     assert_eq!(size_of::<PrizelineBatchView>(), 48);
     assert_eq!(offset_of!(PrizelineBatchView, view), 0);
     assert_eq!(offset_of!(PrizelineBatchView, spans), 8);
