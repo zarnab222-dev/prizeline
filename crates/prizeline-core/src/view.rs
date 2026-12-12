@@ -250,6 +250,8 @@ pub struct PlayerView {
     pub prompt_kind: PromptKind,
     /// Current substage and publicly announced source and destination slots.
     pub prompt_context: Option<[u8; 3]>,
+    /// Public Item or Supporter held outside discard while its effect runs.
+    pub resolving_trainer: Option<(CardDefId, Seat)>,
     pub remaining_energy_units: Option<u8>,
     pub remaining_energy_cards: Option<u8>,
     pub outcome: Option<MatchOutcome>,
@@ -312,6 +314,15 @@ pub struct PlayerView {
     pub public_events: Vec<PublicEvent>,
     /// Legal actions only when `chooser == viewer`; always empty otherwise.
     pub legal_actions: Vec<Action>,
+}
+
+// Append only when present. Empty piles must leave legacy determinization seeds intact.
+fn hash_resolving(h: &mut FnvHasher, resolving: Option<(CardDefId, Seat)>) {
+    if let Some((def, seat)) = resolving {
+        h.write_u8(0xAC);
+        h.write_u8(seat as u8);
+        h.write_u16(def.0);
+    }
 }
 
 impl PlayerView {
@@ -579,6 +590,7 @@ impl PlayerView {
                 }
             }
         }
+        hash_resolving(&mut h, self.resolving_trainer);
         h.finish()
     }
 }
@@ -680,6 +692,7 @@ impl MatchState {
             phase: self.phase(),
             prompt_kind: PromptKind::from_u8(self.header.prompt_kind),
             prompt_context: self.vm_prompt_context(spec),
+            resolving_trainer: self.resolving_trainer(spec),
             remaining_energy_units: self.prompt_remaining_energy_units(spec),
             remaining_energy_cards: self.prompt_remaining_energy_cards(spec),
             outcome: self.outcome(),
@@ -1232,6 +1245,7 @@ impl MatchState {
                 opp_pending_bottom.hash_u8_len(&mut h);
             }
         }
+        hash_resolving(&mut h, self.resolving_trainer(spec));
         h.finish()
     }
 
@@ -1307,6 +1321,8 @@ pub struct VisibleCardRefs {
     /// Source card of the effect that raised the pending prompt, when revealed to
     /// the viewer.
     pub prompt_effect_source: Option<VisibleCardRef>,
+    /// The played card can differ from the source of a nested prompt.
+    pub resolving_trainer: Option<(VisibleCardRef, Seat)>,
     /// Anonymous hidden-zone sizes (identical to the `PlayerView` counts).
     pub own_deck_len: u8,
     pub own_prizes_len: u8,
@@ -1523,6 +1539,9 @@ impl MatchState {
             None => reveal_pile(self.public_look_owner(spec).unwrap_or(viewer)),
         };
         fill_pile(revealed_pile, false, &mut out.own_revealed);
+        out.resolving_trainer = self
+            .resolving_card()
+            .map(|(id, seat)| (card_ref(id.0), seat));
         out.prompt_effect_source = self
             .prompt_effect_source()
             .filter(|c| self.cards[c.0 as usize].reveal_mask & visible != 0)

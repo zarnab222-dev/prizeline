@@ -542,6 +542,13 @@ impl SearchPool {
         adapter_state: AdapterState,
         decision_index: Option<u32>,
     ) -> i64 {
+        // Vec forks already carry the configured spec. Live roots and synthetic
+        // callers may pass an ordinary spec, whose immutable rules can be shared.
+        let spec = if self.version() == SimulationVersion::V2 && !spec.defers_trainer_discard() {
+            Arc::new(self.version().configure((*spec).clone()))
+        } else {
+            spec
+        };
         let decision_index = match self.version() {
             SimulationVersion::Legacy => Some(0),
             SimulationVersion::V2 => decision_index,

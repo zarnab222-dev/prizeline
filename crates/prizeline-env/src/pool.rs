@@ -785,7 +785,7 @@ impl VecEnvPool {
         ext[..m].copy_from_slice(deck_ext);
         Ok(Refill {
             slot,
-            spec: Arc::new(spec),
+            spec: Arc::new(self.version().configure(spec)),
             ext,
             seed,
         })

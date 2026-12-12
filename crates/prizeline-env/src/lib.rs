@@ -61,6 +61,15 @@ pub enum SimulationVersion {
     V2 = 2,
 }
 
+impl SimulationVersion {
+    fn configure(self, spec: MatchSpec) -> MatchSpec {
+        match self {
+            Self::Legacy => spec,
+            Self::V2 => spec.with_deferred_trainer_discard(),
+        }
+    }
+}
+
 /// Runtime error. `code()` gives the stable C-ABI status code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnvError {

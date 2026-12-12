@@ -456,7 +456,9 @@ fn option_rows(
     if opp_energy_discard {
         code.select_type = 4;
     }
-    let effect_ext = vis.prompt_effect_source.map_or(0, |r| r.ext_id);
+    let effect_ext = vis.prompt_effect_source
+        .or_else(|| vis.resolving_trainer.map(|(source, _)| source))
+        .map_or(0, |r| r.ext_id);
     let is_fetch_attach = d.overrides.energy_fetch_attach_ext_id >= 0
         && effect_ext != 0
         && effect_ext == d.overrides.energy_fetch_attach_ext_id;

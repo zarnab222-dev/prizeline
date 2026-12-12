@@ -65,7 +65,7 @@ impl MatchState {
         {
             return true;
         }
-        if self.header.frame_len == 0 {
+        if spec.defers_trainer_discard() && self.header.frame_len == 0 {
             // The played Item/Supporter's effect has no frame left: discard it before
             // deferred triggers, knockouts, or the return to `Main`.
             self.commit_resolving_trainer();

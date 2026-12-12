@@ -1085,9 +1085,13 @@ impl MatchState {
     /// Publicly revealed Item or Supporter whose effect is still resolving, with its
     /// owner. Always `None` unless the spec opts into deferred Trainer discard.
     pub fn resolving_trainer(&self, spec: &MatchSpec) -> Option<(CardDefId, Seat)> {
+        self.resolving_card().map(|(id, seat)| (spec.def_id_of(id), seat))
+    }
+
+    pub(crate) fn resolving_card(&self) -> Option<(CardId, Seat)> {
         [Seat::P0, Seat::P1].into_iter().find_map(|seat| {
             let head = self.piles[resolving_pile(seat)].head;
-            (head != NONE_U8).then(|| (spec.def_id_of(CardId(head)), seat))
+            (head != NONE_U8).then_some((CardId(head), seat))
         })
     }
 

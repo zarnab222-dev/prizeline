@@ -715,6 +715,7 @@ impl ReferenceOracle {
             phase: self.phase,
             prompt_kind: self.prompt_kind,
             prompt_context: None,
+            resolving_trainer: None,
             remaining_energy_units: None,
             remaining_energy_cards: None,
             outcome: self.outcome,
