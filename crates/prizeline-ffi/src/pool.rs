@@ -1,5 +1,8 @@
 use super::*;
 
+mod batches;
+pub use batches::*;
+
 /// # Safety
 /// All nonempty buffers must satisfy the crate-level allocation and access contract.
 #[unsafe(no_mangle)]
@@ -19,6 +22,7 @@ pub unsafe extern "C" fn prizeline_pool_reset_all(
                 if n as usize != p.env.n_slots() {
                     return Err(invalid("slot count mismatch"));
                 }
+                p.reserve(g)?;
                 let len = product(n as usize, p.cards)?;
                 p.env.reset_all(
                     g.read(defs, len)?,
@@ -45,6 +49,7 @@ pub unsafe extern "C" fn prizeline_pool_reset_slot(
                 if p.pending.iter().any(Option::is_some) {
                     return Err(Error::Busy);
                 }
+                p.reserve(g)?;
                 p.env.reset_slot(
                     slot as usize,
                     g.read(defs, p.cards)?,

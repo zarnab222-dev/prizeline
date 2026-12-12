@@ -124,6 +124,17 @@ impl From<CardPool> for CardCatalog {
 }
 
 impl CardCatalog {
+    /// Build-local equality check on the rules and format, independent of
+    /// addresses, deck order and presentation. Zero indicates failed admission.
+    pub fn fingerprint(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let Some(p) = &self.0.prepared else { return 0 };
+        let mut h = DefaultHasher::new();
+        p.format.hash(&mut h);
+        p.rules.hash(&mut h);
+        h.finish()
+    }
+
     pub fn format(&self) -> FormatConfig {
         self.0
             .prepared

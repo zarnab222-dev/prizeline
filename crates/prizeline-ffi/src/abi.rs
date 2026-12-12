@@ -185,3 +185,38 @@ pub struct PrizelineLiveMainSnapshotC {
     pub ability_used_ptr: *const i32,
     pub seed: u64,
 }
+
+pub use prizeline_env::PolicySpan as PrizelinePolicySpan;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PrizelineBatchView {
+    pub view: *const PrizelineOutView,
+    pub spans: *mut PrizelinePolicySpan,
+    pub episodes: *mut u64,
+    pub span_count: *mut u32,
+    pub ticket: *mut u64,
+    pub capacity: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PrizelineRuntimeInfo {
+    pub catalog_fingerprint: u64,
+    pub schema_fingerprint: u64,
+    pub vocab_fingerprint: u64,
+    pub abi_version: u32,
+    pub simulation_version: u32,
+    pub search_version: u32,
+    pub n_defs: u32,
+    pub n_slots: u32,
+    pub n_groups: u32,
+    pub n_workers: u32,
+    pub action_adapter: u32,
+    pub obs_mode: u32,
+    pub ctde_priv: u32,
+    pub decision_limit: u32,
+    pub max_turns: u32,
+    pub mask_flags: u32,
+    pub unknown_rate_q31: u32,
+}

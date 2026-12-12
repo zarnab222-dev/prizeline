@@ -49,6 +49,8 @@ struct Pending {
 }
 struct Pool {
     env: VecEnvPool,
+    info: PrizelineRuntimeInfo,
+    leased: Vec<(u64, Ranges)>,
     pending: [Option<Pending>; 2],
     cards: usize,
 }
@@ -56,6 +58,9 @@ impl Pool {
     fn reserve(&self, g: &mut Guard<'_>) -> Result<()> {
         for p in self.pending.iter().flatten() {
             g.ranges.include(&p.ranges)?
+        }
+        for (_, ranges) in &self.leased {
+            g.ranges.include(ranges)?;
         }
         Ok(())
     }
@@ -69,6 +74,7 @@ impl Pool {
 }
 struct Search {
     env: SearchPool,
+    info: PrizelineRuntimeInfo,
     schema: SchemaDescriptor,
     live_hands: std::collections::HashMap<i64, (u32, Vec<i32>)>,
 }
@@ -253,6 +259,8 @@ pub unsafe extern "C" fn prizeline_pool_create_versioned(
             out.set(create(g, reg, cfg, schema, (scales_ptr, n_scales), vocab, |r, s, v, c| {
                 let cards = r.match_cards();
                 POOLS.insert(Pool {
+                    info: PrizelineRuntimeInfo::new(&r, &s, &v, c, version, None),
+                    leased: Vec::new(),
                     env: VecEnvPool::new_versioned(r, s, v, c, version)?,
                     pending: [None, None],
                     cards,
@@ -310,6 +318,7 @@ pub unsafe extern "C" fn prizeline_search_create_versioned(
             let out = g.output(out, 1)?;
             out.set(create(g, reg, cfg, schema, (scales_ptr, n_scales), vocab, |r, s, v, c| {
                 SEARCH.insert(Search {
+                    info: PrizelineRuntimeInfo::new(&r, &s, &v, c, version.simulation(), Some(version)),
                     env: SearchPool::new_versioned(
                         r,
                         s.clone(),
@@ -339,6 +348,8 @@ pub unsafe extern "C" fn prizeline_search_destroy(search: *mut c_void) -> i32 {
     unsafe { boundary(|_g| SEARCH.destroy(search)) }
 }
 
+mod info;
+pub use info::*;
 mod pool;
 pub use pool::*;
 mod search;

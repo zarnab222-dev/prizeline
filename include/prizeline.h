@@ -1,6 +1,6 @@
 /* prizeline C ABI (crates/prizeline-ffi). Checked by crates/prizeline-ffi/tests/abi_layout.c.
  *
- * Every function returns PRIZELINE_OK or a negative PRIZELINE_ERR_* code. Handles are opaque
+ * Except for version queries, functions return PRIZELINE_OK or a negative error. Handles are opaque
  * void * tokens, never dereferenced. Numeric buffers must be initialized, correctly typed and
  * aligned allocations of the extent the call declares; buffers in one call must not overlap
  * an output. Inputs stay readable for the call; outputs stay writable until return (until
@@ -40,6 +40,17 @@
 #define PRIZELINE_ERR_UNSUPPORTED_CARD (-5)
 #define PRIZELINE_ERR_INVARIANT (-6)
 #define PRIZELINE_ERR_PANIC (-7)
+
+#define PRIZELINE_ABI_VERSION 2u
+#define PRIZELINE_LEGACY 1u
+#define PRIZELINE_V2 2u
+#define PRIZELINE_SEARCH_LEGACY_EPISODE_CLOCK 0x10001u
+#define PRIZELINE_ONGOING 0u
+#define PRIZELINE_WIN 1u
+#define PRIZELINE_DRAW 2u
+#define PRIZELINE_SUDDEN_DEATH_TIEBREAK 3u
+#define PRIZELINE_DECISION_LIMIT 4u
+#define PRIZELINE_TURN_LIMIT 5u
 
 #ifdef __cplusplus
 extern "C" {
@@ -155,10 +166,10 @@ typedef struct PrizelinePoolConfigC {
     uint8_t obs_mode;
     uint8_t action_adapter;
     uint8_t ctde_priv;
-    uint8_t tight_seq_len;
+    uint8_t tight_seq_len; /* reserved, supply 0 or 1 */
     uint32_t mask_flags;
     float unknown_opponent_rate;
-    uint64_t base_seed;
+    uint64_t base_seed; /* reserved, seeds come from reset/refill */
 } PrizelinePoolConfigC;
 
 typedef struct PrizelineLegalActionC {
@@ -201,6 +212,101 @@ typedef struct PrizelineLiveMainSnapshotC {
     const int32_t *ability_used_ptr; /* per root: bit 0 ability used, bit 1 promotion trigger */
     uint64_t seed;
 } PrizelineLiveMainSnapshotC;
+
+typedef struct PrizelinePolicySpan {
+    uint64_t policy;
+    uint32_t first_row;
+    uint32_t rows;
+    uint32_t padded_rows;
+    uint32_t seq_len;
+} PrizelinePolicySpan;
+
+typedef struct PrizelineBatchView {
+    const PrizelineOutView *view;
+    PrizelinePolicySpan *spans;
+    uint64_t *episodes;
+    uint32_t *span_count;
+    uint64_t *ticket;
+    uint32_t capacity;
+} PrizelineBatchView;
+
+typedef struct PrizelineRuntimeInfo {
+    uint64_t catalog_fingerprint;
+    uint64_t schema_fingerprint;
+    uint64_t vocab_fingerprint;
+    uint32_t abi_version;
+    uint32_t simulation_version;
+    uint32_t search_version;
+    uint32_t n_defs;
+    uint32_t n_slots;
+    uint32_t n_groups;
+    uint32_t n_workers;
+    uint32_t action_adapter;
+    uint32_t obs_mode;
+    uint32_t ctde_priv;
+    uint32_t decision_limit;
+    uint32_t max_turns;
+    uint32_t mask_flags;
+    uint32_t unknown_rate_q31;
+} PrizelineRuntimeInfo;
+
+/* Numeric fingerprints compare effective inputs within this build. Archive the
+ * binary, schema, map, config and policy digests independently for experiments.
+ * The info functions take sizeof(PrizelineRuntimeInfo) as their third argument. */
+uint32_t prizeline_abi_version(void);
+uint32_t prizeline_simulation_version(void);
+int32_t prizeline_pool_info(void *pool, PrizelineRuntimeInfo *info, uint32_t bytes);
+int32_t prizeline_search_info(void *search, PrizelineRuntimeInfo *info, uint32_t bytes);
+int32_t prizeline_pool_terminal_reason(void *pool, uint32_t slot, uint32_t *reason);
+int32_t prizeline_search_terminal_reason(void *search, int64_t node, uint32_t *reason);
+
+/* create and create_scaled always select legacy. The episode-clock intervention
+ * pairs with a legacy pool. It preserves legacy rules, features and mask draws.
+ * Unknown clocks use decision_index = -1 and an invalid F5 cell. */
+int32_t prizeline_pool_create_versioned(
+    void *reg, const PrizelinePoolConfigC *cfg, const PrizelineSchemaDescriptorC *schema,
+    const float *scales_ptr, uint32_t n_scales, const PrizelineVocabMapC *vocab,
+    uint32_t simulation_version, void **out);
+int32_t prizeline_search_create_versioned(
+    void *reg, const PrizelinePoolConfigC *cfg, const PrizelineSchemaDescriptorC *schema,
+    const float *scales_ptr, uint32_t n_scales, const PrizelineVocabMapC *vocab,
+    uint32_t search_version, void **out);
+
+/* Signed group ids are -1 for one group or 0/1 for two. Actions are group-local.
+ * On -2 the step and finished rows committed. Grow and call encode_sync only. */
+int32_t prizeline_pool_step_and_encode_sync(
+    void *pool, int32_t id, const int32_t *actions, uint32_t n, const uint32_t *slots,
+    const uint16_t *defs, const int32_t *ext, const uint64_t *seeds, uint32_t refills,
+    PrizelineFinishedGame *finished, uint32_t cap, uint32_t *count, const PrizelineOutView *view);
+
+/* Ticketed calls replace ordinary encode/step on a configured pool.
+ * policies is uint64_t[n_slots][2], frozen by global slot and seat. Set it
+ * before the first batch. To replace it, reset_all and release every lease.
+ * Buffer ids in [0, buffers) are independent of lane groups. Use one owner.
+ * Batch capacity covers both spans and episodes, at least the group's slots.
+ * Each span covers real contiguous rows [first_row, first_row+rows). If using
+ * padded_rows on device, initialize and mask extra rows. Transfer real rows only.
+ * For row i, slot = active_slots_ptr[i], seat = acting_seats_ptr[i]. Pair slot
+ * with episodes[i] to identify a trajectory. records_ptr uses group-local slots.
+ * Submit only real actions in packed order. Refill slots are global. Inputs
+ * are copied by submit. Each ticket can step once and release once in either
+ * order. Keep every view output, spans and episodes live and disjoint until
+ * release. Only release after all readers, including DMA, have completed.
+ * A busy buffer or invalid layout leaves a wait pending. On -2 wait has
+ * committed actions and finished rows. Grow and retry batch_encode only.
+ * A worker failure (-7) invalidates the group until every slot is reset.
+ * A reset invalidates actions. It never signals transfer completion. */
+int32_t prizeline_pool_configure_batches(void *pool, const uint64_t *policies, uint32_t n_slots,
+                                         uint32_t row_multiple, uint32_t buffers);
+int32_t prizeline_pool_batch_encode(void *pool, int32_t id, uint32_t buffer, const PrizelineBatchView *batch);
+int32_t prizeline_pool_batch_submit(
+    void *pool, int32_t id, uint64_t ticket, const int32_t *actions, uint32_t n_active,
+    const uint32_t *slots, const uint16_t *defs, const int32_t *ext,
+    const uint64_t *seeds, uint32_t refills);
+int32_t prizeline_pool_batch_wait(void *pool, int32_t id, uint32_t buffer,
+                                  const PrizelineBatchView *batch, PrizelineFinishedGame *finished,
+                                  uint32_t cap, uint32_t *count);
+int32_t prizeline_pool_batch_release(void *pool, uint64_t ticket);
 
 /* Registry. */
 int32_t prizeline_registry_create_standard(void **out);

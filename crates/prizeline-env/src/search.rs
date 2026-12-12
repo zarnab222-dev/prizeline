@@ -69,6 +69,15 @@ pub enum SearchVersion {
     LegacyEpisodeClock = 0x1_0001,
 }
 
+impl SearchVersion {
+    pub const fn simulation(self) -> SimulationVersion {
+        match self {
+            Self::Legacy | Self::LegacyEpisodeClock => SimulationVersion::Legacy,
+            Self::V2 => SimulationVersion::V2,
+        }
+    }
+}
+
 impl From<SimulationVersion> for SearchVersion {
     fn from(v: SimulationVersion) -> Self {
         match v {
@@ -499,13 +508,9 @@ impl SearchPool {
         let cards = cards.into();
         let vocab = vocab.validated(cards.card_defs().len())?;
         let version = version.into();
-        let simulation = match version {
-            SearchVersion::Legacy | SearchVersion::LegacyEpisodeClock => SimulationVersion::Legacy,
-            SearchVersion::V2 => SimulationVersion::V2,
-        };
         let shared = Arc::new(Shared {
             version,
-            schema: ResolvedSchema::new(schema, simulation)?,
+            schema: ResolvedSchema::new(schema, version.simulation())?,
             vocab,
             adapter,
             obs_mode,

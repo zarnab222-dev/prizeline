@@ -65,7 +65,7 @@ impl CardObsMeta {
 }
 
 /// External vocabulary supplied at pool creation.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct VocabRemap {
     /// Fallback ext id indexed by `CardDefId.0` (used when a physical card has no
     /// printing-specific id, e.g. CTDE bags).

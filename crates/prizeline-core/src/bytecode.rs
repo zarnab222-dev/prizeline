@@ -915,7 +915,7 @@ impl Instr {
 const _: () = assert!(Instr::OPCODE_COUNT <= 128);
 
 /// Verified, flat compiled bytecode program stored in `MatchSpec::programs`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CompiledProgram {
     pub any_preconditions: Vec<Condition>,
     pub preconditions: Vec<Condition>,

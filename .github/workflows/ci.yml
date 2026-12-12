@@ -20,6 +20,13 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: test workspace (includes ip_firewall, workspace_policy, noninterference, oracle, puzzles)
         run: cargo test --workspace --no-fail-fast
+      - name: C and C++ ABI layouts and linked policy consumer
+        run: |
+          cargo build -p prizeline-ffi
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -fsyntax-only crates/prizeline-ffi/tests/abi_layout.c
+          c++ -std=c++11 -Wall -Wextra -Werror -Iinclude -x c++ -fsyntax-only crates/prizeline-ffi/tests/abi_layout.c
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude crates/prizeline-ffi/tests/consumer.c -Ltarget/debug -lprizeline_ffi -o target/consumer
+          LD_LIBRARY_PATH=target/debug target/consumer
       - name: release soak smoke
         run: cargo run --release -p prizeline-cli -- soak --corpus standard-all --games 20000 --threads 4 --seed 20261206
 

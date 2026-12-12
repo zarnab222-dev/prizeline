@@ -212,6 +212,9 @@ impl View {
             }
         };
         let result = f(&mut out);
+        if !matches!(&result, Ok(_) | Err(Error::BufferTooSmall { .. })) {
+            return result;
+        }
         let m = out.meta;
         self.meta.set(PrizelineOutMeta {
             active_count: m.active_count,

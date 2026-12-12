@@ -211,6 +211,8 @@ fn async_completion_resize_retry_and_destroy() {
     config.ctde_priv = true;
     let pool = POOLS
         .insert(Pool {
+            info: PrizelineRuntimeInfo::default(),
+            leased: Vec::new(),
             env: VecEnvPool::new(cards, schema, vocab, config).unwrap(),
             pending: [None, None],
             cards: 120,
@@ -1335,5 +1337,48 @@ fn versioned_printings_and_fused_retry_commit_once() {
             assert_eq!(prizeline_search_destroy(s), 0);
             assert_eq!(prizeline_pool_destroy(p), 0);
         }
+    }
+}
+
+#[test]
+fn scheduled_ffi_leases_cover_all_outputs_and_survive_rejected_calls() {
+    let (p, s) = create_pair_version(2);
+    let (defs, ext) = decks();
+    let mut b = buffers(1, [16, 18, 64, 80, 64, 36]);
+    let mut meta = PrizelineOutMeta::default();
+    let view = wire(&mut b, &mut meta);
+    let (mut id, mut episode, mut count) = (0, 0, 0);
+    let mut span = PrizelinePolicySpan { policy: 0, first_row: 0, rows: 0, padded_rows: 0, seq_len: 0 };
+    let batch = PrizelineBatchView {
+        view: &view, spans: &mut span, episodes: &mut episode, span_count: &mut count,
+        ticket: &mut id, capacity: 1,
+    };
+    unsafe {
+        assert_eq!(prizeline_pool_reset_slot(p, 0, defs.as_ptr(), ext.as_ptr(), 4), 0);
+        assert_eq!(prizeline_pool_configure_batches(p, [7, 7].as_ptr(), 1, 8, 1), 0);
+        assert_eq!(prizeline_pool_batch_encode(p, -1, 0, &batch), 0);
+        assert_eq!((count, span.policy, span.rows, span.padded_rows), (1, 7, 1, 8));
+        let t = id;
+        let mut root = 0;
+        // Other APIs on the same handle cannot overwrite an outstanding transfer.
+        assert_eq!(prizeline_search_fork_vec_slot(s, p, 0, 3, batch.episodes.cast()), -1);
+        assert_eq!(prizeline_pool_terminal_reason(p, 0, view.records_ptr.cast()), -1);
+        assert_eq!(prizeline_pool_terminal_reason(p, 0, batch.spans.cast()), -1);
+        assert_eq!(prizeline_search_fork_vec_slot(s, p, 0, 3, &mut root), 0);
+        assert_eq!(prizeline_pool_batch_release(p, t), 0);
+        assert_eq!(prizeline_pool_batch_submit(
+            p, -1, t, &0, 1, null(), null(), null(), null(), 0
+        ), 0);
+        let mut done = PrizelineFinishedGame::default();
+        // An invalid completion sink must not consume the pending result.
+        assert_eq!(prizeline_pool_batch_wait(p, -1, 0, &batch, &mut done, 1, batch.span_count), -1);
+        let mut n = 99;
+        assert_eq!(prizeline_pool_batch_wait(p, -1, 0, &batch, &mut done, 1, &mut n), 0);
+        assert_eq!(n, 0);
+        assert_ne!(id, t);
+        assert_eq!(episode, t);
+        assert_eq!(prizeline_pool_batch_release(p, id), 0);
+        assert_eq!(prizeline_pool_destroy(p), 0);
+        assert_eq!(prizeline_search_destroy(s), 0);
     }
 }

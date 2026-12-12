@@ -507,6 +507,13 @@ pub struct FieldSlotSpec {
     pub scale: f32,
 }
 
+impl std::hash::Hash for FieldSlotSpec {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        let scale = if self.scale == 0.0 { 0 } else { self.scale.to_bits() };
+        (self.semantic_field, self.array_id, self.col_idx, self.valid_col_idx, scale).hash(h);
+    }
+}
+
 /// Static-zero mask-group flags (`StaticZeroGroup::mask_flag` bits).
 pub mod mask_flags {
     pub const PUBLIC_FIELDS: u8 = 1 << 0;
@@ -528,7 +535,7 @@ pub struct StaticZeroGroup {
 }
 
 /// Complete runtime observation schema.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Hash)]
 pub struct SchemaDescriptor {
     pub zone_codes: ZoneCodes,
     pub area_codes: AreaCodes,

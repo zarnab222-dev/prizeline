@@ -908,7 +908,7 @@ impl FormatConfig {
 
 /// Immutable card rules shared by every match bound to them: definitions,
 /// compiled programs, predicates, and the attack-history index.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Registry {
     pub predicates: crate::predicates::Predicates,
     pub(crate) tracked_attacks: Vec<(CardDefId, u8)>,
