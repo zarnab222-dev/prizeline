@@ -66,6 +66,17 @@ pub(crate) fn render(cards: &CardCatalog, cfg: &PoolConfig, snap: &SlotSnapshot)
         Some((def, _)) => w.card(ctx.name(def)),
         None => w.null(),
     };
+    if spec.defers_trainer_discard() {
+        w.key("resolvingTrainer");
+        if let Some((def, seat)) = ctx.views[0].resolving_trainer {
+            w.open('{');
+            w.key("seat").num(seat as u8);
+            w.key("name").str(ctx.name(def));
+            w.close('}');
+        } else {
+            w.null();
+        }
+    }
     w.key("players").open('[');
     for seat in SEATS {
         player(&mut w, &ctx, seat);
