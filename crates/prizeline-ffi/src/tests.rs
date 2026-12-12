@@ -1220,6 +1220,7 @@ fn snapshot_json_contract_and_action_alignment() {
         assert_eq!(prizeline_pool_snapshot_json(pool, u32::MAX, null_mut(), 0, &mut len), -1);
 
         let initial = snapshot(pool, 0);
+        assert!(!initial.keys().contains(&"resolvingTrainer"));
         check_board(&initial);
         let mut seen_types = std::collections::BTreeSet::new();
         let mut saw_submit = false;
@@ -1284,6 +1285,45 @@ fn snapshot_json_contract_and_action_alignment() {
         assert_eq!(prizeline_pool_snapshot_json(pool, 0, null_mut(), 0, &mut len), -1);
         assert_eq!(prizeline_registry_destroy(reg), 0);
     }
+}
+
+#[test]
+fn public_trainer_stays_in_the_v2_spectator_snapshot_until_resolution() {
+    use prizeline_core::{Action, MatchState, Phase, Seat, StepOutcome};
+    use prizeline_env::{AdapterState, SlotSnapshot};
+    let cards = synthetic_card_pool();
+    let decks = [FX_BASIC_FIRE.0, FX_ITEM_SEARCH.0].repeat(60);
+    let spec = cards.match_spec(&decks).unwrap().with_deferred_trainer_discard();
+    let mut state = MatchState::new_initial(&spec, 41, 0, Seat::P0);
+    let mut next = state.advance(&spec);
+    while state.phase() != Phase::Main {
+        next = match next {
+            StepOutcome::Decision { .. } => {
+                let a = state.legal_actions(&spec).as_slice()[0];
+                state.apply_action(&spec, a).unwrap()
+            }
+            StepOutcome::Chance { .. } => state.sample_chance(&spec).unwrap().1,
+            other => panic!("unexpected setup result {other:?}"),
+        };
+    }
+    state.apply_action(&spec, Action::PlayTrainer { def_id: FX_ITEM_SEARCH }).unwrap();
+    let mut snap = SlotSnapshot {
+        state, spec: spec.into(), deck_ext_ids: Box::new([0; 120]),
+        adapter_state: AdapterState::Idle, seed: 41, decisions: 0,
+    };
+    let catalog = CardCatalog::from(cards);
+    let render = |s: &SlotSnapshot| parse_json(&snapshot::render(&catalog, &PoolConfig::new(1, 1), s));
+    let during = render(&snap);
+    assert_eq!(during.get("resolvingTrainer").get("seat").num(), 0.0);
+    assert_eq!(during.get("resolvingTrainer").get("name").str(), "Card 8");
+    assert_eq!(during.get("players").arr()[0].get("discardCount").num(), 0.0);
+    let mut next = snap.state.apply_action(&snap.spec, Action::Done).unwrap();
+    while let StepOutcome::Chance { .. } = next {
+        next = snap.state.sample_chance(&snap.spec).unwrap().1;
+    }
+    let after = render(&snap);
+    assert_eq!(after.get("resolvingTrainer"), &J::Null);
+    assert_eq!(after.get("players").arr()[0].get("discardCount").num(), 1.0);
 }
 
 #[test]
@@ -1361,6 +1401,12 @@ fn scheduled_ffi_leases_cover_all_outputs_and_survive_rejected_calls() {
         assert_eq!((count, span.policy, span.rows, span.padded_rows), (1, 7, 1, 8));
         let t = id;
         let mut root = 0;
+        let mut plan = PrizelineInferenceBatch::default();
+        let mut required = 0;
+        assert_eq!(prizeline_pool_inference_batches(p, t, 0, null_mut(), 0, &mut required), -2);
+        assert_eq!(required, 1);
+        assert_eq!(prizeline_pool_inference_batches(p, t, 0, &mut plan, 1, &mut required), 0);
+        assert_eq!((plan.rows, plan.padded_rows), ([1, 0], 8));
         // Other APIs on the same handle cannot overwrite an outstanding transfer.
         assert_eq!(prizeline_search_fork_vec_slot(s, p, 0, 3, batch.episodes.cast()), -1);
         assert_eq!(prizeline_pool_terminal_reason(p, 0, view.records_ptr.cast()), -1);
@@ -1371,6 +1417,9 @@ fn scheduled_ffi_leases_cover_all_outputs_and_survive_rejected_calls() {
             p, -1, t, &0, 1, null(), null(), null(), null(), 0
         ), 0);
         let mut done = PrizelineFinishedGame::default();
+        let mut ready = 2;
+        assert_eq!(prizeline_pool_batch_ready(p, -1, &mut ready), 0);
+        assert!(ready <= 1);
         // An invalid completion sink must not consume the pending result.
         assert_eq!(prizeline_pool_batch_wait(p, -1, 0, &batch, &mut done, 1, batch.span_count), -1);
         let mut n = 99;
