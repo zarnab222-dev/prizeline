@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::thread::JoinHandle;
 
 use prizeline_core::{
@@ -59,6 +59,25 @@ pub struct SearchRecord {
     pub child_id: i64,
 }
 
+/// Search can isolate the decision-clock correction on a legacy actor.
+/// That experiment must leave legacy mask draws keyed by search depth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum SearchVersion {
+    Legacy = 1,
+    V2 = 2,
+    LegacyEpisodeClock = 0x1_0001,
+}
+
+impl From<SimulationVersion> for SearchVersion {
+    fn from(v: SimulationVersion) -> Self {
+        match v {
+            SimulationVersion::Legacy => Self::Legacy,
+            SimulationVersion::V2 => Self::V2,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Node {
     ctx: u32,
@@ -66,9 +85,9 @@ struct Node {
     spec: Arc<MatchSpec>,
     ext: Arc<[i32; MAX_CARDS]>,
     adapter_state: AdapterState,
-    /// Legacy roots count edges. V2 counts actual actions since the episode
-    /// started, or stays unknown for positions without a recorded clock.
+    /// Readout only. Unknown when live history has no episode clock.
     decision_index: Option<u32>,
+    mask_step: u32,
     /// Adapter column map, a pure function of the immutable fields above.
     map: OnceLock<ActionMap>,
 }
@@ -87,6 +106,7 @@ fn is_decision(st: &MatchState) -> bool {
 
 /// Read-only configuration shared with the workers.
 struct Shared {
+    version: SearchVersion,
     schema: ResolvedSchema,
     vocab: VocabRemap,
     adapter: ActionAdapter,
@@ -160,8 +180,11 @@ impl Shared {
             ext: Arc::clone(&parent.ext),
             adapter_state,
             decision_index: parent.decision_index.map(|d| {
-                d.saturating_add(u32::from(self.schema.version == SimulationVersion::Legacy || it.choice.is_some()))
+                d.saturating_add(u32::from(self.version == SearchVersion::Legacy || it.choice.is_some()))
             }),
+            mask_step: parent.mask_step.saturating_add(u32::from(
+                self.version != SearchVersion::V2 || it.choice.is_some(),
+            )),
             map: OnceLock::new(),
         };
 
@@ -222,7 +245,7 @@ impl Shared {
                     ObsMode::ServedLiveMasked(_) => MaskKey {
                         seed: child.st.infoset_hash(&child.spec, viewer),
                         seat: viewer as u32,
-                        dec_idx: u64::from(child.decision_index.unwrap_or_default()),
+                        dec_idx: u64::from(child.mask_step),
                     },
                     ObsMode::NativePlayerView => MaskKey::default(),
                 };
@@ -424,6 +447,8 @@ impl Drop for Workers {
 
 /// Node arena + encoder for search.
 pub struct SearchPool {
+    // A Weak keeps the address unique even if the actor was dropped.
+    checked_source: Weak<crate::pool::Shared>,
     cards: CardPool,
     /// `cards`' registry, validated once and shared by every registered root.
     prepared: Option<PreparedCards>,
@@ -468,19 +493,26 @@ impl SearchPool {
         adapter: ActionAdapter,
         obs_mode: ObsMode,
         threads: usize,
-        version: SimulationVersion,
+        version: impl Into<SearchVersion>,
     ) -> Result<Self, EnvError> {
         if threads == 0 || threads > MAX_SEARCH_THREADS {
             return Err(EnvError::InvalidArg("threads must be in 1..=MAX_SEARCH_THREADS"));
         }
         let vocab = vocab.validated(cards.card_defs.len())?;
+        let version = version.into();
+        let simulation = match version {
+            SearchVersion::Legacy | SearchVersion::LegacyEpisodeClock => SimulationVersion::Legacy,
+            SearchVersion::V2 => SimulationVersion::V2,
+        };
         let shared = Arc::new(Shared {
-            schema: ResolvedSchema::new(schema, version)?,
+            version,
+            schema: ResolvedSchema::new(schema, simulation)?,
             vocab,
             adapter,
             obs_mode,
         });
         Ok(Self {
+            checked_source: Weak::new(),
             prepared: cards.prepare().ok(),
             cards,
             shared,
@@ -499,6 +531,10 @@ impl SearchPool {
 
     pub fn version(&self) -> SimulationVersion {
         self.shared.schema.version
+    }
+
+    pub fn search_version(&self) -> SearchVersion {
+        self.shared.version
     }
 
     pub fn node_count(&self) -> usize {
@@ -549,9 +585,10 @@ impl SearchPool {
         } else {
             spec
         };
-        let decision_index = match self.version() {
-            SimulationVersion::Legacy => Some(0),
-            SimulationVersion::V2 => decision_index,
+        let (decision_index, mask_step) = match self.shared.version {
+            SearchVersion::Legacy => (Some(0), 0),
+            SearchVersion::LegacyEpisodeClock => (decision_index, 0),
+            SearchVersion::V2 => (decision_index, decision_index.unwrap_or_default()),
         };
         self.insert(Arc::new(Node {
             ctx,
@@ -560,6 +597,7 @@ impl SearchPool {
             ext: Arc::new(deck_ext_ids),
             adapter_state,
             decision_index,
+            mask_step,
             map: OnceLock::new(),
         }))
     }
@@ -574,14 +612,22 @@ impl SearchPool {
         if pool.version() != self.version() {
             return Err(EnvError::InvalidArg("simulation version mismatch"));
         }
-        if self.version() == SimulationVersion::V2
-            && (self.shared.adapter != pool.config().adapter
-                || self.shared.obs_mode != pool.config().obs_mode
+        if self.shared.version != SearchVersion::Legacy
+            && self.checked_source.as_ptr() != Arc::as_ptr(&pool.shared)
+        {
+            // Ditto requests an unmasked root (its actor masks once in the
+            // consumer) and already-masked search children.
+            let masks_match = self.shared.obs_mode == pool.config().obs_mode
+                || matches!((pool.config().obs_mode, self.shared.obs_mode),
+                    (ObsMode::NativePlayerView, ObsMode::ServedLiveMasked(_)));
+            if !masks_match || self.shared.adapter != pool.config().adapter
                 || &self.shared.schema.desc != pool.schema()
                 || &self.shared.vocab != pool.vocab()
-                || &self.cards != pool.cards())
-        {
-            return Err(EnvError::InvalidArg("incompatible search and actor pools"));
+                || &self.cards != pool.cards()
+            {
+                return Err(EnvError::InvalidArg("incompatible search and actor pools"));
+            }
+            self.checked_source = Arc::downgrade(&pool.shared);
         }
         let snap = pool.snapshot_slot(slot)?;
         Ok(self.insert_root_at(

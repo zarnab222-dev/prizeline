@@ -15,7 +15,7 @@ use handles::{POOLS, REG, SEARCH};
 use prizeline_core::FormatConfig;
 use prizeline_env::{
     CardPool, EnvError as Error, FinishedGame, GroupState, SchemaDescriptor, SearchPool,
-    SimulationVersion, StepInputs, VecEnvPool, VocabRemap,
+    SearchVersion, SimulationVersion, StepInputs, VecEnvPool, VocabRemap,
 };
 use std::{
     ffi::c_void,
@@ -300,12 +300,15 @@ pub unsafe extern "C" fn prizeline_search_create_versioned(
     scales_ptr: *const f32,
     n_scales: u32,
     vocab: *const PrizelineVocabMapC,
-    simulation_version: u32,
+    search_version: u32,
     out: *mut *mut c_void,
 ) -> i32 {
     unsafe {
         boundary(|g| {
-            let version = version(simulation_version)?;
+            let version = match search_version {
+                0x1_0001 => SearchVersion::LegacyEpisodeClock,
+                raw => version(raw)?.into(),
+            };
             let out = g.output(out, 1)?;
             out.set(create(g, reg, cfg, schema, (scales_ptr, n_scales), vocab, |r, s, v, c| {
                 let format = r.format;

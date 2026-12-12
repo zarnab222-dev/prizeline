@@ -46,7 +46,7 @@ pub use schema::{
     AreaCodes, ArrayId, DType, F4Types, F5Tokens, Family, FieldSlotSpec, OverrideExtIds,
     PromptCode, SchemaDescriptor, SelectionContexts, SemanticField, StaticZeroGroup, ZoneCodes,
 };
-pub use search::{MAX_SEARCH_THREADS, SearchPool, SearchRecord, crn_subnonce};
+pub use search::{MAX_SEARCH_THREADS, SearchPool, SearchRecord, SearchVersion, crn_subnonce};
 pub use vocab::{CardObsMeta, VocabRemap};
 
 /// Persist this alongside the schema and vocabulary in learner checkpoints.

@@ -122,7 +122,7 @@ pub struct SlotSnapshot {
     pub decisions: u32,
 }
 
-struct Shared {
+pub(crate) struct Shared {
     cards: CardPool,
     /// `cards`' registry, validated once and shared by every slot; `None` when
     /// it is invalid (each reset then reports the error via `CardPool::match_spec`).
@@ -260,7 +260,7 @@ const FRESH_CACHE: SlotCache = SlotCache {
 
 /// Worker-owned vectorized match pool.
 pub struct VecEnvPool {
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
     workers: Vec<(Sender<Job>, Option<JoinHandle<()>>)>,
     groups: Vec<GroupCtl>,
     cache: Vec<SlotCache>,
