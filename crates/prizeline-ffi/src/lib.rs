@@ -15,7 +15,7 @@ use handles::{POOLS, REG, SEARCH};
 use prizeline_core::FormatConfig;
 use prizeline_env::{
     CardPool, EnvError as Error, FinishedGame, GroupState, SchemaDescriptor, SearchPool,
-    StepInputs, VecEnvPool, VocabRemap,
+    SimulationVersion, StepInputs, VecEnvPool, VocabRemap,
 };
 use std::{
     ffi::c_void,
@@ -50,7 +50,6 @@ struct Pending {
 struct Pool {
     env: VecEnvPool,
     pending: [Option<Pending>; 2],
-    vocab: VocabRemap,
     cards: usize,
 }
 impl Pool {
@@ -179,6 +178,20 @@ pub unsafe extern "C" fn prizeline_registry_ability_group_mask(
     }
 }
 
+/// Highest supported trajectory contract. Unversioned constructors always use v1.
+#[unsafe(no_mangle)]
+pub extern "C" fn prizeline_simulation_version() -> u32 {
+    SimulationVersion::V2 as u32
+}
+
+fn version(raw: u32) -> Result<SimulationVersion> {
+    match raw {
+        1 => Ok(SimulationVersion::Legacy),
+        2 => Ok(SimulationVersion::V2),
+        _ => Err(invalid("unsupported simulation version")),
+    }
+}
+
 fn create<R>(
     g: &mut Guard<'_>,
     reg: *mut c_void,
@@ -219,15 +232,31 @@ pub unsafe extern "C" fn prizeline_pool_create_scaled(
     vocab: *const PrizelineVocabMapC,
     out: *mut *mut c_void,
 ) -> i32 {
+    unsafe { prizeline_pool_create_versioned(reg, cfg, schema, scales_ptr, n_scales, vocab, 1, out) }
+}
+
+/// # Safety
+/// Same buffer requirements as `prizeline_pool_create_scaled`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prizeline_pool_create_versioned(
+    reg: *mut c_void,
+    cfg: *const PrizelinePoolConfigC,
+    schema: *const PrizelineSchemaDescriptorC,
+    scales_ptr: *const f32,
+    n_scales: u32,
+    vocab: *const PrizelineVocabMapC,
+    simulation_version: u32,
+    out: *mut *mut c_void,
+) -> i32 {
     unsafe {
         boundary(|g| {
+            let version = version(simulation_version)?;
             let out = g.output(out, 1)?;
             out.set(create(g, reg, cfg, schema, (scales_ptr, n_scales), vocab, |r, s, v, c| {
                 let cards = r.match_cards();
                 POOLS.insert(Pool {
-                    env: VecEnvPool::new(r, s, v.clone(), c)?,
+                    env: VecEnvPool::new_versioned(r, s, v, c, version)?,
                     pending: [None, None],
-                    vocab: v,
                     cards,
                 })
             })?)
@@ -258,20 +287,38 @@ pub unsafe extern "C" fn prizeline_search_create_scaled(
     vocab: *const PrizelineVocabMapC,
     out: *mut *mut c_void,
 ) -> i32 {
+    unsafe { prizeline_search_create_versioned(reg, cfg, schema, scales_ptr, n_scales, vocab, 1, out) }
+}
+
+/// # Safety
+/// Same buffer requirements as `prizeline_search_create_scaled`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prizeline_search_create_versioned(
+    reg: *mut c_void,
+    cfg: *const PrizelinePoolConfigC,
+    schema: *const PrizelineSchemaDescriptorC,
+    scales_ptr: *const f32,
+    n_scales: u32,
+    vocab: *const PrizelineVocabMapC,
+    simulation_version: u32,
+    out: *mut *mut c_void,
+) -> i32 {
     unsafe {
         boundary(|g| {
+            let version = version(simulation_version)?;
             let out = g.output(out, 1)?;
             out.set(create(g, reg, cfg, schema, (scales_ptr, n_scales), vocab, |r, s, v, c| {
                 let format = r.format;
                 let card_defs = r.card_defs.clone();
                 SEARCH.insert(Search {
-                    env: SearchPool::new_with_threads(
+                    env: SearchPool::new_versioned(
                         r,
                         s.clone(),
                         v,
                         c.adapter,
                         c.obs_mode,
                         c.n_workers,
+                        version,
                     )?,
                     schema: s,
                     format,

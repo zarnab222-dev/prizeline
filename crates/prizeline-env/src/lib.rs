@@ -46,6 +46,18 @@ pub use schema::{
 pub use search::{MAX_SEARCH_THREADS, SearchPool, SearchRecord, crn_subnonce};
 pub use vocab::{CardObsMeta, VocabRemap};
 
+/// Persist this alongside the schema and vocabulary in learner checkpoints.
+/// Existing constructors keep producing the original trajectory contract.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u32)]
+pub enum SimulationVersion {
+    #[default]
+    Legacy = 1,
+    /// Deferred Trainer discard, printed Abilities, physical critic identities
+    /// and decision indices that survive search forks.
+    V2 = 2,
+}
+
 /// Runtime error. `code()` gives the stable C-ABI status code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnvError {
@@ -58,7 +70,7 @@ pub enum EnvError {
     InvalidAction { slot: usize, action: i32 },
     UnsupportedCard { def_id: u16 },
     Invariant(InvariantError),
-    /// A worker panicked; the affected group's slot states are unspecified.
+    /// Worker failure. Reset every slot of the affected group before reuse.
     Panic,
 }
 

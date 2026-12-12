@@ -205,9 +205,8 @@ fn async_completion_resize_retry_and_destroy() {
     config.ctde_priv = true;
     let pool = POOLS
         .insert(Pool {
-            env: VecEnvPool::new(cards, schema, vocab.clone(), config).unwrap(),
+            env: VecEnvPool::new(cards, schema, vocab, config).unwrap(),
             pending: [None, None],
-            vocab,
             cards: 120,
         })
         .unwrap();

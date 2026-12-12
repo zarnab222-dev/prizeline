@@ -100,8 +100,19 @@ impl ObsPacker {
         mode: ObsMode,
         adapter: crate::adapter::ActionAdapter,
     ) -> Result<Self, EnvError> {
+        Self::new_versioned(schema, vocab, n_defs, mode, adapter, crate::SimulationVersion::Legacy)
+    }
+
+    pub fn new_versioned(
+        schema: crate::schema::SchemaDescriptor,
+        vocab: VocabRemap,
+        n_defs: usize,
+        mode: ObsMode,
+        adapter: crate::adapter::ActionAdapter,
+        version: crate::SimulationVersion,
+    ) -> Result<Self, EnvError> {
         Ok(Self {
-            schema: ResolvedSchema::new(schema)?,
+            schema: ResolvedSchema::new(schema, version)?,
             vocab: vocab.validated(n_defs)?,
             mode,
             adapter,
@@ -138,7 +149,7 @@ impl ObsPacker {
                 viewer,
                 map: &map,
                 key,
-                dec_idx,
+                dec_idx: Some(dec_idx),
             },
         );
         (obs, map)

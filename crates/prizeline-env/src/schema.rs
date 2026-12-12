@@ -899,12 +899,13 @@ pub(crate) type FieldLoc = (ArrayId, u16, Option<(ArrayId, u16)>, f32);
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedSchema {
     pub desc: SchemaDescriptor,
+    pub version: crate::SimulationVersion,
     /// `(array, col, valid_array_col, scale)` per `SemanticField`.
     pub lookup: Vec<Option<FieldLoc>>,
 }
 
 impl ResolvedSchema {
-    pub fn new(desc: SchemaDescriptor) -> Result<Self, EnvError> {
+    pub fn new(desc: SchemaDescriptor, version: crate::SimulationVersion) -> Result<Self, EnvError> {
         desc.validate()?;
         let mut lookup = vec![None; SemanticField::COUNT];
         for s in &desc.field_slots {
@@ -917,7 +918,7 @@ impl ResolvedSchema {
         if lookup[card].is_none() {
             lookup[card] = inferred_context_card(&desc, &lookup);
         }
-        Ok(Self { desc, lookup })
+        Ok(Self { desc, version, lookup })
     }
 
     #[inline]
@@ -974,7 +975,7 @@ mod tests {
     fn context_card_slot_is_inferred_only_from_a_single_free_selection_id_column() {
         use SemanticField as S;
         let loc = |d: SchemaDescriptor| {
-            ResolvedSchema::new(d).expect("valid").lookup[S::SelectContextCard as usize]
+            ResolvedSchema::new(d, crate::SimulationVersion::Legacy).expect("valid").lookup[S::SelectContextCard as usize]
         };
         let trainer_ids = |d: &mut SchemaDescriptor, effect_col: u16| {
             d.field_slots.retain(|s| s.semantic_field != S::SelectContextCard);

@@ -33,7 +33,7 @@ use crate::obs::{
 use crate::pool::VecEnvPool;
 use crate::schema::{ResolvedSchema, SchemaDescriptor};
 use crate::vocab::VocabRemap;
-use crate::{CardPool, EnvError};
+use crate::{CardPool, EnvError, SimulationVersion};
 
 /// Parallel rounds smaller than this run inline on the calling thread.
 const PAR_MIN: usize = 8;
@@ -66,7 +66,9 @@ struct Node {
     spec: Arc<MatchSpec>,
     ext: Arc<[i32; MAX_CARDS]>,
     adapter_state: AdapterState,
-    rollout_step: u32,
+    /// Legacy roots count edges. V2 counts actual actions since the episode
+    /// started, or stays unknown for positions without a recorded clock.
+    decision_index: Option<u32>,
     /// Adapter column map, a pure function of the immutable fields above.
     map: OnceLock<ActionMap>,
 }
@@ -157,7 +159,9 @@ impl Shared {
             spec,
             ext: Arc::clone(&parent.ext),
             adapter_state,
-            rollout_step: parent.rollout_step + 1,
+            decision_index: parent.decision_index.map(|d| {
+                d.saturating_add(u32::from(self.schema.version == SimulationVersion::Legacy || it.choice.is_some()))
+            }),
             map: OnceLock::new(),
         };
 
@@ -177,7 +181,7 @@ impl Shared {
             winner: -1,
             select_player: -1,
             turn: rec.turn,
-            decision_index: child.rollout_step as i32,
+            decision_index: child.decision_index.map_or(-1, |v| v as i32),
             ..SlotRecord::default()
         };
         let mut decision = false;
@@ -218,7 +222,7 @@ impl Shared {
                     ObsMode::ServedLiveMasked(_) => MaskKey {
                         seed: child.st.infoset_hash(&child.spec, viewer),
                         seat: viewer as u32,
-                        dec_idx: u64::from(child.rollout_step),
+                        dec_idx: u64::from(child.decision_index.unwrap_or_default()),
                     },
                     ObsMode::NativePlayerView => MaskKey::default(),
                 };
@@ -233,7 +237,7 @@ impl Shared {
                         viewer,
                         map: &map,
                         key,
-                        dec_idx: child.rollout_step,
+                        dec_idx: child.decision_index,
                     },
                     &mut ctx.scratch,
                     &mut ctx.slab,
@@ -452,12 +456,24 @@ impl SearchPool {
         obs_mode: ObsMode,
         threads: usize,
     ) -> Result<Self, EnvError> {
+        Self::new_versioned(cards, schema, vocab, adapter, obs_mode, threads, SimulationVersion::Legacy)
+    }
+
+    pub fn new_versioned(
+        cards: CardPool,
+        schema: SchemaDescriptor,
+        vocab: VocabRemap,
+        adapter: ActionAdapter,
+        obs_mode: ObsMode,
+        threads: usize,
+        version: SimulationVersion,
+    ) -> Result<Self, EnvError> {
         if threads == 0 || threads > MAX_SEARCH_THREADS {
             return Err(EnvError::InvalidArg("threads must be in 1..=MAX_SEARCH_THREADS"));
         }
         let vocab = vocab.validated(cards.card_defs.len())?;
         let shared = Arc::new(Shared {
-            schema: ResolvedSchema::new(schema)?,
+            schema: ResolvedSchema::new(schema, version)?,
             vocab,
             adapter,
             obs_mode,
@@ -476,6 +492,10 @@ impl SearchPool {
     /// Threads participating in `step_many` (including the caller).
     pub fn threads(&self) -> usize {
         self.workers.txs.len() + 1
+    }
+
+    pub fn version(&self) -> SimulationVersion {
+        self.shared.schema.version
     }
 
     pub fn node_count(&self) -> usize {
@@ -506,13 +526,30 @@ impl SearchPool {
         deck_ext_ids: [i32; MAX_CARDS],
         adapter_state: AdapterState,
     ) -> i64 {
+        self.insert_root_at(ctx, state, spec, deck_ext_ids, adapter_state, None)
+    }
+
+    /// Supply the episode's action count when it is known to the caller.
+    pub fn insert_root_at(
+        &mut self,
+        ctx: u32,
+        state: MatchState,
+        spec: Arc<MatchSpec>,
+        deck_ext_ids: [i32; MAX_CARDS],
+        adapter_state: AdapterState,
+        decision_index: Option<u32>,
+    ) -> i64 {
+        let decision_index = match self.version() {
+            SimulationVersion::Legacy => Some(0),
+            SimulationVersion::V2 => decision_index,
+        };
         self.insert(Arc::new(Node {
             ctx,
             st: state,
             spec,
             ext: Arc::new(deck_ext_ids),
             adapter_state,
-            rollout_step: 0,
+            decision_index,
             map: OnceLock::new(),
         }))
     }
@@ -524,8 +561,22 @@ impl SearchPool {
         slot: usize,
         ctx: u32,
     ) -> Result<i64, EnvError> {
+        if pool.version() != self.version() {
+            return Err(EnvError::InvalidArg("simulation version mismatch"));
+        }
+        if self.version() == SimulationVersion::V2
+            && (self.shared.adapter != pool.config().adapter
+                || self.shared.obs_mode != pool.config().obs_mode
+                || &self.shared.schema.desc != pool.schema()
+                || &self.shared.vocab != pool.vocab()
+                || &self.cards != pool.cards())
+        {
+            return Err(EnvError::InvalidArg("incompatible search and actor pools"));
+        }
         let snap = pool.snapshot_slot(slot)?;
-        Ok(self.insert_root(ctx, snap.state, snap.spec, *snap.deck_ext_ids, snap.adapter_state))
+        Ok(self.insert_root_at(
+            ctx, snap.state, snap.spec, *snap.deck_ext_ids, snap.adapter_state, Some(snap.decisions),
+        ))
     }
 
     /// Reconstruct a settled live main-phase world (`decks_def` = both seats'
@@ -602,7 +653,7 @@ impl SearchPool {
             viewer: n.st.chooser(),
             map: self.shared.map_of(n),
             key: MaskKey::default(),
-            dec_idx: n.rollout_step,
+            dec_idx: n.decision_index,
         };
         Ok(crate::obs::legal_options(&self.shared.schema.desc, &self.shared.vocab, &view))
     }

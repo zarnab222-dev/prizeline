@@ -33,7 +33,7 @@ use crate::obs::{
 };
 use crate::schema::{ResolvedSchema, SchemaDescriptor};
 use crate::vocab::VocabRemap;
-use crate::{CardPool, EnvError};
+use crate::{CardPool, EnvError, SimulationVersion};
 
 /// Pool construction parameters.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -361,14 +361,14 @@ fn encode_slot(
                 seat: viewer as u32,
                 dec_idx: u64::from(ms.decisions),
             },
-            dec_idx: ms.decisions,
+            dec_idx: Some(ms.decisions),
         },
         sc,
         &mut out.slab,
     );
     if shared.cfg.ctde_priv {
         report.priv_bags = Some(out.privs.len());
-        out.privs.push(priv_bags(&shared.vocab, ms, viewer));
+        out.privs.push(priv_bags(&shared.vocab, &ms.st, &ms.spec, &ms.ext).0);
     }
     report.record.live = 1;
     report.record.select_player = viewer as i32;
@@ -386,18 +386,19 @@ fn encode_slot(
 /// definition's fallback id only when a physical copy has none).
 fn priv_bags(
     vocab: &VocabRemap,
-    ms: &MatchSlot,
-    viewer: Seat,
-) -> ([i32; PRIV_HAND_WIDTH], [i32; PRIV_PRIZE_WIDTH]) {
+    state: &MatchState,
+    spec: &MatchSpec,
+    ids: &[i32; MAX_CARDS],
+) -> (PrivBags, usize, usize) {
     let blank = VisibleCardRef {
         def_id: CardDefId(0),
         ext_id: 0,
     };
     let mut hand = [blank; PRIV_HAND_WIDTH];
     let mut prizes = [blank; PRIV_PRIZE_WIDTH];
-    let (nh, np) = ms
-        .st
-        .ctde_privileged_bags_with_ext(&ms.spec, viewer, &ms.ext, &mut hand, &mut prizes);
+    let (nh, np) = state.ctde_privileged_bags_with_ext(
+        spec, state.chooser(), ids, &mut hand, &mut prizes,
+    );
     let ext = |r: &VisibleCardRef| if r.ext_id != 0 { r.ext_id } else { vocab.ext_of_def(r.def_id) };
     let mut out_h = [0i32; PRIV_HAND_WIDTH];
     let mut out_p = [0i32; PRIV_PRIZE_WIDTH];
@@ -409,7 +410,7 @@ fn priv_bags(
     }
     out_h[..nh].sort_unstable();
     out_p[..np].sort_unstable();
-    (out_h, out_p)
+    ((out_h, out_p), nh, np)
 }
 
 fn step_slot(shared: &Shared, slot: usize, cell: &mut Option<MatchSlot>, step: &OwnedStep) -> Option<FinishedGame> {
@@ -598,6 +599,16 @@ impl VecEnvPool {
         vocab: VocabRemap,
         cfg: PoolConfig,
     ) -> Result<Self, EnvError> {
+        Self::new_versioned(cards, schema, vocab, cfg, SimulationVersion::Legacy)
+    }
+
+    pub fn new_versioned(
+        cards: CardPool,
+        schema: SchemaDescriptor,
+        vocab: VocabRemap,
+        cfg: PoolConfig,
+        version: SimulationVersion,
+    ) -> Result<Self, EnvError> {
         if cfg.n_slots == 0 || cfg.n_workers == 0 {
             return Err(EnvError::InvalidArg("n_slots and n_workers must be >= 1"));
         }
@@ -605,7 +616,7 @@ impl VecEnvPool {
             return Err(EnvError::InvalidArg("n_groups must be 1, or 2 with n_slots >= 2"));
         }
         let vocab = vocab.validated(cards.card_defs.len())?;
-        let schema = ResolvedSchema::new(schema)?;
+        let schema = ResolvedSchema::new(schema, version)?;
         let shared = Arc::new(Shared {
             cards,
             schema,
@@ -661,6 +672,41 @@ impl VecEnvPool {
 
     pub fn schema(&self) -> &SchemaDescriptor {
         &self.shared.schema.desc
+    }
+
+    pub fn version(&self) -> SimulationVersion {
+        self.shared.schema.version
+    }
+
+    pub(crate) fn vocab(&self) -> &VocabRemap {
+        &self.shared.vocab
+    }
+
+    /// Critic-only, padded and sorted just like the rows of an encoded batch.
+    /// The legacy standalone API historically used only definition IDs.
+    pub fn privileged_bags(
+        &self,
+        slot: usize,
+        hand: &mut [i32],
+        prizes: &mut [i32],
+    ) -> Result<(), EnvError> {
+        if !self.config().ctde_priv {
+            return Err(EnvError::InvalidArg("privileged bags disabled"));
+        }
+        let s = self.snapshot_slot(slot)?;
+        let ids = match self.version() {
+            SimulationVersion::Legacy => &[0; MAX_CARDS],
+            SimulationVersion::V2 => &*s.deck_ext_ids,
+        };
+        let ((h, p), nh, np) = priv_bags(self.vocab(), &s.state, &s.spec, ids);
+        if hand.len() < nh || prizes.len() < np {
+            return Err(EnvError::BufferTooSmall { req_cap: [0; 6] });
+        }
+        hand[..nh].copy_from_slice(&h[..nh]);
+        hand[nh..].fill(0);
+        prizes[..np].copy_from_slice(&p[..np]);
+        prizes[np..].fill(0);
+        Ok(())
     }
 
     pub fn n_slots(&self) -> usize {
@@ -1027,6 +1073,20 @@ impl VecEnvPool {
         let meta = self.assemble_reports(&shards, out_view);
         self.recycle(shards);
         meta
+    }
+
+    /// One dispatch and barrier. On a capacity error the step is committed,
+    /// so resize and retry only `encode_sync`.
+    pub fn step_and_encode_sync(
+        &mut self,
+        group_id: i32,
+        inputs: &StepInputs<'_>,
+        finished_cap: usize,
+        out_finished: &mut Vec<FinishedGame>,
+        out_view: &mut OutView<'_>,
+    ) -> Result<crate::OutMeta, EnvError> {
+        self.submit_step_and_encode(group_id, inputs, finished_cap)?;
+        self.wait_group(group_id, out_finished, out_view)
     }
 
     /// Synchronous step without encode (`finished_cap` checked before stepping).

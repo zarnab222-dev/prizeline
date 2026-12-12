@@ -1,5 +1,4 @@
 use super::*;
-use prizeline_core::CardDefId;
 
 /// # Safety
 /// All nonempty buffers must satisfy the crate-level allocation and access contract.
@@ -148,31 +147,63 @@ pub unsafe extern "C" fn prizeline_pool_step_sync(
     cap: u32,
     count: *mut u32,
 ) -> i32 {
-    unsafe {
-        boundary(|g| {
-            POOLS.with(pool, |p| {
-                p.group(id)?;
-                p.reserve(g)?;
-                let (step, out) = StepArgs {
-                    actions,
-                    n,
-                    slots,
-                    defs,
-                    ext,
-                    seeds,
-                    refills,
-                    finished,
-                    cap,
-                }
-                .check(g, p, id)?;
-                let count = g.output(count, 1)?;
-                let mut games = Vec::new();
-                p.env.step_sync(id, &step, cap as usize, &mut games)?;
+    let args = StepArgs { actions, n, slots, defs, ext, seeds, refills, finished, cap };
+    unsafe { boundary(|g| args.sync(g, pool, id, count, None)) }
+}
+
+/// Fused one-barrier delivery. Use -1 for one group and 0/1 for two groups.
+/// A -2 result commits the step and finishes. Resize and call encode_sync only.
+/// # Safety
+/// All nonempty buffers must satisfy the crate-level allocation and access contract.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prizeline_pool_step_and_encode_sync(
+    pool: *mut c_void,
+    id: i32,
+    actions: *const i32,
+    n: u32,
+    slots: *const u32,
+    defs: *const u16,
+    ext: *const i32,
+    seeds: *const u64,
+    refills: u32,
+    finished: *mut PrizelineFinishedGame,
+    cap: u32,
+    count: *mut u32,
+    view: *const PrizelineOutView,
+) -> i32 {
+    let args = StepArgs { actions, n, slots, defs, ext, seeds, refills, finished, cap };
+    unsafe { boundary(|g| args.sync(g, pool, id, count, Some(view))) }
+}
+
+impl StepArgs {
+    fn sync(
+        &self,
+        g: &mut Guard<'_>,
+        pool: *mut c_void,
+        id: i32,
+        count: *mut u32,
+        view: Option<*const PrizelineOutView>,
+    ) -> Result<()> {
+        POOLS.with(pool, |p| {
+            p.reserve(g)?;
+            let (step, out) = self.check(g, p, id)?;
+            let count = g.output(count, 1)?;
+            let mut games = Vec::new();
+            if let Some(view) = view {
+                let view = View::check(g, view, self.n as usize, p.env.config().ctde_priv)?;
+                // Validate all foreign outputs before committing any input.
+                p.env.submit_step_and_encode(id, &step, self.cap as usize)?;
+                let result = view.encode(|v| p.env.wait_group(id, &mut games, v));
+                write_finished(out, count, &games)?;
+                result.map(|_| ())
+            } else {
+                p.env.step_sync(id, &step, self.cap as usize, &mut games)?;
                 write_finished(out, count, &games)
-            })
+            }
         })
     }
 }
+
 /// # Safety
 /// All nonempty buffers must satisfy the crate-level allocation and access contract.
 #[unsafe(no_mangle)]
@@ -281,27 +312,11 @@ pub unsafe extern "C" fn prizeline_pool_priv_bags(
                 let mut oh = vec![0; hn];
                 let mut op = vec![0; pn];
                 for (row, &slot) in slots.iter().enumerate() {
-                    let s = p.env.snapshot_slot(slot as usize)?;
-                    let mut hd = [CardDefId(0); 60];
-                    let mut pr = [CardDefId(0); 6];
-                    let (nh, np) = s.state.ctde_privileged_bags_sorted(
-                        &s.spec,
-                        s.state.chooser(),
-                        &mut hd,
-                        &mut pr,
-                    );
-                    if nh > h || np > w {
-                        return Err(Error::BufferTooSmall { req_cap: [0; 6] });
-                    }
-                    for (buf, defs) in [
-                        (&mut oh[row * h..row * h + nh], &hd[..nh]),
-                        (&mut op[row * w..row * w + np], &pr[..np]),
-                    ] {
-                        for (dst, &d) in buf.iter_mut().zip(defs) {
-                            *dst = p.vocab.ext_of_def(d)
-                        }
-                        buf.sort_unstable();
-                    }
+                    p.env.privileged_bags(
+                        slot as usize,
+                        &mut oh[row * h..(row + 1) * h],
+                        &mut op[row * w..(row + 1) * w],
+                    )?;
                 }
                 hand.write(&oh)?;
                 prizes.write(&op)

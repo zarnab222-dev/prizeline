@@ -38,7 +38,8 @@ pub(crate) struct DecisionView<'a> {
     pub viewer: Seat,
     pub map: &'a ActionMap,
     pub key: MaskKey,
-    pub dec_idx: u32,
+    /// Reconstructed positions can lack a historical decision count.
+    pub dec_idx: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1300,11 +1301,14 @@ fn encode_decision<K: CellSink>(
         w.set_bool(i, S::F2HasRuleBox, meta.rule_box);
         w.set_bool(i, S::F2IsTera, meta.tera);
         w.set_bool(i, S::F2AbilityUsed, body.ability_used_mask != 0);
-        let has_ability = def.ability.is_some()
-            || def.trigger.is_some()
-            || def.passive != prizeline_core::PassiveEffect::None
-            || def.second_passive.is_some()
-            || def.hand_bench_condition.is_some();
+        let has_ability = match schema.version {
+            crate::SimulationVersion::Legacy => def.ability.is_some()
+                || def.trigger.is_some()
+                || def.passive != prizeline_core::PassiveEffect::None
+                || def.second_passive.is_some()
+                || def.hand_bench_condition.is_some(),
+            crate::SimulationVersion::V2 => def.has_printed_ability(),
+        };
         w.set_bool(i, S::F2AbilityPresent, has_ability);
         w.set_bool(i, S::F2EnteredThisTurn, body.turn_entered == st.turn());
         w.set_bool(i, S::F2HasTool, !body.attached_tools.is_empty());
@@ -1461,7 +1465,9 @@ fn encode_decision<K: CellSink>(
     w.set_i32(r, S::ReadoutPhase, i32::from(st.phase() as u8));
     w.set_bool(r, S::ReadoutChooserIsSelf, st.chooser() == viewer);
     w.set_bool(r, S::ReadoutActiveIsSelf, st.active_seat() == viewer);
-    w.set(r, S::ReadoutDecisionIndex, f64::from(dv.dec_idx));
+    if let Some(index) = dv.dec_idx {
+        w.set(r, S::ReadoutDecisionIndex, f64::from(index));
+    }
     // PRIZE_RACE.
     let r = 1;
     let board_prize_stats = |seat: Seat| -> (i32, f64) {
