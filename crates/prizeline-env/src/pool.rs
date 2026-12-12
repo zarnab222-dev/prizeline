@@ -123,6 +123,31 @@ struct Shared {
     /// Per-worker free list of shard outputs the main thread hands back after
     /// assembly, so steady-state encoding reuses every buffer.
     recycle: Vec<Mutex<Vec<ShardOut>>>,
+    /// Test-only per-pool fault injection (`(site, slot)` pairs that panic).
+    #[cfg(test)]
+    faults: Mutex<Vec<(Fault, usize)>>,
+}
+
+/// Test-only fault-injection site.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    /// Top of `step_slot` (before any refill or action).
+    Step,
+    /// Before a slot's `encode_slot`.
+    Encode,
+    /// Before a `Job::Reset` item is built.
+    Reset,
+}
+
+#[cfg(test)]
+fn fault_point(shared: &Shared, site: Fault, slot: usize) {
+    let armed = shared
+        .faults
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains(&(site, slot));
+    assert!(!armed, "injected {site:?} fault at slot {slot}");
 }
 
 struct MatchSlot {
@@ -371,6 +396,8 @@ fn priv_bags(
 }
 
 fn step_slot(shared: &Shared, slot: usize, cell: &mut Option<MatchSlot>, step: &OwnedStep) -> Option<FinishedGame> {
+    #[cfg(test)]
+    fault_point(shared, Fault::Step, slot);
     if let Some(r) = step.refills.iter().find(|r| r.slot == slot) {
         *cell = Some(new_slot(r.clone()));
         return None;
@@ -443,6 +470,8 @@ fn run_shard(
         let cell = &mut slots[slot / n_workers];
         let finished_now = step.and_then(|s| step_slot(shared, slot, cell, s));
         let mut report = if encode {
+            #[cfg(test)]
+            fault_point(shared, Fault::Encode, slot);
             encode_slot(shared, slot, cell.as_mut(), sc, &mut out)
         } else {
             let mut r = encode_slot_record_only(cell.as_ref());
@@ -493,6 +522,8 @@ fn worker_main(shared: Arc<Shared>, w: usize, n_workers: usize, rx: Receiver<Job
             Job::Reset { items, reply } => {
                 let r = catch_unwind(AssertUnwindSafe(|| {
                     for it in items {
+                        #[cfg(test)]
+                        fault_point(&shared, Fault::Reset, it.slot);
                         let idx = it.slot / n_workers;
                         slots[idx] = Some(new_slot(it));
                     }
@@ -556,6 +587,8 @@ impl VecEnvPool {
             vocab,
             cfg,
             recycle: (0..cfg.n_workers).map(|_| Mutex::new(Vec::new())).collect(),
+            #[cfg(test)]
+            faults: Mutex::new(Vec::new()),
         });
         let mut workers = Vec::with_capacity(cfg.n_workers);
         for w in 0..cfg.n_workers {
@@ -1035,6 +1068,21 @@ impl Shards {
         out.extend((self.lo..self.hi).filter_map(|s| self.report(s).1.finished_now));
     }
 }
+
+#[cfg(test)]
+impl VecEnvPool {
+    /// Arm a panic at `site` for `slot` on this pool only.
+    fn inject_fault(&self, site: Fault, slot: usize) {
+        self.shared.faults.lock().unwrap_or_else(PoisonError::into_inner).push((site, slot));
+    }
+
+    fn clear_faults(&self) {
+        self.shared.faults.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+}
+
+#[cfg(test)]
+mod fault_tests;
 
 impl Drop for VecEnvPool {
     /// Drain: workers finish every queued job (including in-flight groups) in
