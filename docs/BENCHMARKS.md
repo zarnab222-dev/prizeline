@@ -4,6 +4,49 @@ every engineering optimization or algorithmic promotion must clear its pre-regis
 
 ## 0. recorded measurements
 
+### paired L4 training
+
+**measurement · 12 December 2026 UTC.** on one NVIDIA L4, replacing the Linux x86-64 v1 library increased retained learner decisions/s by **3.16% for a training update** and **5.72% for rollout**. each of the eight pairs favored B on both endpoints. almost all the time saved was in collection.
+
+| endpoint | A · `cb5160f` | B · `53be285` | paired rate ratio B/A | nominal 95% interval | exact two-sided p |
+|---|---:|---:|---:|---:|---:|
+| collection + optimization (primary) | 916.41/s | 945.35/s | 1.031585 | [1.028950, 1.036658] | 2/70 |
+| collection (secondary) | 1,652.72/s | 1,747.29/s | 1.057208 | [1.051082, 1.066493] | 2/70 |
+
+rates pool the retained decisions over total seconds in each arm. ratios use the geometric mean of within-pair rates. the [eight timing pairs](bench-l4-20261212.csv) and [Rust replay](../crates/prizeline-cli/examples/replay_l4.rs) reproduce this table from the repository root.
+
+```sh
+cargo run -q -p prizeline-cli --example replay_l4
+```
+
+**where the time went.** mean update time fell from 286.06 to 277.30 seconds. collection (`col_s`) accounted for 8.59 seconds of the 8.76 seconds saved. the remaining stage (`opt_s`), including harvest, materialization and PPO, averaged 127.44 vs 127.27 seconds. whole invocations (`wall_s`) including setup, verification and checkpoint I/O averaged 298.98 vs 289.66 seconds. host time inside pool resets fell from 1.84 to 0.01 seconds per update, and waits from 8.45 to 2.40. these host timers overlap the training stages and can include synchronization. they cannot isolate a particular patch.
+
+**design and inputs.** A was `cb5160f07a31216702277586debae54f21c9fd84` (library SHA-256 `7984a6e17bd84da793bd1503c347aabb59f80945b26e41d07584e37737817d4b`). B was `53be2852114b7c025eb607e0fcbaa27e47dadff2` ([artifact digests](53be285-v1.sha256)). both used the existing scaled v1 interface, two asynchronous groups, Rust masking and the same external card map and schema. neither arm used v2, ticket scheduling, GPU-native simulation, deferred synchronization, zero-copy storage or GPU unpack. [consumer contract](TRAINING.md).
+
+- **host** · Intel Xeon at 2.20 GHz, 12 vCPUs, Linux 6.6.159+ x86-64, glibc 2.39, NVIDIA L4 23,034 MiB, driver 580.82.07, CUDA 13.0, PyTorch 2.14.1+cu130, Python 3.13.18, NumPy 2.4.6. both ELF libraries report rustc 1.100.1 and LLD 22.1.8.
+- **workload** · `Standard2026_02`, fixed asymmetric Standard pool with one target deck and six frozen greedy opponents. base seed 20261650, retry salt 0, 12 workers, OMP/MKL threads 2, compiled BF16 inference. each update drained two 2,048-game cohorts and retained exactly 262,144 decisions. two PPO epochs, microbatch 256, gradient accumulation 4, MSE value loss and the original 240-update learning-rate schedule.
+- **restores** · one process per library, serialized on the device. one excluded warmup each from update 160, then restore **both** model and optimizer before every timed arm, create a fresh pool, reseed and score the next full update. no output fed a later arm. the earlier interrupted design yielded zero complete pairs and was excluded before this protocol ran.
+- **inference** · order seed 2026121201, four AB and four BA blocks. enumerate all 70 balanced assignments under the sharp null using the absolute mean paired log rate ratio, counting ties. test rollout at 5% only if the primary passes. no significance stopping. inverting the test assumes a constant multiplicative effect and no carryover. only 2/70 can reject at 5%, so coverage under that model is at least 97.14%. the interval endpoints are the geometric means of the two order-specific minima and the two maxima, respectively.
+
+**checks and limits.** per arm, the learner applied 6,385,542 actions, finished 32,768 games including 100 censored, and took 4,096 optimizer steps. there were zero unfinished trajectories. of 3,423,360 harvested learner decisions, 2,097,152 entered training. ordered active slots, decision records, submitted actions, cohort harvest and recorded workload counts matched. the timed run did not hash every observation tensor. model and optimizer hashes differed both across builds and on same-build repeats. the result supports a throughput claim on these restores only.
+
+both repeats of updates 40 and 80 ran AB. both repeats of 120 and 160 ran BA. training ratios were 1.0289× AB and 1.0343× BA. order and checkpoint are confounded in this draw, and process identity is tied to build. the eight blocks reuse four starts on one GPU. the public CSV allows arithmetic replay. rerunning training requires the external learner, model files and corpus.
+
+<details>
+<summary>archived study identifiers (SHA-256)</summary>
+
+- frozen protocol `6c7f3e4bdfb17e325ea6ffe63d49ddab4f3859a29a46de073c0ef7f3a24f0ba2`
+- input manifest `da727e0b162b9eaf03904e47ddf0d476ea18ebd234c9b4e94509b32c96c8907c`
+- event stream `c5d0d9b966d0a645b978ef7e602489199434ae01ee5c153c3b6a279d70df26d8`
+
+</details>
+
+### Standard registry check
+
+**measurement · 12 December 2026.** `cargo run --release -p prizeline-cli -- coverage` at `0ccb541` on an AMD Ryzen 7 5800X, Windows 11 Pro N 10.0.26300, rustc 1.100.1. the built-in Standard catalog had 480 definitions, 453 names, 907 printing keys and 604 admitted programs using 96 of 101 opcodes. 401 definitions were Verified and 79 were Draft. this is a deterministic inventory with no RNG.
+
+**simulation** on the same build and host. `soak --corpus standard-all --games 20000 --threads 4 --seed 20261206` ran 3,505,172 decisions with 139,174 invariant checks and 422 noninterference checks. no failures, two decision caps, trace XOR `4c60c8dd1ddadf7f`. all 480 definitions were in the 24-deck corpus. the smoke run exercised 398.
+
 ### v0.1 snapshot vs before-image undo gate (`bench-undo`, 2026-12-05 — **measurement**)
 - **host & toolchain:** AMD Ryzen 7 5800X (8C/16T, single core pinned via `affinity_mask=16`), Windows 11 Pro N `10.0.26300` (`x86_64-pc-windows-msvc`), `rustc 1.100.1 (20ddd0171 2026-11-25)`, workspace `--release` (`opt-level=3`, `lto="thin"`, `codegen-units=1`, `panic="abort"`), commit `274a9a6`, `RulesetVersion::Standard2026_02`, `seed=202602`, `order_seed=41`, `roots=4`, `depth=4`, `width=3`.
 - **protocol:** 2 completed independent launches × 10 paired randomized windows (~15–20s per variant per window; 3rd launch interrupted mid-window 5 by host restart). every paired window verified identical expanded edges, decisions, trace hash, and restored root hashes.
@@ -87,7 +130,7 @@ each track ran three randomized launch pairs (`seed=20261206`). rates count reta
   - **high-batch compiled `bf16` PPO (`N=1,536`, `12` threads, `--compile-fast --rollout-defer-sync --cohort-drain`, `3` updates, `~440k` dec/update on u2–u3):** `prizeline` total wall **`465.9s` vs `551.9s` (`1.185×`)**; steady u2–u3 mean **`2,637` vs `2,407` dec/s (`+9.6%`)**, collection **`47.6s` vs `63.6s` (`1.338×` faster collection)**, optimizer `119.7s` vs `121.7s` (`72%` of L4 update wall time); matching value loss (`0.088–0.095` vs `0.089–0.091`), KL (`0.0044/0.0102/0.0171` vs `0.0043/0.0097/0.0166`), and clip fraction (`0.047/0.078/0.104` vs `0.046/0.076/0.102`).
 
 ### workspace verification snapshot (2026-12-07 — **measurement**)
-receipts for the counts quoted in `README.md`. correctness and inventory only; the timings below are single launches and are not benchmark results.
+historical correctness and inventory snapshot. see the [current catalog check](#standard-registry-check) for the counts quoted in the README. the timings below are single launches.
 - **host & toolchain:** AMD Ryzen 7 5800X (8C/16T), Windows 11 Pro N `10.0.26300` (`x86_64-pc-windows-msvc`), `rustc 1.100.1 (20ddd0171 2026-11-25)`, engine sources at commit `3baebc3`, `RulesetVersion::Standard2026_02`. Miri ran on `rustc 1.102.0-nightly (522d96a57 2026-12-05)`.
 - **tests:** `cargo test --workspace --no-fail-fast` (dev profile): **`1,046` passed, `0` failed, `0` ignored**, including `ip_firewall`, `workspace_policy`, `10` synthetic and `12` Worlds 2026 tactical-puzzle tests. `cargo clippy --workspace --all-targets -- -D warnings`: `0` warnings.
 - **Miri:** `cargo +nightly miri test -p prizeline-ffi --lib`: **`8/8` passed** (`153.09s`).
@@ -238,7 +281,8 @@ Each launch reproduced its decision, completion and resize counts in replay. The
 
 - **Full catalog.** With seed 202602, 22 imported lists from events 587, 586 and 574 faced both Finals decks in both seat orders. Within each simulation version, 1-worker split and 4-worker fused (one or two groups) agreed across 88 games and 19,329 decisions after restoring slot order, with no censors. The resolving Item or Supporter was already in discard at 3,948 prompt observations in v1 and zero in v2. Those are repeated observations of effects. On synthetic boards covering 314 creature definitions, the Ability flag disagreed with the core printed-Ability predicate three times in v1 and zero in v2. This checks internal consistency.
 - **Frozen consumer.** With the same pinned card map and descriptor/3, the frozen DLL (`cb5160f`) and new v1 matched on records, tensors, sampled legal ordering, critic bags and outcomes. Ten synthetic seed pairs (740000–740009, both seat orders) covered 4,072 decisions and 3,072 sampled search rows. The clock-only option removed 3,032 metadata mismatches without changing tensors because that descriptor omits `ReadoutDecisionIndex`. Full v2 first diverged in search tensors at tick 4 and actor tensors at tick 5, counting from zero. Keep v2 evaluation separate.
-- **Catalog caveat.** All 147 consumer decks reset in each build. The external test fixture only lists the 374- and 458-definition stages, so its metadata test failed on both DLLs. The pinned 856-key lookup is stale. Of 907 distinct current keys, the frozen DLL resolved 897 and the new DLL resolved all 907. In-memory refreshes using each resolved catalog were idempotent and left all 481 external ID mappings unchanged.
+- **Catalog compatibility.** All 147 consumer decks reset in each build. The external fixture initially rejected both DLLs because it knew only the 374- and 458-definition stages. The updated 480-definition check resolves 897 keys on the frozen DLL and 907 on the candidate. Refreshing the stale 856-key lookup in memory was idempotent and preserved all 481 external ID mappings. The training map stayed byte-identical.
+- **Two-group rollout.** In separate CPU processes on the same Windows host, `cb5160f` and `53be285` used the scaled v1 wrapper, Rust masking, one worker, Python 3.12.10, NumPy 2.4.5 and PyTorch 2.11.0+cu128. Synthetic legal choices used seed 20262204 across 16 seat-swapped pairs from the 147-deck pool. All 530 tick hashes matched across records, active slots, seats, tensors, critic bags and actions. All 32 games finished with identical outcomes over 6,935 decisions, with no censors. This is a separate check from the timed L4 run.
 - **Policy routing.** Compare a single-worker unscheduled pool against two groups and three workers, independently in v1 and v2. Seeds 741000–741020 yielded 4,843 decisions, 21 completed games, zero censors and 76 short waits per version. All 24 arrays, padding, critic bags, slot and seat mappings, and completions agreed after undoing row permutations. The lanes initially tied at tick 283. Exchanging whole episodes 9 and 13 in both arms exercised 12 ticks with one empty lane. This repeats the same games. Neither sample exercised extra attacks.
 - **Shape calculation** on the original 21 games with five policy IDs and rounding to multiples of eight gives 18,832 planned rows with separate padding and 10,688 with joint padding if both groups are ready. GPU time and the effect of waiting for another group are unknown.
 

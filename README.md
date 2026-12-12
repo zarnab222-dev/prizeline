@@ -9,11 +9,11 @@ a zero-dependency Rust rules engine, vectorized RL environment, and imperfect-in
 
 priority order: **rules fidelity, then information safety, then speed.**
 
-> **pre-release · 12 December 2026.** [C header](include/prizeline.h) · [linked consumer](crates/prizeline-ffi/tests/consumer.c) · [benchmarks and gates](docs/BENCHMARKS.md). existing constructors retain v1 observations and rules. select v2 explicitly for a new training cohort.
+> **pre-release · 12 December 2026.** [training guide](docs/TRAINING.md) · [C header](include/prizeline.h) · [linked consumer](crates/prizeline-ffi/tests/consumer.c) · [benchmarks and gates](docs/BENCHMARKS.md). existing constructors retain v1 observations and rules. v2 is opt-in.
 
 ## card coverage
 
-**measurement** at `d38780f` using `cargo run --release -p prizeline-cli -- coverage` on the built-in Standard registry.
+**measurement** at `0ccb541` using `cargo run --release -p prizeline-cli -- coverage` on the built-in Standard registry. [inventory and smoke run](docs/BENCHMARKS.md#standard-registry-check).
 
 | metric | count | notes |
 |---|---:|---|
@@ -69,12 +69,11 @@ cargo +nightly miri test -p prizeline-ffi --lib
 
 ## training and search consumers
 
-the [C11/C++ header](include/prizeline.h) and [linked example](crates/prizeline-ffi/tests/consumer.c) define the buffer contract. ABI version 2 supports both simulation versions.
+**ABI 2 supports two simulation versions.** `*_create` and `*_create_scaled` select v1. for a fresh v1 run, pin the library, card map and schema together. keep the original artifacts for existing checkpoints and evaluations. opt into `PRIZELINE_V2` on both versioned constructors to change Trainer timing, Ability features, critic printing IDs and the search clock.
 
-- **existing runs** use `*_create` or `*_create_scaled`. to isolate the search decision clock, pair a v1 pool with `PRIZELINE_SEARCH_LEGACY_EPISODE_CLOCK`. a schema with no `ReadoutDecisionIndex` slot receives the corrected index in metadata only.
-- **new runs** can select `PRIZELINE_V2` on both versioned constructors. Items and Supporters stay public until their effects finish. the spectator JSON reports the source and seat in `resolvingTrainer` while the card is in play. printed Ability presence, critic printing ids and search decision counts change. keep checkpoint versions separate. record artifact, card map and schema hashes alongside `prizeline_pool_info` and `prizeline_search_info`. handle fingerprints compare configurations within a build.
-- **delivery** is independent of rules. one group can fuse step and encode with group `-1`. optional ticketed delivery groups ready rows by frozen policy. keep the privileged bags and spectator snapshot away from actor inputs. submit once per ticket. release its host buffer only after the final transfer finishes. on a short wait output, keep the returned finishes and retry encode only. on worker failure, discard the affected rollout and reset every slot in that group.
-- **Rust migration** — `MatchSpec` shares registry fields through `Arc`. borrow them or clone to take ownership. struct literals for `PlayerView` and `VisibleCardRefs` now include `resolving_trainer`, and exhaustive zone matches must handle `Zone::Resolving`.
+the [training guide](docs/TRAINING.md) covers artifact checks, matching actor and search handles, buffer lifetimes and retrying a short wait without stepping twice. the [C11 example](crates/prizeline-ffi/tests/consumer.c) runs both a two-group scaled v1 rollout and ticketed delivery on synthetic decks.
+
+**Rust migration.** `MatchSpec` shares registry fields through `Arc`. borrow them or clone to take ownership. struct literals for `PlayerView` and `VisibleCardRefs` now include `resolving_trainer`, and exhaustive zone matches must handle `Zone::Resolving`.
 
 ## architecture
 
@@ -117,7 +116,15 @@ flowchart TD
 
 ## measured results
 
-every row is a **measurement** pinned in [docs/BENCHMARKS.md](docs/BENCHMARKS.md) on one host (AMD Ryzen 7 5800X, Windows 11 Pro N `10.0.26300`, `rustc 1.100.1`, `--release`, `RulesetVersion::Standard2026_02`).
+**measurement · [paired L4 training](docs/BENCHMARKS.md#paired-l4-training).** switching the v1 library from `cb5160f` to `53be285` increased retained decisions/s by **3.16% for collection plus optimization** and **5.72% for rollout** in eight paired updates on one NVIDIA L4. the learner used the existing two-group API. v2 and ticket scheduling were outside the comparison. repeated updates from the same checkpoint produced different weights even within a build. policy quality remains untested.
+
+replay the estimates and exact randomization tests from the [eight timing pairs](docs/bench-l4-20261212.csv) without a GPU or model files.
+
+```sh
+cargo run -q -p prizeline-cli --example replay_l4
+```
+
+**CPU measurements** below used an AMD Ryzen 7 5800X, Windows 11 Pro N `10.0.26300`, `rustc 1.100.1`, `--release` and `RulesetVersion::Standard2026_02`. see [benchmarks and gates](docs/BENCHMARKS.md) for the host conditions of each run.
 
 | workload | result | pins | command (`cargo run --release -p prizeline-cli -- ...`) |
 |---|---|---|---|
@@ -126,13 +133,14 @@ every row is a **measurement** pinned in [docs/BENCHMARKS.md](docs/BENCHMARKS.md
 | masked Finals play with the 42-definition registry, split → fused | 301,445 → 313,850 decisions/s, **1.041×** [1.037, 1.045] | `d38780f`, 8 workers, seed 202602, 10 pairs | `bench-env --workload worlds2026 --slots 256 --threads 8 --groups 1 --api fused --obs-mode masked --seconds 30 --seed 202602` |
 | single-core snapshot restore vs undo journal | `~7.0M–7.7M` dec/s (micro), `~3.0M–3.7M` dec/s (Worlds Finals); snapshots retained after two complete launches | `274a9a6`, seed `202602`, 1 pinned core | `bench-undo` (removed after the gate; run at `274a9a6`) |
 
-the [historical RTX 3080 comparison](docs/BENCHMARKS.md) measured a `2.110×` learner rate ratio across three paired launches. it changed slot count, trainer settings and backend together. the [current CPU results](docs/BENCHMARKS.md#paired-cpu-results) include 95% paired bootstrap intervals, the false positive in the first A/A check and [raw launch data](docs/bench-rl-20261212.csv). GPU and learner throughput remain unmeasured for this change.
+the [paired CPU results](docs/BENCHMARKS.md#paired-cpu-results) include 95% paired bootstrap intervals, the false positive in the first A/A check and [raw launch data](docs/bench-rl-20261212.csv). the historical RTX 3080 comparison changed slot count, trainer settings and backend together.
 
 ## documentation
 
 | document | contents |
 |---|---|
 | [CONTRIBUTING.md](CONTRIBUTING.md) | local checks, Standard card authoring, engine/FFI rules, PR checklist |
+| [docs/TRAINING.md](docs/TRAINING.md) | v1 and v2 handles, artifact verification, async delivery and error recovery |
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | pinned measurements, correctness gates, and optimization keep/prune rules |
 | [docs/PROVENANCE.md](docs/PROVENANCE.md) | independent-authoring contract, author disclosure, crate-boundary IP firewall |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | locked scope decisions and v0.1–v0.4 milestones |

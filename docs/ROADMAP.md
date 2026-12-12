@@ -19,10 +19,10 @@ all unmeasured targets below are **engineering predictions / proposed gates**, n
 - `prizeline-cards-standard`: decklist parser/validator, Worlds 2026 finals + `12` puzzles, crate-boundary IP firewall.
 
 ### v0.2 — vectorized runtime, C ABI, and Standard card-pool expansion (in progress)
-- `prizeline-env` (`VecEnvPool`, `ObsPacker`, `SearchPool`, `#![forbid(unsafe_code)]`) and Miri-checked `prizeline-ffi` C ABI.
-- `1M`-game CPU fuzz soaks with conservation and two-seat noninterference checks.
-- frequency-weighted Standard expansion toward full competitive tournament pool coverage (tracking opcode saturation and complete-decklist playability).
-- remaining for v0.2: `loom`/`shuttle` concurrency checks and in-process Rust CPU opponent inference benchmarks.
+- **available** · `VecEnvPool` and `SearchPool` share validated card data. [ABI 2](TRAINING.md) supports legacy v1, opt-in v2, single-group fused delivery and ticketed policy batches. the [linked C consumer](../crates/prizeline-ffi/tests/consumer.c) checks scaled v1, mixed-version rejection, capacity recovery and buffer ownership.
+- **measured** · [paired CPU gates](BENCHMARKS.md#paired-cpu-results) cover registry reset and fused delivery. [paired L4 training](BENCHMARKS.md#paired-l4-training) covers a library substitution with an unchanged v1 learner interface. device throughput for ticket scheduling and learning quality under v2 remain open.
+- **coverage** · track [registry inventory and exercised definitions](BENCHMARKS.md#standard-registry-check) separately from frequency-weighted competitive decklist playability. continue conservation and two-seat noninterference soaks as the catalog expands.
+- **remaining** · reduced concurrency checks with `loom`/`shuttle` and in-process Rust CPU opponent inference benchmarks.
 
 ### v0.3 — exact solver, belief tracking, and search ladder (planned)
 - game-agnostic `infoset` crate: Kuhn/Leduc validation, micro-set Gambit `.efg` export cross-checked against OpenSpiel (`1e-9`), tabular CFR+/DCFR (`NashConv <= 1e-4`), multi-turn `df-pn` puzzle solver.
