@@ -79,6 +79,54 @@ static void consume(const Buffer *b, const uint64_t *policy, int32_t *actions, i
     CHECK(seen == N);
 }
 
+/* Legacy consumers submit one action per local slot, even when the two groups
+ * have different sizes. A short wait consumes the step, so retry only encode. */
+static void check_scaled_v1(void *pool, void *search, Buffer *a, Buffer *b) {
+    PrizelineRuntimeInfo actor = {0}, branch = {0};
+    OK(prizeline_pool_info(pool, &actor, sizeof(actor)));
+    OK(prizeline_search_info(search, &branch, sizeof(branch)));
+    CHECK(actor.simulation_version == PRIZELINE_LEGACY && actor.n_groups == 2);
+    CHECK(branch.simulation_version == PRIZELINE_LEGACY && branch.search_version == PRIZELINE_LEGACY);
+    CHECK(actor.catalog_fingerprint == branch.catalog_fingerprint);
+    CHECK(actor.schema_fingerprint == branch.schema_fingerprint);
+    CHECK(actor.vocab_fingerprint == branch.vocab_fingerprint);
+    CHECK(actor.obs_mode == 1 && branch.obs_mode == 1);
+
+    Buffer *groups[] = {a, b};
+    PrizelineFinishedGame done[N];
+    const int32_t actions[N] = {0};
+    const uint32_t split = N / 2;
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < 2; ++i) {
+        uint32_t offset = i ? split : 0, n = i ? N - split : split;
+        PrizelineOutView *view = &groups[i]->view;
+        OK(prizeline_pool_encode_sync(pool, (int32_t)i, view));
+        if (!i) view->array_row_caps[0] = 1;
+        OK(prizeline_pool_step_and_encode_async_submit(pool, i, actions + offset, n,
+            NULL, NULL, NULL, NULL, 0, done + offset, n, view));
+    }
+    OK(prizeline_pool_step_and_encode_async_wait(pool, 1, &count));
+    CHECK(count == 0 && b->meta.active_count == N - split);
+    CHECK(prizeline_pool_step_and_encode_async_wait(pool, 0, &count) == PRIZELINE_ERR_BUFFER_TOO_SMALL);
+    CHECK(count == 0 && a->meta.req_cap[0] > 1);
+    a->view.array_row_caps[0] = CAP;
+    OK(prizeline_pool_encode_sync(pool, 0, &a->view));
+    CHECK(a->meta.active_count == split);
+    for (uint32_t slot = 0; slot < N; ++slot) {
+        const Buffer *g = groups[slot >= split];
+        const int32_t *record = g->records[slot < split ? slot : slot - split];
+        int32_t row = record[7];
+        CHECK(row >= 0 && (uint32_t)row < g->meta.active_count && g->slots[row] == slot);
+        CHECK(record[9] == 1);
+        size_t cell = (size_t)row * CAP * 32; /* F5 READOUT, first numeric column */
+        CHECK(((const int8_t *)g->view.arrays[4])[cell] == 1);
+        CHECK(((const float *)g->view.arrays[3])[cell] == 0.25f);
+    }
+    int64_t node = 0;
+    OK(prizeline_search_fork_vec_slot(search, pool, split, 1, &node));
+    OK(prizeline_search_end_context(search, 1));
+}
+
 int main(void) {
     void *reg = NULL, *pool = NULL, *search = NULL, *old = NULL, *paired = NULL;
     PrizelinePoolConfigC cfg = {0};
@@ -121,8 +169,16 @@ int main(void) {
     OK(prizeline_pool_create(reg, &cfg, &schema, &vocab, &old));
     OK(prizeline_pool_create_versioned(reg, &cfg, &schema, NULL, 0, &vocab, PRIZELINE_V2, &pool));
     OK(prizeline_search_create_versioned(reg, &cfg, &schema, NULL, 0, &vocab, PRIZELINE_V2, &search));
+    /* One synthetic field: ReadoutDecisionIndex (7) in F5Num (3), with validity. */
+    const PrizelineFieldSlotSpecC field = {7, 3, 0, 0, 0};
+    const float scale = 0.25f;
+    void *legacy_search = NULL;
+    schema.field_slots_ptr = &field;
+    schema.field_slots_len = 1;
     cfg.n_groups = 2;
-    OK(prizeline_pool_create(reg, &cfg, &schema, &vocab, &paired));
+    cfg.obs_mode = 1;
+    OK(prizeline_pool_create_scaled(reg, &cfg, &schema, &scale, 1, &vocab, &paired));
+    OK(prizeline_search_create_scaled(reg, &cfg, &schema, &scale, 1, &vocab, &legacy_search));
     OK(prizeline_registry_destroy(reg));
     free(ids);
     free(meta);
@@ -183,6 +239,9 @@ int main(void) {
     OK(prizeline_search_destroy(search));
     OK(prizeline_pool_batch_release(pool, a.ticket));
     OK(prizeline_pool_destroy(pool));
+    OK(prizeline_pool_reset_all(paired, defs, ext, seeds, N));
+    check_scaled_v1(paired, legacy_search, &a, &b);
+    OK(prizeline_search_destroy(legacy_search));
     /* One policy can read two disjoint buffers without waiting for a new cohort. */
     const uint64_t common[N * 2] = {0};
     PrizelineInferenceBatch merged[N];
