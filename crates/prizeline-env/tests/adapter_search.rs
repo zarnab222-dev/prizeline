@@ -766,3 +766,53 @@ fn search_registrations_share_one_registry() {
     let err = with_world(&[], 0, |_, snap| sp.begin_live_main(6, &bad, snap)).unwrap_err();
     assert_eq!(err, EnvError::UnsupportedCard { def_id: 999 });
 }
+
+/// An intervention on the actor clock must leave the legacy mask draw stream,
+/// rules, sampled worlds and action columns alone.
+#[test]
+fn episode_clock_only_changes_the_legacy_search_readout() {
+    use prizeline_env::{SearchVersion, SemanticField, StepInputs, VecEnvPool, obs::rec};
+
+    let schema = SchemaDescriptor::reference_v4();
+    let col = schema.field_slots.iter()
+        .find(|s| s.semantic_field == SemanticField::ReadoutDecisionIndex).unwrap().col_idx as usize;
+    let cfg = PoolConfig::new(1, 1);
+    let mut actor = VecEnvPool::new(
+        synthetic_card_pool(), schema.clone(), synthetic_vocab(), cfg,
+    ).unwrap();
+    let (defs, ext, seeds) = common::reset_inputs(1);
+    actor.reset_all(&defs, &ext, &seeds).unwrap();
+    let make = |version| SearchPool::new_versioned(
+        synthetic_card_pool(), schema.clone(), synthetic_vocab(), cfg.adapter,
+        ObsMode::ServedLiveMasked(LiveMaskConfig::default()), 1, version,
+    ).unwrap();
+    let mut old = make(SearchVersion::Legacy);
+    let mut corrected = make(SearchVersion::LegacyEpisodeClock);
+    let mut a = buffers(1, BIG_CAPS, false);
+    let mut b = buffers(1, BIG_CAPS, false);
+    for index in 0..20 {
+        actor.encode_sync(-1, &mut a.view()).unwrap();
+        let mut x = old.fork_from_slot(&actor, 0, 0).unwrap();
+        let mut y = corrected.fork_from_slot(&actor, 0, 0).unwrap();
+        assert!(!corrected.node_spec(y).unwrap().defers_trainer_discard());
+        for (i, action) in [-1, -1, 0].into_iter().enumerate() {
+            let left = old.step_many(&[x], &[action], &[true], &[71], Some(&mut a.view())).unwrap();
+            let right = corrected.step_many(&[y], &[action], &[true], &[71], Some(&mut b.view())).unwrap();
+            assert_eq!(left, right);
+            x = left[0].child_id;
+            y = right[0].child_id;
+            assert_eq!(a.record(0)[rec::DECISION_INDEX], i as i32 + 1);
+            assert_eq!(b.record(0)[rec::DECISION_INDEX], index + i32::from(action >= 0));
+            // F5Num is the first f32 plane. Equalize just the intervened cell.
+            b.f32s[0][col] = a.f32s[0][col];
+            b.records[rec::DECISION_INDEX] = a.records[rec::DECISION_INDEX];
+            assert_eq!(a.digest(), b.digest(), "index {index}, edge {i}");
+        }
+        let mut done = Vec::new();
+        actor.step_sync(-1, &StepInputs::actions_only(&[0]), 1, &mut done).unwrap();
+        if !done.is_empty() {
+            assert!(index >= 4);
+            break;
+        }
+    }
+}
