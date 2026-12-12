@@ -605,7 +605,8 @@ mod tests {
 
     #[test]
     fn sync_and_async_match_through_refills() {
-        for workload in ["micro", "worlds2026"] {
+        let mut finals = None;
+        for workload in ["micro", "worlds2026", "worlds2026-full"] {
             let mut results = Vec::new();
             for (groups, api) in [
                 ("1", "split"),
@@ -633,6 +634,14 @@ mod tests {
                 .unwrap();
                 opts.config.decision_limit = 4;
                 let mut driver = Driver::new(&opts).unwrap();
+                if workload != "micro" {
+                    let defs = if workload == "worlds2026-full" {
+                        prizeline_cards_standard::all_standard_cards().len()
+                    } else {
+                        prizeline_cards_standard::worlds_2026::worlds_2026_cards().len()
+                    };
+                    assert_eq!(driver.pool.catalog().card_defs().len(), defs);
+                }
                 let mut stats = Stats::default();
                 for _ in 0..TRACE_TICKS {
                     driver.tick(&mut stats, opts.api, true).unwrap();
@@ -652,6 +661,11 @@ mod tests {
             assert_eq!(results[0], results[1], "split across group counts");
             assert_eq!(results[1], results[2], "split vs fused with two groups");
             assert_eq!(results[0], results[3], "split vs fused with one group");
+            match workload {
+                "worlds2026" => finals = Some(results[0]),
+                "worlds2026-full" => assert_eq!(Some(results[0]), finals, "same games and refills"),
+                _ => {}
+            }
         }
     }
 }
