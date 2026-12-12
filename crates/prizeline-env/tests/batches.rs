@@ -152,6 +152,12 @@ fn leased_buffers_and_action_tickets_have_independent_lifetimes() {
     ));
     assert_eq!(pool.group_state(1).unwrap(), GroupState::SteppingInFlight);
     pool.release_batch(other).unwrap();
+    // A malformed host view can be replaced without consuming the wait.
+    assert!(matches!(
+        pool.batch_wait(1, 1, &mut done, &mut a.view()),
+        Err(EnvError::InvalidArg(_))
+    ));
+    assert_eq!(pool.group_state(1).unwrap(), GroupState::SteppingInFlight);
     let drained = pool
         .batch_wait(1, 1, &mut done, &mut b.view())
         .unwrap()

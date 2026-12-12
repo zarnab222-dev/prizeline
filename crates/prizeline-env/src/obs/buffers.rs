@@ -124,7 +124,7 @@ impl ObsSrc<'_> {
         }
     }
 
-    fn seq_rows(&self) -> u32 {
+    pub(crate) fn seq_rows(&self) -> u32 {
         match self {
             ObsSrc::Wide(o) => o.seq_rows(),
             ObsSrc::Packed(p, _) => super::seq_rows(&p.counts, p.native_seq_rows),
@@ -401,6 +401,36 @@ pub(crate) struct ActiveEntry<'a> {
     pub priv_bags: Option<&'a ([i32; PRIV_HAND_WIDTH], [i32; PRIV_PRIZE_WIDTH])>,
 }
 
+impl OutView<'_> {
+    pub(crate) fn check_layout(
+        &self, schema: &ResolvedSchema, n: usize, wants_priv: bool,
+    ) -> Result<(), EnvError> {
+        if self.records.len() < n * rec::WIDTH
+            || self.active_slots.len() < n
+            || self.acting_seats.len() < n
+            || self.family_count.len() < n * Family::COUNT
+            || self.arrays.len() != ArrayId::COUNT
+        {
+            return Err(EnvError::InvalidArg("out view smaller than group slot count"));
+        }
+        for (a, buf) in ArrayId::ALL.iter().zip(&self.arrays) {
+            let need = n.checked_mul(self.row_caps[a.family() as usize] as usize)
+                .and_then(|v| v.checked_mul(schema.width(*a)))
+                .ok_or(EnvError::InvalidArg("out array size overflow"))?;
+            if buf.dtype() != a.dtype() || buf.len() < need {
+                return Err(EnvError::InvalidArg("out array dtype or length mismatch"));
+            }
+        }
+        if wants_priv
+            && (self.priv_opp_hand.as_ref().is_none_or(|p| p.len() < n * PRIV_HAND_WIDTH)
+                || self.priv_own_prizes.as_ref().is_none_or(|p| p.len() < n * PRIV_PRIZE_WIDTH))
+        {
+            return Err(EnvError::InvalidArg("ctde priv_bags buffers missing or undersized"));
+        }
+        Ok(())
+    }
+}
+
 /// Validate a view, compute `req_cap` / `seq_len`, write records, and (only if
 /// every family fits) write the batch. Never truncates: on overflow the batch
 /// arrays are untouched and `BufferTooSmall` carries `req_cap`.
@@ -411,27 +441,7 @@ pub(crate) fn assemble(
     out: &mut OutView<'_>,
 ) -> Result<OutMeta, EnvError> {
     let n = records.len();
-    if out.records.len() < n * rec::WIDTH
-        || out.active_slots.len() < n
-        || out.acting_seats.len() < n
-        || out.family_count.len() < n * Family::COUNT
-        || out.arrays.len() != ArrayId::COUNT
-    {
-        return Err(EnvError::InvalidArg("out view smaller than group slot count"));
-    }
-    for (a, buf) in ArrayId::ALL.iter().zip(&out.arrays) {
-        let need = n * out.row_caps[a.family() as usize] as usize * schema.width(*a);
-        if buf.dtype() != a.dtype() || buf.len() < need {
-            return Err(EnvError::InvalidArg("out array dtype or length mismatch"));
-        }
-    }
-    let wants_priv = active.iter().any(|e| e.priv_bags.is_some());
-    if wants_priv
-        && (out.priv_opp_hand.as_ref().is_none_or(|p| p.len() < n * PRIV_HAND_WIDTH)
-            || out.priv_own_prizes.as_ref().is_none_or(|p| p.len() < n * PRIV_PRIZE_WIDTH))
-    {
-        return Err(EnvError::InvalidArg("ctde priv_bags buffers missing or undersized"));
-    }
+    out.check_layout(schema, n, active.iter().any(|e| e.priv_bags.is_some()))?;
 
     let mut req_cap = [0u32; 6];
     let mut max_seq = 0u32;

@@ -35,6 +35,9 @@ use crate::schema::{ResolvedSchema, SchemaDescriptor};
 use crate::vocab::VocabRemap;
 use crate::{CardCatalog, CardPool, EnvError, SimulationVersion};
 
+mod batches;
+pub use batches::{PolicySpan, ScheduledBatch};
+
 /// Pool construction parameters.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PoolConfig {
@@ -76,6 +79,42 @@ pub struct FinishedGame {
     pub censored: bool,
     pub decisions: u32,
     pub seed: u64,
+}
+
+/// Why a position stopped. This is independent of the legacy numeric reward.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum TerminalReason {
+    Ongoing = 0,
+    Win = 1,
+    Draw = 2,
+    SuddenDeathTiebreak = 3,
+    DecisionLimit = 4,
+    TurnLimit = 5,
+}
+
+impl From<MatchOutcome> for TerminalReason {
+    fn from(outcome: MatchOutcome) -> Self {
+        match outcome {
+            MatchOutcome::Winner(_) => Self::Win,
+            MatchOutcome::Draw => Self::Draw,
+            MatchOutcome::SuddenDeathTiebreak => Self::SuddenDeathTiebreak,
+        }
+    }
+}
+
+impl PoolConfig {
+    fn reason(&self, st: &MatchState, decisions: u32) -> TerminalReason {
+        if let Some(outcome) = st.outcome() {
+            outcome.into()
+        } else if self.decision_limit > 0 && decisions >= self.decision_limit {
+            TerminalReason::DecisionLimit
+        } else if self.max_turns > 0 && st.turn() > self.max_turns {
+            TerminalReason::TurnLimit
+        } else {
+            TerminalReason::Ongoing
+        }
+    }
 }
 
 /// Lane-group state.
@@ -261,6 +300,7 @@ pub struct VecEnvPool {
     workers: Vec<(Sender<Job>, Option<JoinHandle<()>>)>,
     groups: Vec<GroupCtl>,
     cache: Vec<SlotCache>,
+    schedule: Option<Box<batches::Schedule>>,
 }
 
 /// Seat moving first, derived purely from the slot seed.
@@ -438,17 +478,11 @@ fn step_slot(shared: &Shared, slot: usize, cell: &mut Option<MatchSlot>, step: &
         settle(&mut ms.st, &ms.spec, out);
     }
     ms.decisions += 1;
-    let cfg = &shared.cfg;
-    let finished = if let Some(outcome) = ms.st.outcome() {
-        Some((winner_code(outcome), false))
-    } else if (cfg.decision_limit > 0 && ms.decisions >= cfg.decision_limit)
-        || (cfg.max_turns > 0 && ms.st.turn() > cfg.max_turns)
-    {
-        Some((-1, true))
-    } else {
-        None
+    let (winner, censored) = match shared.cfg.reason(&ms.st, ms.decisions) {
+        TerminalReason::Ongoing => return None,
+        TerminalReason::DecisionLimit | TerminalReason::TurnLimit => (-1, true),
+        _ => (winner_code(ms.st.outcome().expect("terminal outcome")), false),
     };
-    let (winner, censored) = finished?;
     ms.finished = Some((winner, censored));
     Some(FinishedGame {
         slot: slot as u32,
@@ -609,8 +643,9 @@ impl VecEnvPool {
         cfg: PoolConfig,
         version: SimulationVersion,
     ) -> Result<Self, EnvError> {
-        if cfg.n_slots == 0 || cfg.n_workers == 0 {
-            return Err(EnvError::InvalidArg("n_slots and n_workers must be >= 1"));
+        if cfg.n_slots == 0 || cfg.n_slots > i32::MAX as usize
+            || cfg.n_workers == 0 || cfg.n_workers > crate::MAX_SEARCH_THREADS {
+            return Err(EnvError::InvalidArg("invalid slot count or worker count"));
         }
         if !matches!(cfg.n_groups, 1 | 2) || (cfg.n_groups == 2 && cfg.n_slots < 2) {
             return Err(EnvError::InvalidArg("n_groups must be 1, or 2 with n_slots >= 2"));
@@ -659,6 +694,7 @@ impl VecEnvPool {
             workers,
             groups,
             cache: vec![FRESH_CACHE; n],
+            schedule: None,
         })
     }
 
@@ -755,6 +791,9 @@ impl VecEnvPool {
 
     /// Mark every slot of group `gi` as needing a reset and drop its cached maps.
     fn poison_group(&mut self, gi: usize) {
+        if let Some(s) = &mut self.schedule {
+            s.invalidate(gi);
+        }
         let g = &mut self.groups[gi];
         for c in &mut self.cache[g.lo..g.hi] {
             *c = SlotCache {
@@ -869,7 +908,11 @@ impl VecEnvPool {
                 )
             })
             .collect::<Result<Vec<_>, _>>()?;
-        self.dispatch_resets(items)
+        self.dispatch_resets(items)?;
+        if let Some(s) = &mut self.schedule {
+            s.reset_all();
+        }
+        Ok(())
     }
 
     /// Unconditionally reset one slot (live, terminal, censored, or empty) while
@@ -888,7 +931,13 @@ impl VecEnvPool {
             return Err(EnvError::Busy);
         }
         let item = self.build_refill(slot, deck_def, deck_ext, seed)?;
-        self.dispatch_resets(vec![item])
+        self.dispatch_resets(vec![item])?;
+        let gi = self.group_of_slot(slot);
+        if let Some(s) = &mut self.schedule {
+            s.invalidate(gi);
+            s.new_episode(slot);
+        }
+        Ok(())
     }
 
     fn dispatch_run(&mut self, gi: usize, step: Option<Arc<OwnedStep>>, encode: bool) {
@@ -971,9 +1020,11 @@ impl VecEnvPool {
         if finished_cap < n_group {
             return Err(EnvError::InvalidArg("finished_cap < n_group_slots"));
         }
-        if inputs.actions.len() != n_group {
-            return Err(EnvError::InvalidArg("actions length must equal n_group_slots"));
-        }
+        let actions = match &self.schedule {
+            Some(s) => s.scatter(gi, g.lo, n_group, inputs.actions)?,
+            None if inputs.actions.len() == n_group => inputs.actions.to_vec(),
+            None => return Err(EnvError::InvalidArg("actions length must equal n_group_slots")),
+        };
         let n_refill = inputs.refill_slots.len();
         let m = self.shared.cards.match_cards();
         if inputs.refill_seeds.len() != n_refill
@@ -1003,7 +1054,7 @@ impl VecEnvPool {
                 inputs.refill_seeds[k],
             )?);
         }
-        for (i, &a) in inputs.actions.iter().enumerate() {
+        for (i, &a) in actions.iter().enumerate() {
             let slot = g.lo + i;
             let refilled = refills.iter().any(|r| r.slot == slot);
             let visible = self.cache[slot].visible;
@@ -1013,7 +1064,7 @@ impl VecEnvPool {
         }
         Ok(OwnedStep {
             lo: g.lo,
-            actions: inputs.actions.to_vec(),
+            actions,
             refills,
         })
     }
@@ -1025,6 +1076,9 @@ impl VecEnvPool {
         }
         for r in &step.refills {
             self.cache[r.slot].terminal_seen = false;
+            if let Some(s) = &mut self.schedule {
+                s.new_episode(r.slot);
+            }
         }
     }
 
@@ -1047,6 +1101,7 @@ impl VecEnvPool {
         finished_cap: usize,
         encode: bool,
     ) -> Result<(), EnvError> {
+        self.require_unscheduled()?;
         let gi = self.group_index(group_id)?;
         if self.groups[gi].state != GroupState::Idle {
             return Err(EnvError::Busy);
@@ -1069,13 +1124,23 @@ impl VecEnvPool {
         out_finished: &mut Vec<FinishedGame>,
         out_view: &mut OutView<'_>,
     ) -> Result<crate::OutMeta, EnvError> {
+        self.require_unscheduled()?;
         let gi = self.group_index(group_id)?;
+        self.wait_inner(gi, out_finished, out_view)
+    }
+
+    fn wait_inner(
+        &mut self,
+        gi: usize,
+        out_finished: &mut Vec<FinishedGame>,
+        out_view: &mut OutView<'_>,
+    ) -> Result<crate::OutMeta, EnvError> {
         if self.groups[gi].state != GroupState::SteppingInFlight || !self.groups[gi].encode {
             return Err(EnvError::InvalidArg("group has no in-flight step_and_encode"));
         }
         let shards = self.collect(gi).inspect_err(|_| out_finished.clear())?;
         shards.commit_finished(out_finished);
-        let meta = self.assemble_reports(&shards, out_view);
+        let meta = self.assemble_reports(gi, &shards, out_view);
         self.recycle(shards);
         meta
     }
@@ -1117,20 +1182,30 @@ impl VecEnvPool {
         group_id: i32,
         out_view: &mut OutView<'_>,
     ) -> Result<crate::OutMeta, EnvError> {
+        self.require_unscheduled()?;
         let gi = self.group_index(group_id)?;
+        self.encode_inner(gi, out_view)
+    }
+
+    fn encode_inner(
+        &mut self,
+        gi: usize,
+        out_view: &mut OutView<'_>,
+    ) -> Result<crate::OutMeta, EnvError> {
         if self.groups[gi].state != GroupState::Idle {
             return Err(EnvError::Busy);
         }
         self.check_healthy(gi)?;
         self.dispatch_run(gi, None, true);
         let shards = self.collect(gi)?;
-        let meta = self.assemble_reports(&shards, out_view);
+        let meta = self.assemble_reports(gi, &shards, out_view);
         self.recycle(shards);
         meta
     }
 
     fn assemble_reports(
-        &self,
+        &mut self,
+        gi: usize,
         shards: &Shards,
         out_view: &mut OutView<'_>,
     ) -> Result<crate::OutMeta, EnvError> {
@@ -1150,7 +1225,16 @@ impl VecEnvPool {
                 });
             }
         }
+        if let Some(s) = &mut self.schedule {
+            s.route(gi, &mut active);
+        }
         assemble(&self.shared.schema, &records, &active, out_view)
+    }
+
+    /// Query after collecting the completion and before resetting or refilling the slot.
+    pub fn terminal_reason(&self, slot: usize) -> Result<TerminalReason, EnvError> {
+        let snap = self.snapshot_slot(slot)?;
+        Ok(self.config().reason(&snap.state, snap.decisions))
     }
 
     /// Full copy of a slot (its group must be `Idle`).

@@ -272,3 +272,28 @@ fn validation_errors_do_not_poison() {
     assert_eq!(p.encode_sync(-1, &mut b.view()).unwrap().active_count, 4);
     assert!(p.snapshot_slot(0).is_ok());
 }
+
+#[test]
+fn scheduled_failure_preserves_old_transfer_but_revokes_actions() {
+    let mut p = pool(3, 2, 1);
+    let mut a = bufs(3);
+    let mut b = bufs(3);
+    p.configure_batches(&[[1, 2]; 3], 8, 2).unwrap();
+    let old = p.batch_encode(-1, 0, &mut a.view()).unwrap().ticket;
+    p.inject_fault(Fault::Step, 1);
+    let input = StepInputs::actions_only(&[0; 3]);
+    p.batch_submit(-1, old, &input).unwrap();
+    let mut done = stale_finished();
+    assert!(matches!(p.batch_wait(-1, 1, &mut done, &mut b.view()), Err(EnvError::Panic)));
+    assert!(done.is_empty());
+    assert!(matches!(p.batch_encode(-1, 1, &mut b.view()), Err(EnvError::Panic)));
+    p.clear_faults();
+    let (d, e, s) = reset_inputs(3);
+    p.reset_all(&d, &e, &s).unwrap();
+    assert!(matches!(p.batch_encode(-1, 0, &mut b.view()), Err(EnvError::Busy)));
+    p.release_batch(old).unwrap();
+    let fresh = p.batch_encode(-1, 0, &mut b.view()).unwrap().ticket;
+    assert_eq!(a.digest(), b.digest());
+    assert!(p.batch_submit(-1, old, &input).is_err());
+    p.release_batch(fresh).unwrap();
+}

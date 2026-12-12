@@ -40,7 +40,10 @@ pub use obs::{
     OutView, SelectionFields, SelectionInputs, SlotRecord, live_mask_draws, served_selection_mask,
     served_unknown_pick,
 };
-pub use pool::{FinishedGame, GroupState, PoolConfig, SlotSnapshot, StepInputs, VecEnvPool};
+pub use pool::{
+    FinishedGame, GroupState, PolicySpan, PoolConfig, ScheduledBatch, SlotSnapshot, StepInputs,
+    TerminalReason, VecEnvPool,
+};
 pub use schema::{
     AreaCodes, ArrayId, DType, F4Types, F5Tokens, Family, FieldSlotSpec, OverrideExtIds,
     PromptCode, SchemaDescriptor, SelectionContexts, SemanticField, StaticZeroGroup, ZoneCodes,

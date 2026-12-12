@@ -700,6 +700,10 @@ impl SearchPool {
         Ok(inner.st.mark_revealed_hand(&inner.spec, seat, card_defs))
     }
 
+    pub fn terminal_reason(&self, id: i64) -> Result<crate::TerminalReason, EnvError> {
+        Ok(self.node(id)?.st.outcome().map_or(crate::TerminalReason::Ongoing, Into::into))
+    }
+
     /// Adapter column map at a decision node (empty for terminal nodes).
     pub fn get_legal_actions(&self, id: i64) -> Result<ActionMap, EnvError> {
         Ok(self.shared.map_of(self.node(id)?).clone())
