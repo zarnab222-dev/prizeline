@@ -1,8 +1,4 @@
-//! Item/Supporter discard timing. The official English Advanced Manual (2025), B-01 and
-//! B-03, and the official rulebook's Trainer sequence put a played Item or Supporter in
-//! the discard pile only after its effect resolves; the February 2026 Professor update
-//! keeps that sequence. (Source URL lives in the commit message: core is name-isolated.)
-//! Fixtures below are synthetic definitions authored for this test, not printed cards.
+//! Synthetic timing witnesses for Advanced Manual B-01 and B-03, steps 2–4.
 
 use super::*;
 use crate::bytecode::TriggerKind;
@@ -75,7 +71,17 @@ fn assert_resolving(st: &MatchState, spec: &MatchSpec, card: CardId) {
     let def = spec.def_id_of(card);
     for viewer in [Seat::P0, Seat::P1] {
         assert_eq!(st.resolving_trainer(spec), Some((def, P0)));
-        let view = st.player_view(spec, viewer);
+        let mut view = st.player_view(spec, viewer);
+        assert_eq!(view.resolving_trainer, Some((def, P0)));
+        let key = st.infoset_hash(spec, viewer);
+        assert_eq!(key, view.infoset_hash());
+        view.resolving_trainer = Some((if def == ITEM { SUPPORTER } else { ITEM }, P0));
+        assert_ne!(key, view.infoset_hash(), "nested prompts must retain the public source");
+        let mut ids = [0; crate::MAX_CARDS];
+        ids[card.0 as usize] = 712;
+        let refs = st.visible_card_refs(spec, viewer, &ids);
+        let (source, owner) = refs.resolving_trainer.unwrap();
+        assert_eq!((source.def_id, source.ext_id, owner), (def, 712, P0));
         assert!(!view.own_discard.contains(&def) && !view.opp_discard.contains(&def));
         assert_opp_noninterference(st, spec, viewer);
     }

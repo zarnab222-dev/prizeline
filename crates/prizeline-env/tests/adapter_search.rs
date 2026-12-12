@@ -686,6 +686,10 @@ fn versioned_search_preserves_known_decision_indices_across_forks_and_noops() {
         ).unwrap();
         let (defs, ext, seeds) = common::reset_inputs(1);
         pool.reset_all(&defs, &ext, &seeds).unwrap();
+        assert_eq!(
+            pool.snapshot_slot(0).unwrap().spec.defers_trainer_discard(),
+            version == V::V2
+        );
         let mut b = buffers(1, BIG_CAPS, false);
         for _ in 0..5 {
             pool.encode_sync(-1, &mut b.view()).unwrap();
@@ -700,6 +704,7 @@ fn versioned_search_preserves_known_decision_indices_across_forks_and_noops() {
         assert!(create(other).fork_from_slot(&pool, 0, 0).is_err());
         let mut sp = create(version);
         let mut node = sp.fork_from_slot(&pool, 0, 0).unwrap();
+        assert_eq!(sp.node_spec(node).unwrap().defers_trainer_discard(), version == V::V2);
         let mut child = buffers(1, BIG_CAPS, false);
         for (i, action) in [-1, -1, 0, -1].into_iter().enumerate() {
             let rows = sp.step_many(&[node], &[action], &[false], &[29], Some(&mut child.view())).unwrap();
@@ -729,6 +734,7 @@ fn versioned_printed_ability_and_unobserved_live_clock() {
         ).unwrap();
         with_world(&[], 0, |defs, world| {
             let root = sp.begin_live_main(3, defs, world).unwrap();
+            assert_eq!(sp.node_spec(root).unwrap().defers_trainer_discard(), v == V::V2);
             let mut b = buffers(1, BIG_CAPS, false);
             sp.step_many(&[root], &[-1], &[false], &[5], Some(&mut b.view())).unwrap();
             assert_eq!(b.cell(a.array_id, 0, 0, a.col_idx as usize) != 0.0, v == V::V2);
