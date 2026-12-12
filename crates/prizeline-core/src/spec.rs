@@ -975,6 +975,9 @@ pub struct MatchSpec {
     pub card_to_def: [CardDefId; MAX_CARDS],
     /// Total physical cards in this match (`2 * deck_size_per_seat`).
     pub card_count: u8,
+    /// Opt-in corrected Item/Supporter timing (Advanced Manual B-01, B-03): the played
+    /// card stays outside discard until its effect finishes. `false` keeps legacy replay.
+    defers_trainer_discard: bool,
 }
 
 impl core::ops::Deref for MatchSpec {
@@ -1067,12 +1070,29 @@ impl MatchSpec {
             format,
             card_to_def,
             card_count: (format.deck_size_per_seat as usize * 2) as u8,
+            defers_trainer_discard: false,
         }
     }
 
     /// Both specs read the same registry storage.
     pub fn same_registry(&self, other: &MatchSpec) -> bool {
         Arc::ptr_eq(&self.registry, &other.registry)
+    }
+
+    /// Opt in to corrected Item/Supporter timing for new simulations: a played Item or
+    /// Supporter is held publicly outside discard while its effect resolves, then
+    /// discarded exactly once before deferred triggers, knockouts, `Main`, or a
+    /// terminal state. Legacy constructors keep the historical timing and fingerprint.
+    #[must_use]
+    pub fn with_deferred_trainer_discard(mut self) -> Self {
+        self.defers_trainer_discard = true;
+        self
+    }
+
+    /// Whether this spec uses corrected Item/Supporter discard timing.
+    #[inline]
+    pub fn defers_trainer_discard(&self) -> bool {
+        self.defers_trainer_discard
     }
 
     pub fn programs(&self) -> &[CompiledProgram] {

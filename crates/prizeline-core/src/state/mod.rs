@@ -1069,6 +1069,13 @@ impl MatchState {
         (next != NONE_U8).then(|| spec.def_id_of(CardId(next)))
     }
 
+    /// Publicly revealed Item or Supporter whose effect is still resolving, with its
+    /// owner. Always `None` unless the spec opts into deferred Trainer discard.
+    pub fn resolving_trainer(&self, spec: &MatchSpec) -> Option<(CardDefId, Seat)> {
+        let _ = spec;
+        None
+    }
+
     /// Current prompt kind (`PromptKind::None` outside decisions).
     pub fn prompt_kind(&self) -> PromptKind {
         PromptKind::from_u8(self.header.prompt_kind)

@@ -2711,3 +2711,4 @@ mod retreat_oracle;
 mod audit_regressions;
 mod m6c_primitives;
 mod audit11;
+mod trainer_timing;
