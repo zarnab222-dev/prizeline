@@ -31,6 +31,40 @@ PL_ASSERT(PRIZELINE_ERR_PANIC == -7, "PRIZELINE_ERR_PANIC");
 
 /* Layouts: 64-bit targets, mirroring layout_tests.rs::wire_layouts. */
 #if UINTPTR_MAX == UINT64_MAX
+PL_SIZE(PrizelinePolicySpan, 24);
+PL_OFF(PrizelinePolicySpan, policy, 0);
+PL_OFF(PrizelinePolicySpan, first_row, 8);
+PL_OFF(PrizelinePolicySpan, rows, 12);
+PL_OFF(PrizelinePolicySpan, padded_rows, 16);
+PL_OFF(PrizelinePolicySpan, seq_len, 20);
+
+PL_SIZE(PrizelineBatchView, 48);
+PL_OFF(PrizelineBatchView, view, 0);
+PL_OFF(PrizelineBatchView, spans, 8);
+PL_OFF(PrizelineBatchView, episodes, 16);
+PL_OFF(PrizelineBatchView, span_count, 24);
+PL_OFF(PrizelineBatchView, ticket, 32);
+PL_OFF(PrizelineBatchView, capacity, 40);
+
+PL_SIZE(PrizelineRuntimeInfo, 80);
+PL_OFF(PrizelineRuntimeInfo, catalog_fingerprint, 0);
+PL_OFF(PrizelineRuntimeInfo, schema_fingerprint, 8);
+PL_OFF(PrizelineRuntimeInfo, vocab_fingerprint, 16);
+PL_OFF(PrizelineRuntimeInfo, abi_version, 24);
+PL_OFF(PrizelineRuntimeInfo, simulation_version, 28);
+PL_OFF(PrizelineRuntimeInfo, search_version, 32);
+PL_OFF(PrizelineRuntimeInfo, n_defs, 36);
+PL_OFF(PrizelineRuntimeInfo, n_slots, 40);
+PL_OFF(PrizelineRuntimeInfo, n_groups, 44);
+PL_OFF(PrizelineRuntimeInfo, n_workers, 48);
+PL_OFF(PrizelineRuntimeInfo, action_adapter, 52);
+PL_OFF(PrizelineRuntimeInfo, obs_mode, 56);
+PL_OFF(PrizelineRuntimeInfo, ctde_priv, 60);
+PL_OFF(PrizelineRuntimeInfo, decision_limit, 64);
+PL_OFF(PrizelineRuntimeInfo, max_turns, 68);
+PL_OFF(PrizelineRuntimeInfo, mask_flags, 72);
+PL_OFF(PrizelineRuntimeInfo, unknown_rate_q31, 76);
+
 PL_SIZE(PrizelineFieldSlotSpecC, 8);
 PL_OFF(PrizelineFieldSlotSpecC, semantic_field, 0);
 PL_OFF(PrizelineFieldSlotSpecC, array_id, 2);
@@ -177,6 +211,31 @@ PL_OFF(PrizelineLiveMainSnapshotC, seed, 96);
 #endif
 
 /* Signatures: exact function pointer types of every exported symbol. */
+PL_SIG(prizeline_abi_version, uint32_t (*)(void));
+PL_SIG(prizeline_simulation_version, uint32_t (*)(void));
+PL_SIG(prizeline_pool_info, int32_t (*)(void *, PrizelineRuntimeInfo *, uint32_t));
+PL_SIG(prizeline_search_info, int32_t (*)(void *, PrizelineRuntimeInfo *, uint32_t));
+PL_SIG(prizeline_pool_terminal_reason, int32_t (*)(void *, uint32_t, uint32_t *));
+PL_SIG(prizeline_search_terminal_reason, int32_t (*)(void *, int64_t, uint32_t *));
+PL_SIG(prizeline_pool_create_versioned,
+       int32_t (*)(void *, const PrizelinePoolConfigC *, const PrizelineSchemaDescriptorC *,
+                   const float *, uint32_t, const PrizelineVocabMapC *, uint32_t, void **));
+PL_SIG(prizeline_search_create_versioned,
+       int32_t (*)(void *, const PrizelinePoolConfigC *, const PrizelineSchemaDescriptorC *,
+                   const float *, uint32_t, const PrizelineVocabMapC *, uint32_t, void **));
+PL_SIG(prizeline_pool_step_and_encode_sync,
+       int32_t (*)(void *, int32_t, const int32_t *, uint32_t, const uint32_t *, const uint16_t *,
+                   const int32_t *, const uint64_t *, uint32_t, PrizelineFinishedGame *, uint32_t,
+                   uint32_t *, const PrizelineOutView *));
+PL_SIG(prizeline_pool_configure_batches, int32_t (*)(void *, const uint64_t *, uint32_t, uint32_t, uint32_t));
+PL_SIG(prizeline_pool_batch_encode, int32_t (*)(void *, int32_t, uint32_t, const PrizelineBatchView *));
+PL_SIG(prizeline_pool_batch_submit,
+       int32_t (*)(void *, int32_t, uint64_t, const int32_t *, uint32_t, const uint32_t *,
+                   const uint16_t *, const int32_t *, const uint64_t *, uint32_t));
+PL_SIG(prizeline_pool_batch_wait,
+       int32_t (*)(void *, int32_t, uint32_t, const PrizelineBatchView *,
+                   PrizelineFinishedGame *, uint32_t, uint32_t *));
+PL_SIG(prizeline_pool_batch_release, int32_t (*)(void *, uint64_t));
 PL_SIG(prizeline_registry_create_standard, int32_t (*)(void **));
 PL_SIG(prizeline_registry_destroy, int32_t (*)(void *));
 PL_SIG(prizeline_registry_card_count, int32_t (*)(void *, uint32_t *));

@@ -3,6 +3,37 @@ use std::mem::{offset_of, size_of};
 #[test]
 #[cfg(target_pointer_width = "64")]
 fn wire_layouts() {
+    assert_eq!(size_of::<PrizelinePolicySpan>(), 24);
+    assert_eq!(offset_of!(PrizelinePolicySpan, policy), 0);
+    assert_eq!(offset_of!(PrizelinePolicySpan, first_row), 8);
+    assert_eq!(offset_of!(PrizelinePolicySpan, rows), 12);
+    assert_eq!(offset_of!(PrizelinePolicySpan, padded_rows), 16);
+    assert_eq!(offset_of!(PrizelinePolicySpan, seq_len), 20);
+    assert_eq!(size_of::<PrizelineBatchView>(), 48);
+    assert_eq!(offset_of!(PrizelineBatchView, view), 0);
+    assert_eq!(offset_of!(PrizelineBatchView, spans), 8);
+    assert_eq!(offset_of!(PrizelineBatchView, episodes), 16);
+    assert_eq!(offset_of!(PrizelineBatchView, span_count), 24);
+    assert_eq!(offset_of!(PrizelineBatchView, ticket), 32);
+    assert_eq!(offset_of!(PrizelineBatchView, capacity), 40);
+    assert_eq!(size_of::<PrizelineRuntimeInfo>(), 80);
+    assert_eq!(offset_of!(PrizelineRuntimeInfo, catalog_fingerprint), 0);
+    assert_eq!(offset_of!(PrizelineRuntimeInfo, schema_fingerprint), 8);
+    assert_eq!(offset_of!(PrizelineRuntimeInfo, vocab_fingerprint), 16);
+    assert_eq!(offset_of!(PrizelineRuntimeInfo, abi_version), 24);
+    assert_eq!(offset_of!(PrizelineRuntimeInfo, simulation_version), 28);
+    assert_eq!(offset_of!(PrizelineRuntimeInfo, search_version), 32);
+    assert_eq!(offset_of!(PrizelineRuntimeInfo, n_defs), 36);
+    assert_eq!(offset_of!(PrizelineRuntimeInfo, n_slots), 40);
+    assert_eq!(offset_of!(PrizelineRuntimeInfo, n_groups), 44);
+    assert_eq!(offset_of!(PrizelineRuntimeInfo, n_workers), 48);
+    assert_eq!(offset_of!(PrizelineRuntimeInfo, action_adapter), 52);
+    assert_eq!(offset_of!(PrizelineRuntimeInfo, obs_mode), 56);
+    assert_eq!(offset_of!(PrizelineRuntimeInfo, ctde_priv), 60);
+    assert_eq!(offset_of!(PrizelineRuntimeInfo, decision_limit), 64);
+    assert_eq!(offset_of!(PrizelineRuntimeInfo, max_turns), 68);
+    assert_eq!(offset_of!(PrizelineRuntimeInfo, mask_flags), 72);
+    assert_eq!(offset_of!(PrizelineRuntimeInfo, unknown_rate_q31), 76);
     assert_eq!(size_of::<PrizelineFieldSlotSpecC>(), 8);
     assert_eq!(offset_of!(PrizelineFieldSlotSpecC, semantic_field), 0);
     assert_eq!(offset_of!(PrizelineFieldSlotSpecC, array_id), 2);
