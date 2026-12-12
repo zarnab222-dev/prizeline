@@ -33,7 +33,7 @@ use crate::obs::{
 use crate::pool::VecEnvPool;
 use crate::schema::{ResolvedSchema, SchemaDescriptor};
 use crate::vocab::VocabRemap;
-use crate::{CardPool, EnvError, PreparedCards, SimulationVersion, bind_match_spec};
+use crate::{CardCatalog, CardPool, EnvError, SimulationVersion};
 
 /// Parallel rounds smaller than this run inline on the calling thread.
 const PAR_MIN: usize = 8;
@@ -449,9 +449,7 @@ impl Drop for Workers {
 pub struct SearchPool {
     // A Weak keeps the address unique even if the actor was dropped.
     checked_source: Weak<crate::pool::Shared>,
-    cards: CardPool,
-    /// `cards`' registry, validated once and shared by every registered root.
-    prepared: Option<PreparedCards>,
+    cards: CardCatalog,
     shared: Arc<Shared>,
     nodes: HashMap<i64, Arc<Node>>,
     ctx_nodes: BTreeMap<u32, Vec<i64>>,
@@ -487,7 +485,7 @@ impl SearchPool {
     }
 
     pub fn new_versioned(
-        cards: CardPool,
+        cards: impl Into<CardCatalog>,
         schema: SchemaDescriptor,
         vocab: VocabRemap,
         adapter: ActionAdapter,
@@ -498,7 +496,8 @@ impl SearchPool {
         if threads == 0 || threads > MAX_SEARCH_THREADS {
             return Err(EnvError::InvalidArg("threads must be in 1..=MAX_SEARCH_THREADS"));
         }
-        let vocab = vocab.validated(cards.card_defs.len())?;
+        let cards = cards.into();
+        let vocab = vocab.validated(cards.card_defs().len())?;
         let version = version.into();
         let simulation = match version {
             SearchVersion::Legacy | SearchVersion::LegacyEpisodeClock => SimulationVersion::Legacy,
@@ -513,7 +512,6 @@ impl SearchPool {
         });
         Ok(Self {
             checked_source: Weak::new(),
-            prepared: cards.prepare().ok(),
             cards,
             shared,
             nodes: HashMap::new(),
@@ -535,6 +533,10 @@ impl SearchPool {
 
     pub fn search_version(&self) -> SearchVersion {
         self.shared.version
+    }
+
+    pub fn catalog(&self) -> &CardCatalog {
+        &self.cards
     }
 
     pub fn node_count(&self) -> usize {
@@ -623,7 +625,7 @@ impl SearchPool {
             if !masks_match || self.shared.adapter != pool.config().adapter
                 || &self.shared.schema.desc != pool.schema()
                 || &self.shared.vocab != pool.vocab()
-                || &self.cards != pool.cards()
+                || !self.cards.compatible(pool.catalog())
             {
                 return Err(EnvError::InvalidArg("incompatible search and actor pools"));
             }
@@ -643,7 +645,7 @@ impl SearchPool {
         decks_def: &[u16],
         snapshot: &SettledMainSnapshot<'_>,
     ) -> Result<i64, EnvError> {
-        let spec = Arc::new(bind_match_spec(&self.cards, self.prepared.as_ref(), decks_def)?);
+        let spec = Arc::new(self.version().configure(self.cards.match_spec(decks_def)?));
         let (st, ext) = MatchState::from_settled_main_snapshot(&spec, snapshot)
             .map_err(EnvError::Invariant)?;
         Ok(self.insert_root(ctx, st, spec, ext, AdapterState::Idle))
@@ -657,7 +659,7 @@ impl SearchPool {
         snapshot: &SettledMainSnapshot<'_>,
         history: SettledMainHistory,
     ) -> Result<i64, EnvError> {
-        let spec = Arc::new(bind_match_spec(&self.cards, self.prepared.as_ref(), decks_def)?);
+        let spec = Arc::new(self.version().configure(self.cards.match_spec(decks_def)?));
         let (st, ext) = MatchState::from_settled_main_snapshot_with_history(&spec, snapshot, history)
             .map_err(EnvError::Invariant)?;
         Ok(self.insert_root(ctx, st, spec, ext, AdapterState::Idle))

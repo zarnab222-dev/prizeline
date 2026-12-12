@@ -14,7 +14,7 @@ use buffer_guard::{Guard, Output, Ranges, View, product};
 use handles::{POOLS, REG, SEARCH};
 use prizeline_core::FormatConfig;
 use prizeline_env::{
-    CardPool, EnvError as Error, FinishedGame, GroupState, SchemaDescriptor, SearchPool,
+    CardCatalog, CardPool, EnvError as Error, FinishedGame, GroupState, SchemaDescriptor, SearchPool,
     SearchVersion, SimulationVersion, StepInputs, VecEnvPool, VocabRemap,
 };
 use std::{
@@ -70,8 +70,6 @@ impl Pool {
 struct Search {
     env: SearchPool,
     schema: SchemaDescriptor,
-    format: FormatConfig,
-    card_defs: Vec<prizeline_core::CardDef>,
     live_hands: std::collections::HashMap<i64, (u32, Vec<i32>)>,
 }
 
@@ -90,7 +88,7 @@ pub unsafe extern "C" fn prizeline_registry_create_standard(out: *mut *mut c_voi
                 predicates:compiled.predicates,
                 programs: compiled.programs,
                 display_names: compiled.display_names,
-            })?)
+            }.into())?)
         })
     }
 }
@@ -104,7 +102,7 @@ pub unsafe extern "C" fn prizeline_registry_destroy(reg: *mut c_void) -> i32 {
 /// All nonempty buffers must satisfy the crate-level allocation and access contract.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn prizeline_registry_card_count(reg: *mut c_void, out: *mut u32) -> i32 {
-    unsafe { boundary(|g| REG.with(reg, |r| g.output(out, 1)?.set(r.card_defs.len() as u32))) }
+    unsafe { boundary(|g| REG.with(reg, |r| g.output(out, 1)?.set(r.card_defs().len() as u32))) }
 }
 /// # Safety
 /// All nonempty buffers must satisfy the crate-level allocation and access contract.
@@ -156,7 +154,7 @@ pub unsafe extern "C" fn prizeline_registry_ability_group_mask(
             REG.with(reg, |r| {
                 let out = g.output(out_mask, 1)?;
                 let def = r
-                    .card_defs
+                    .card_defs()
                     .get(usize::from(def_id))
                     .ok_or(Error::UnsupportedCard { def_id })?;
                 let mut mask = 0u32;
@@ -199,12 +197,12 @@ fn create<R>(
     schema: *const PrizelineSchemaDescriptorC,
     scales: (*const f32, u32),
     vocab: *const PrizelineVocabMapC,
-    make: impl FnOnce(CardPool, SchemaDescriptor, VocabRemap, prizeline_env::PoolConfig) -> Result<R>,
+    make: impl FnOnce(CardCatalog, SchemaDescriptor, VocabRemap, prizeline_env::PoolConfig) -> Result<R>,
 ) -> Result<R> {
     REG.with(reg, |r| {
         let cfg = config::config(g.one(cfg)?)?;
         let schema = config::schema_with_scales(g, schema, scales.0, scales.1)?;
-        let vocab = config::vocab(g, vocab, r.card_defs.len())?;
+        let vocab = config::vocab(g, vocab, r.card_defs().len())?;
         make(r.clone(), schema, vocab, cfg)
     })
 }
@@ -311,8 +309,6 @@ pub unsafe extern "C" fn prizeline_search_create_versioned(
             };
             let out = g.output(out, 1)?;
             out.set(create(g, reg, cfg, schema, (scales_ptr, n_scales), vocab, |r, s, v, c| {
-                let format = r.format;
-                let card_defs = r.card_defs.clone();
                 SEARCH.insert(Search {
                     env: SearchPool::new_versioned(
                         r,
@@ -324,8 +320,6 @@ pub unsafe extern "C" fn prizeline_search_create_versioned(
                         version,
                     )?,
                     schema: s,
-                    format,
-                    card_defs,
                     live_hands: Default::default(),
                 })
             })?)

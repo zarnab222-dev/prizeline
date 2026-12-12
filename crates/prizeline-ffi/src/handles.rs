@@ -1,7 +1,7 @@
 //! Opaque tokens are never dereferenced. Independent handles run concurrently.
 //! Removing an entry prevents new calls; taking its value waits for current calls.
 use super::{Error, Pool, Result, Search, invalid};
-use prizeline_env::CardPool;
+use prizeline_env::CardCatalog;
 use std::{
     collections::HashMap,
     ffi::c_void,
@@ -50,6 +50,6 @@ impl<T> Handles<T> {
         Ok(())
     }
 }
-pub(crate) static REG: LazyLock<Handles<CardPool>> = LazyLock::new(Handles::new);
+pub(crate) static REG: LazyLock<Handles<CardCatalog>> = LazyLock::new(Handles::new);
 pub(crate) static POOLS: LazyLock<Handles<Pool>> = LazyLock::new(Handles::new);
 pub(crate) static SEARCH: LazyLock<Handles<Search>> = LazyLock::new(Handles::new);

@@ -33,7 +33,7 @@ use crate::obs::{
 };
 use crate::schema::{ResolvedSchema, SchemaDescriptor};
 use crate::vocab::VocabRemap;
-use crate::{CardPool, EnvError, PreparedCards, SimulationVersion, bind_match_spec};
+use crate::{CardCatalog, CardPool, EnvError, SimulationVersion};
 
 /// Pool construction parameters.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -123,10 +123,7 @@ pub struct SlotSnapshot {
 }
 
 pub(crate) struct Shared {
-    cards: CardPool,
-    /// `cards`' registry, validated once and shared by every slot; `None` when
-    /// it is invalid (each reset then reports the error via `CardPool::match_spec`).
-    prepared: Option<PreparedCards>,
+    cards: CardCatalog,
     schema: ResolvedSchema,
     vocab: VocabRemap,
     cfg: PoolConfig,
@@ -606,7 +603,7 @@ impl VecEnvPool {
     }
 
     pub fn new_versioned(
-        cards: CardPool,
+        cards: impl Into<CardCatalog>,
         schema: SchemaDescriptor,
         vocab: VocabRemap,
         cfg: PoolConfig,
@@ -618,12 +615,11 @@ impl VecEnvPool {
         if !matches!(cfg.n_groups, 1 | 2) || (cfg.n_groups == 2 && cfg.n_slots < 2) {
             return Err(EnvError::InvalidArg("n_groups must be 1, or 2 with n_slots >= 2"));
         }
-        let vocab = vocab.validated(cards.card_defs.len())?;
+        let cards = cards.into();
+        let vocab = vocab.validated(cards.card_defs().len())?;
         let schema = ResolvedSchema::new(schema, version)?;
-        let prepared = cards.prepare().ok();
         let shared = Arc::new(Shared {
             cards,
-            prepared,
             schema,
             vocab,
             cfg,
@@ -670,8 +666,12 @@ impl VecEnvPool {
         &self.shared.cfg
     }
 
-    /// The card pool this env was built from (presentation exports read display names).
+    /// Materialize the original owned layout on first use. Prefer `catalog` for reads.
     pub fn cards(&self) -> &CardPool {
+        self.shared.cards.raw()
+    }
+
+    pub fn catalog(&self) -> &CardCatalog {
         &self.shared.cards
     }
 
@@ -780,7 +780,7 @@ impl VecEnvPool {
         if deck_def.len() != m || deck_ext.len() != m {
             return Err(EnvError::InvalidArg("deck arrays must hold match_cards entries"));
         }
-        let spec = bind_match_spec(&self.shared.cards, self.shared.prepared.as_ref(), deck_def)?;
+        let spec = self.shared.cards.match_spec(deck_def)?;
         let mut ext = Box::new([0i32; MAX_CARDS]);
         ext[..m].copy_from_slice(deck_ext);
         Ok(Refill {

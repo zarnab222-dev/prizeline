@@ -35,7 +35,7 @@ pub unsafe extern "C" fn prizeline_pool_snapshot_json(
                 p.reserve(g)?;
                 let len_out = g.output(out_len, 1)?;
                 let snap = p.env.snapshot_slot(slot as usize)?;
-                let json = render(p.env.cards(), p.env.config(), &snap);
+                let json = render(p.env.catalog(), p.env.config(), &snap);
                 let bytes = json.as_bytes();
                 let n = u32::try_from(bytes.len()).map_err(|_| invalid("snapshot too large"))?;
                 len_out.set(n)?;
@@ -49,7 +49,7 @@ pub unsafe extern "C" fn prizeline_pool_snapshot_json(
 }
 
 /// The slot's JSON document.
-pub(crate) fn render(cards: &CardPool, cfg: &PoolConfig, snap: &SlotSnapshot) -> String {
+pub(crate) fn render(cards: &CardCatalog, cfg: &PoolConfig, snap: &SlotSnapshot) -> String {
     let st = &snap.state;
     let spec: &MatchSpec = &snap.spec;
     let ctx = Ctx::new(cards, st, spec, snap);
@@ -78,7 +78,7 @@ pub(crate) fn render(cards: &CardPool, cfg: &PoolConfig, snap: &SlotSnapshot) ->
 }
 
 struct Ctx<'a> {
-    cards: &'a CardPool,
+    cards: &'a CardCatalog,
     st: &'a MatchState,
     spec: &'a MatchSpec,
     ext: &'a [i32; prizeline_core::MAX_CARDS],
@@ -87,7 +87,7 @@ struct Ctx<'a> {
 }
 
 impl<'a> Ctx<'a> {
-    fn new(cards: &'a CardPool, st: &'a MatchState, spec: &'a MatchSpec, snap: &'a SlotSnapshot) -> Self {
+    fn new(cards: &'a CardCatalog, st: &'a MatchState, spec: &'a MatchSpec, snap: &'a SlotSnapshot) -> Self {
         Self {
             cards,
             st,

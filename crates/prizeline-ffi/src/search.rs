@@ -185,7 +185,7 @@ fn live_main(
         ],
     };
     let n = snap.n_cards as usize;
-    let per = s.format.deck_size_per_seat as usize;
+    let per = s.env.catalog().format().deck_size_per_seat as usize;
     if n != 2 * per {
         return Err(invalid("snapshot card count"));
     }
@@ -340,9 +340,9 @@ fn live_main(
             return Err(invalid("additional flag contradicts the base snapshot"));
         }
     }
-    let mut bench_limit = [s.format.bench_limit; 2];
+    let mut bench_limit = [s.env.catalog().format().bench_limit; 2];
     if let Some((stad_def, _, _)) = stadium
-        && let Some(def) = s.card_defs.get(usize::from(stad_def.0))
+        && let Some(def) = s.env.catalog().card_defs().get(usize::from(stad_def.0))
         && let prizeline_core::spec::PassiveEffect::ExpandedBenchIfTeraInPlay { limit } =
             def.passive
     {
@@ -350,7 +350,7 @@ fn live_main(
             let base = seat_idx * 9;
             let has_tera = board[base..base + 9].iter().any(|slot| {
                 slot.root.is_some_and(|(d, _)| {
-                    s.card_defs
+                    s.env.catalog().card_defs()
                         .get(usize::from(d.0))
                         .is_some_and(|cd| cd.is_tera)
                 })
@@ -474,7 +474,7 @@ pub unsafe extern "C" fn prizeline_search_mark_revealed_hand(
                 let raw_defs = g.read(card_defs, n_cards as usize)?;
                 let mut defs = Vec::with_capacity(raw_defs.len());
                 for &d in raw_defs {
-                    if usize::from(d) >= s.card_defs.len() {
+                    if usize::from(d) >= s.env.catalog().card_defs().len() {
                         return Err(Error::UnsupportedCard { def_id: d });
                     }
                     defs.push(CardDefId(d));

@@ -36,7 +36,7 @@ fn create_pair_version(version: u32) -> (*mut c_void, *mut c_void) {
         n_card_meta: n as u32,
         ..Default::default()
     };
-    let reg = REG.insert(r).unwrap();
+    let reg = REG.insert(r.into()).unwrap();
     let (mut p, mut s) = (null_mut(), null_mut());
     unsafe {
         let cfg = config_c(1, 1);
@@ -358,7 +358,7 @@ fn search_n_workers_threads_match_sequential() {
         n_card_meta: n_defs as u32,
         ..Default::default()
     };
-    let reg = REG.insert(r).unwrap();
+    let reg = REG.insert(r.into()).unwrap();
     let (defs, ext) = decks();
     let (mut pool, mut seq, mut par) = (null_mut(), null_mut(), null_mut());
     let threaded = PrizelinePoolConfigC {
@@ -834,7 +834,7 @@ fn search_mark_revealed_hand_and_ability_group_mask() {
     };
     let (defs, ext) = decks();
     let spec = r.match_spec(&defs).unwrap();
-    let reg = REG.insert(r).unwrap();
+    let reg = REG.insert(r.into()).unwrap();
     let (mut pool, mut search) = (null_mut(), null_mut());
     unsafe {
         // 1. prizeline_registry_ability_group_mask checks valid, zero, and out-of-range defs.
@@ -1198,7 +1198,7 @@ fn snapshot_json_contract_and_action_alignment() {
     let mut m = PrizelineOutMeta::default();
     let v = wire(&mut buf, &mut m);
     unsafe {
-        let reg = REG.insert(r).unwrap();
+        let reg = REG.insert(r.into()).unwrap();
         let mut pool = null_mut();
         assert_eq!(prizeline_pool_create(reg, &cfg, &schema_c(), &vocab, &mut pool), 0);
         let mut len = 0u32;
