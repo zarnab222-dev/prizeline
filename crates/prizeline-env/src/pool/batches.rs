@@ -18,6 +18,18 @@ pub struct PolicySpan {
     pub seq_len: u32,
 }
 
+/// One device batch for one frozen policy. For lane i, take rows[i] records
+/// starting at first_row[i]. Concatenate in lane order, then pad once.
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct InferenceBatch {
+    pub policy: u64,
+    pub first_row: [u32; 2],
+    pub rows: [u32; 2],
+    pub padded_rows: u32,
+    pub seq_len: u32,
+}
+
 #[derive(Debug)]
 pub struct ScheduledBatch<'a> {
     pub ticket: u64,
@@ -267,6 +279,78 @@ impl VecEnvPool {
             .as_mut()
             .unwrap()
             .publish(gi, buffer, ticket, meta))
+    }
+
+    /// Build an inference plan from the indicated ready host buffers. A zero
+    /// ticket omits that lane. A one-group pool uses [ticket, 0]. Consecutive
+    /// rows in each range can go straight to device memory in lane order.
+    pub fn inference_batches(
+        &self,
+        tickets: [u64; 2],
+    ) -> Result<impl Iterator<Item = InferenceBatch> + '_, EnvError> {
+        let s = self.schedule()?;
+        if tickets == [0, 0] {
+            return Err(EnvError::InvalidArg("no batch tickets"));
+        }
+        let mut parts: [&[PolicySpan]; 2] = [&[]; 2];
+        for (i, ticket) in tickets.into_iter().enumerate() {
+            if ticket == 0 {
+                continue;
+            }
+            let group = &s.groups[i];
+            if group.pending != Some(ticket) || !s.leases.iter().any(|&(_, t)| t == ticket) {
+                return Err(EnvError::InvalidArg(
+                    "batch is not pending and leased in this lane",
+                ));
+            }
+            parts[i] = &group.spans;
+        }
+        // Two sorted runs. This moves descriptors only, with no host repack.
+        Ok(std::iter::from_fn(move || {
+            let policy = parts
+                .iter()
+                .filter_map(|p| p.first().map(|v| v.policy))
+                .min()?;
+            let mut batch = InferenceBatch {
+                policy,
+                ..Default::default()
+            };
+            for (i, part) in parts.iter_mut().enumerate() {
+                if let Some((span, tail)) = part.split_first()
+                    && span.policy == policy
+                {
+                    batch.first_row[i] = span.first_row;
+                    batch.rows[i] = span.rows;
+                    batch.seq_len = batch.seq_len.max(span.seq_len);
+                    *part = tail;
+                }
+            }
+            let rows = batch.rows[0] + batch.rows[1];
+            batch.padded_rows = rows.div_ceil(s.multiple) * s.multiple;
+            Some(batch)
+        }))
+    }
+
+    /// Nonblocking readiness for a submitted group. Stage worker replies only.
+    /// The subsequent wait still commits outcomes and reports worker failures.
+    pub fn batch_ready(&mut self, id: i32) -> Result<bool, EnvError> {
+        use std::sync::mpsc::TryRecvError;
+        self.schedule()?;
+        let gi = self.group_index(id)?;
+        self.check_healthy(gi)?;
+        let group = &mut self.groups[gi];
+        let rx = group
+            .rx
+            .as_ref()
+            .ok_or(EnvError::InvalidArg("no in-flight batch"))?;
+        while group.arrived.len() < self.workers.len() {
+            match rx.try_recv() {
+                Ok(reply) => group.arrived.push(reply),
+                Err(TryRecvError::Empty) => return Ok(false),
+                Err(TryRecvError::Disconnected) => break,
+            }
+        }
+        Ok(true)
     }
 
     /// Call only after all readers of this host buffer (including DMA) finish.

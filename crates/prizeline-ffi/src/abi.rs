@@ -186,7 +186,7 @@ pub struct PrizelineLiveMainSnapshotC {
     pub seed: u64,
 }
 
-pub use prizeline_env::PolicySpan as PrizelinePolicySpan;
+pub use prizeline_env::{InferenceBatch as PrizelineInferenceBatch, PolicySpan as PrizelinePolicySpan};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]

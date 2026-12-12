@@ -213,6 +213,7 @@ fn async_completion_resize_retry_and_destroy() {
         .insert(Pool {
             info: PrizelineRuntimeInfo::default(),
             leased: Vec::new(),
+            plan: Vec::new(),
             env: VecEnvPool::new(cards, schema, vocab, config).unwrap(),
             pending: [None, None],
             cards: 120,

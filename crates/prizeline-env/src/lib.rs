@@ -41,7 +41,7 @@ pub use obs::{
     served_unknown_pick,
 };
 pub use pool::{
-    FinishedGame, GroupState, PolicySpan, PoolConfig, ScheduledBatch, SlotSnapshot, StepInputs,
+    FinishedGame, GroupState, InferenceBatch, PolicySpan, PoolConfig, ScheduledBatch, SlotSnapshot, StepInputs,
     TerminalReason, VecEnvPool,
 };
 pub use schema::{

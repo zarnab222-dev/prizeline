@@ -51,6 +51,7 @@ struct Pool {
     env: VecEnvPool,
     info: PrizelineRuntimeInfo,
     leased: Vec<(u64, Ranges)>,
+    plan: Vec<PrizelineInferenceBatch>,
     pending: [Option<Pending>; 2],
     cards: usize,
 }
@@ -261,6 +262,7 @@ pub unsafe extern "C" fn prizeline_pool_create_versioned(
                 POOLS.insert(Pool {
                     info: PrizelineRuntimeInfo::new(&r, &s, &v, c, version, None),
                     leased: Vec::new(),
+                    plan: Vec::new(),
                     env: VecEnvPool::new_versioned(r, s, v, c, version)?,
                     pending: [None, None],
                     cards,

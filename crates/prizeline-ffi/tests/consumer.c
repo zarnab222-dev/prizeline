@@ -122,7 +122,7 @@ int main(void) {
     OK(prizeline_pool_create_versioned(reg, &cfg, &schema, NULL, 0, &vocab, PRIZELINE_V2, &pool));
     OK(prizeline_search_create_versioned(reg, &cfg, &schema, NULL, 0, &vocab, PRIZELINE_V2, &search));
     cfg.n_groups = 2;
-    OK(prizeline_pool_create(reg, &cfg, &schema, NULL, 0, &vocab, &paired));
+    OK(prizeline_pool_create(reg, &cfg, &schema, &vocab, &paired));
     OK(prizeline_registry_destroy(reg));
     free(ids);
     free(meta);
@@ -192,6 +192,8 @@ int main(void) {
     OK(prizeline_pool_batch_encode(paired, 1, 1, &b.batch));
     OK(prizeline_pool_batch_encode(paired, 0, 0, &a.batch));
     CHECK(prizeline_pool_inference_batches(paired, b.ticket, a.ticket, merged, N, &count) == -1);
+    CHECK(prizeline_pool_inference_batches(paired, a.ticket, b.ticket, NULL, 0, &count) == -2);
+    CHECK(count == 1);
     OK(prizeline_pool_inference_batches(paired, a.ticket, b.ticket, merged, N, &count));
     CHECK(count == 1 && merged[0].policy == 0 && merged[0].padded_rows == 8);
     CHECK(merged[0].rows[0] == 2 && merged[0].rows[1] == 3);

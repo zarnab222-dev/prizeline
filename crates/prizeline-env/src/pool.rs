@@ -36,7 +36,7 @@ use crate::vocab::VocabRemap;
 use crate::{CardCatalog, CardPool, EnvError, SimulationVersion};
 
 mod batches;
-pub use batches::{PolicySpan, ScheduledBatch};
+pub use batches::{InferenceBatch, PolicySpan, ScheduledBatch};
 
 /// Pool construction parameters.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -273,6 +273,8 @@ struct GroupCtl {
     hi: usize,
     state: GroupState,
     rx: Option<Receiver<RunReply>>,
+    // Filled only when a scheduled consumer asks for nonblocking readiness.
+    arrived: Vec<RunReply>,
     encode: bool,
     /// Slots awaiting a successful reset after a worker failure (`0` = healthy).
     poisoned: usize,
@@ -685,6 +687,7 @@ impl VecEnvPool {
                 hi,
                 state: GroupState::Idle,
                 rx: None,
+                arrived: Vec::new(),
                 encode: false,
                 poisoned: 0,
             })
@@ -964,18 +967,12 @@ impl VecEnvPool {
     fn collect(&mut self, gi: usize) -> Result<Shards, EnvError> {
         let rx = self.groups[gi].rx.take().expect("in-flight group has a receiver");
         let mut shards = Vec::with_capacity(self.workers.len());
-        let mut failed = false;
-        for _ in 0..self.workers.len() {
-            match rx.recv() {
-                Ok(Ok(r)) => shards.push(r),
-                Ok(Err(_)) => failed = true,
-                Err(_) => {
-                    failed = true;
-                    break;
-                }
-            }
+        let group = &mut self.groups[gi];
+        for shard in group.arrived.drain(..).chain(rx).take(self.workers.len()).flatten() {
+            shards.push(shard);
         }
-        self.groups[gi].state = GroupState::Idle;
+        let failed = shards.len() != self.workers.len();
+        group.state = GroupState::Idle;
         let shards = Shards {
             lo: self.groups[gi].lo,
             hi: self.groups[gi].hi,

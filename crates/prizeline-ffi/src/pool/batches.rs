@@ -63,11 +63,20 @@ impl Pool {
             // Each real row owns one episode id and at most one span.
             spans.write(published.spans)?;
             episodes.write(published.episodes)?;
-            count.set(published.spans.len() as u32)?;
-            ticket.set(published.ticket)?;
             self.leased.push((published.ticket, ranges));
-            Ok(())
+            Ok((published.ticket, published.spans.len() as u32))
         });
+        match &result {
+            Ok((t, n)) => {
+                count.set(*n)?;
+                ticket.set(*t)?;
+            }
+            Err(Error::BufferTooSmall { .. } | Error::Panic) => {
+                count.set(0)?;
+                ticket.set(0)?;
+            }
+            _ => {}
+        }
         if let Some(c) = completion
             && matches!(
                 &result,
@@ -76,7 +85,7 @@ impl Pool {
         {
             write_finished(c.finished, c.count, &games)?;
         }
-        result
+        result.map(|_| ())
     }
 }
 
@@ -168,6 +177,54 @@ pub unsafe extern "C" fn prizeline_pool_batch_wait(
                     count: g.output(count, 1)?,
                 };
                 p.deliver(g, id, buffer, batch, Some(sink))
+            })
+        })
+    }
+}
+
+/// # Safety
+/// `ready` must be writable for one u32. This never commits a step.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prizeline_pool_batch_ready(
+    pool: *mut c_void,
+    id: i32,
+    ready: *mut u32,
+) -> i32 {
+    unsafe {
+        boundary(|g| {
+            POOLS.with(pool, |p| {
+                p.reserve(g)?;
+                g.output(ready, 1)?.set(u32::from(p.env.batch_ready(id)?))
+            })
+        })
+    }
+}
+
+/// # Safety
+/// `out` must be writable for `cap` batches, `count` for one u32. Plan
+/// descriptors can be copied or dropped immediately. Input leases remain live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prizeline_pool_inference_batches(
+    pool: *mut c_void,
+    first: u64,
+    second: u64,
+    out: *mut PrizelineInferenceBatch,
+    cap: u32,
+    count: *mut u32,
+) -> i32 {
+    unsafe {
+        boundary(|g| {
+            POOLS.with(pool, |p| {
+                p.reserve(g)?;
+                let out = g.output(out, cap as usize)?;
+                let count = g.output(count, 1)?;
+                p.plan.clear();
+                p.plan.extend(p.env.inference_batches([first, second])?);
+                count.set(p.plan.len() as u32)?;
+                if p.plan.len() > cap as usize {
+                    return Err(Error::BufferTooSmall { req_cap: [0; 6] });
+                }
+                out.write(&p.plan)
             })
         })
     }

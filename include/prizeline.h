@@ -221,6 +221,14 @@ typedef struct PrizelinePolicySpan {
     uint32_t seq_len;
 } PrizelinePolicySpan;
 
+typedef struct PrizelineInferenceBatch {
+    uint64_t policy;
+    uint32_t first_row[2];
+    uint32_t rows[2];
+    uint32_t padded_rows;
+    uint32_t seq_len;
+} PrizelineInferenceBatch;
+
 typedef struct PrizelineBatchView {
     const PrizelineOutView *view;
     PrizelinePolicySpan *spans;
@@ -293,7 +301,8 @@ int32_t prizeline_pool_step_and_encode_sync(
  * order. Keep every view output, spans and episodes live and disjoint until
  * release. Only release after all readers, including DMA, have completed.
  * A busy buffer or invalid layout leaves a wait pending. On -2 wait has
- * committed actions and finished rows. Grow and retry batch_encode only.
+ * committed actions and finished rows. Both -2 and worker panic clear ticket
+ * and span_count. On -2 grow and retry batch_encode only.
  * A worker failure (-7) invalidates the group until every slot is reset.
  * A reset invalidates actions. It never signals transfer completion. */
 int32_t prizeline_pool_configure_batches(void *pool, const uint64_t *policies, uint32_t n_slots,
@@ -307,6 +316,19 @@ int32_t prizeline_pool_batch_wait(void *pool, int32_t id, uint32_t buffer,
                                   const PrizelineBatchView *batch, PrizelineFinishedGame *finished,
                                   uint32_t cap, uint32_t *count);
 int32_t prizeline_pool_batch_release(void *pool, uint64_t ticket);
+
+/* Nonblocking hint for a submitted group. 1 means that wait can collect all
+ * workers, including failures. Only wait commits outcomes and writes rows. */
+int32_t prizeline_pool_batch_ready(void *pool, int32_t id, uint32_t *ready);
+
+/* Pass the lane 0 and 1 tickets, or (ticket,0) for a single-group pool.
+ * Zero skips a lane. Each included batch must still be actionable and leased.
+ * For each policy, copy rows[i] starting at first_row[i] from each source
+ * in lane order into one device batch. Pad only after the last real row.
+ * Return actions to the original lane ranges. A short plan returns -2 and
+ * the required count, with no commit or release. At most n_slots entries. */
+int32_t prizeline_pool_inference_batches(void *pool, uint64_t first, uint64_t second,
+                                        PrizelineInferenceBatch *out, uint32_t cap, uint32_t *count);
 
 /* Registry. */
 int32_t prizeline_registry_create_standard(void **out);
