@@ -737,3 +737,26 @@ fn versioned_printed_ability_and_unobserved_live_clock() {
         });
     }
 }
+
+/// R3: every search registration binds to the pool's one prevalidated registry.
+#[test]
+fn search_registrations_share_one_registry() {
+    let mut sp = search(ActionAdapter::DittoCompat, ObsMode::NativePlayerView);
+    let roots: Vec<i64> = three_roots(&mut sp, 4);
+    let hist = with_world(&[], 2, |decks, snap| {
+        sp.begin_live_main_with_history(5, decks, snap, Default::default())
+    })
+    .unwrap();
+    let first = std::sync::Arc::clone(sp.node_spec(roots[0]).unwrap());
+    for &id in roots.iter().chain([&hist]) {
+        let spec = sp.node_spec(id).unwrap();
+        assert!(spec.same_registry(&first), "node {id}");
+        assert_eq!(**spec, spec_of(&match_decks(&deck_fire(), &deck_water())));
+    }
+    let independent = spec_of(&match_decks(&deck_fire(), &deck_water()));
+    assert!(!first.same_registry(&independent));
+    let mut bad = match_decks(&deck_fire(), &deck_water());
+    bad[0] = 999;
+    let err = with_world(&[], 0, |_, snap| sp.begin_live_main(6, &bad, snap)).unwrap_err();
+    assert_eq!(err, EnvError::UnsupportedCard { def_id: 999 });
+}
