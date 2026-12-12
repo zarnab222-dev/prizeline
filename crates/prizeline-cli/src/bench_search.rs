@@ -108,8 +108,8 @@ impl Bench {
         let cards = CardPool {
             format: spec.format,
             programs: spec.programs().to_vec(),
-            predicates: spec.predicates,
-            card_defs: spec.card_defs,
+            predicates: spec.predicates.clone(),
+            card_defs: spec.card_defs.clone(),
             display_names: Vec::new(),
         };
         let schema = SchemaDescriptor::reference_v4();

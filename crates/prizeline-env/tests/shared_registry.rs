@@ -28,8 +28,8 @@ fn pool_slots_share_one_registry_with_independent_mappings() {
     }
 
     // A refill and a full reset reuse the same registry.
-    let (def, ext) = slot_decks(1, 3);
-    pool.reset_slot(2, &def, &ext, slot_seed(2, 3)).unwrap();
+    let (def, ext) = slot_decks(2, 1);
+    pool.reset_slot(2, &def, &ext, slot_seed(2, 1)).unwrap();
     let refilled = pool.snapshot_slot(2).unwrap();
     assert!(refilled.spec.same_registry(&snaps[0].spec));
     assert_eq!(refilled.spec.card_to_def, snaps[1].spec.card_to_def);

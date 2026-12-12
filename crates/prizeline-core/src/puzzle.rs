@@ -1263,7 +1263,7 @@ mod tests {
 
     fn scripted_item(code: Vec<crate::Instr>) -> MatchSpec {
         let base = spec_with_target_hp(50);
-        let mut defs = base.card_defs;
+        let mut defs = base.card_defs.clone();
         defs[DRAW_ONE as usize].trainer_effect = None;
         defs[DRAW_ONE as usize].trainer_program = Some(crate::ProgramId(0));
         MatchSpec::with_programs(

@@ -156,6 +156,11 @@ impl Driver {
                 pend[k] = self.wait(g);
             }
         }
+        // R3: step refills bind to the same registry as the initial reset.
+        let first = self.pool.snapshot_slot(0).unwrap().spec;
+        for s in 1..N {
+            assert!(self.pool.snapshot_slot(s).unwrap().spec.same_registry(&first));
+        }
         self.finished.sort_by_key(|f| (f.slot, f.seed));
         (self.chains, self.finished)
     }

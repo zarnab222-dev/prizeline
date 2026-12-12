@@ -53,7 +53,8 @@ pub use engine::StepError;
 pub use rng::{RngDomain, deterministic_shuffle, keyed_bounded, keyed_u64};
 pub use spec::{
     AbilityDef, AttackDef, AttackEffect, CardDef, CardDefId, CardFilter, Element, EnergyCost,
-    EnergyKind, FormatConfig, MatchSpec, PassiveEffect, SimpleEffect, Stage, Supertype,
+    EnergyKind, FormatConfig, MatchSpec, PassiveEffect, Registry, SharedRegistry, SimpleEffect,
+    Stage, Supertype,
     TrainerKind,
 };
 pub use state::{

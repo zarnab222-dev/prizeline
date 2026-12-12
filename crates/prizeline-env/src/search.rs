@@ -33,7 +33,7 @@ use crate::obs::{
 use crate::pool::VecEnvPool;
 use crate::schema::{ResolvedSchema, SchemaDescriptor};
 use crate::vocab::VocabRemap;
-use crate::{CardPool, EnvError, SimulationVersion};
+use crate::{CardPool, EnvError, PreparedCards, SimulationVersion, bind_match_spec};
 
 /// Parallel rounds smaller than this run inline on the calling thread.
 const PAR_MIN: usize = 8;
@@ -425,6 +425,8 @@ impl Drop for Workers {
 /// Node arena + encoder for search.
 pub struct SearchPool {
     cards: CardPool,
+    /// `cards`' registry, validated once and shared by every registered root.
+    prepared: Option<PreparedCards>,
     shared: Arc<Shared>,
     nodes: HashMap<i64, Arc<Node>>,
     ctx_nodes: BTreeMap<u32, Vec<i64>>,
@@ -479,6 +481,7 @@ impl SearchPool {
             obs_mode,
         });
         Ok(Self {
+            prepared: cards.prepare().ok(),
             cards,
             shared,
             nodes: HashMap::new(),
@@ -587,7 +590,7 @@ impl SearchPool {
         decks_def: &[u16],
         snapshot: &SettledMainSnapshot<'_>,
     ) -> Result<i64, EnvError> {
-        let spec = Arc::new(self.cards.match_spec(decks_def)?);
+        let spec = Arc::new(bind_match_spec(&self.cards, self.prepared.as_ref(), decks_def)?);
         let (st, ext) = MatchState::from_settled_main_snapshot(&spec, snapshot)
             .map_err(EnvError::Invariant)?;
         Ok(self.insert_root(ctx, st, spec, ext, AdapterState::Idle))
@@ -601,7 +604,7 @@ impl SearchPool {
         snapshot: &SettledMainSnapshot<'_>,
         history: SettledMainHistory,
     ) -> Result<i64, EnvError> {
-        let spec = Arc::new(self.cards.match_spec(decks_def)?);
+        let spec = Arc::new(bind_match_spec(&self.cards, self.prepared.as_ref(), decks_def)?);
         let (st, ext) = MatchState::from_settled_main_snapshot_with_history(&spec, snapshot, history)
             .map_err(EnvError::Invariant)?;
         Ok(self.insert_root(ctx, st, spec, ext, AdapterState::Idle))
@@ -619,6 +622,10 @@ impl SearchPool {
     /// Read-only node state.
     pub fn node_state(&self, id: i64) -> Result<&MatchState, EnvError> {
         Ok(&self.node(id)?.st)
+    }
+
+    pub fn node_spec(&self, id: i64) -> Result<&Arc<MatchSpec>, EnvError> {
+        Ok(&self.node(id)?.spec)
     }
 
     /// Mark up to one unrevealed hand copy of `seat` on `id` for each entry in `card_defs`

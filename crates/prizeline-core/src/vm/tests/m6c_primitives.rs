@@ -1018,7 +1018,7 @@ fn m7a_audit_p1_copy_bench_attack_fuel_continuation_and_legacy_effects() {
 #[test]
 fn m7a_audit_p1_ability_lock_no_energy_recursion_and_mode_cond_privacy() {
     // 1. Admission rejects DamagedActiveWithMinEnergy inside LockAbilitiesByFilter / WhileActive.
-    let mut defs = expansion_spec(vec![]).card_defs;
+    let mut defs = expansion_spec(vec![]).card_defs.clone();
     defs[3].passive = PassiveEffect::LockAbilitiesByFilter {
         filter: BoardFilter::DamagedActiveWithMinEnergy(1),
     };
@@ -1063,7 +1063,7 @@ fn m7a_audit_p1_ability_lock_no_energy_recursion_and_mode_cond_privacy() {
         );
     }
     // Attack precondition reading Deck or Hand must be rejected by MatchSpec admission.
-    let mut atk_defs = expansion_spec(vec![]).card_defs;
+    let mut atk_defs = expansion_spec(vec![]).card_defs.clone();
     atk_defs[0].attacks[0].as_mut().unwrap().program = Some(ProgramId(0));
     let bad_atk_prog = CompiledProgram::from_instrs(
         vec![Condition::HasZoneMatching {

@@ -9,6 +9,7 @@ use crate::bytecode::{
     TriggerDef,
 };
 use crate::{CardId, MAX_CARDS, RulesetVersion};
+use std::sync::Arc;
 
 /// Dense identifier for a unique card definition within a `MatchSpec`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -905,19 +906,91 @@ impl FormatConfig {
     };
 }
 
-/// Immutable match specification shared across states, workers, and replays.
+/// Immutable card rules shared by every match bound to them: definitions,
+/// compiled programs, predicates, and the attack-history index.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MatchSpec {
+pub struct Registry {
     pub predicates: crate::predicates::Predicates,
-    pub(crate) tracked_attacks: Vec<(CardDefId,u8)>,
-    pub format: FormatConfig,
+    pub(crate) tracked_attacks: Vec<(CardDefId, u8)>,
     pub card_defs: Vec<CardDef>,
     /// Compiled flat bytecode programs referenced by `ProgramId`.
     pub(crate) programs: Vec<CompiledProgram>,
+}
+
+impl Registry {
+    pub fn programs(&self) -> &[CompiledProgram] {
+        &self.programs
+    }
+}
+
+/// A `Registry` validated once and shared read-only by every `MatchSpec`
+/// bound to it (`MatchSpec::bind`). Cloning shares the same allocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedRegistry(Arc<Registry>);
+
+impl SharedRegistry {
+    /// Validate the rules once, with the same checks and messages as `MatchSpec::with_predicates`.
+    pub fn new(
+        card_defs: Vec<CardDef>,
+        programs: Vec<CompiledProgram>,
+        predicates: crate::predicates::Predicates,
+    ) -> Result<Self, &'static str> {
+        validate_rules(&card_defs, &programs, &predicates)?;
+        let tracked_attacks = tracked_attacks(&card_defs, &programs)?;
+        Ok(Self(Arc::new(Registry {
+            predicates,
+            tracked_attacks,
+            card_defs,
+            programs,
+        })))
+    }
+
+    /// `spec` reads exactly this registry's storage.
+    pub fn backs(&self, spec: &MatchSpec) -> bool {
+        Arc::ptr_eq(&self.0, &spec.registry)
+    }
+}
+
+impl core::ops::Deref for SharedRegistry {
+    type Target = Registry;
+
+    #[inline]
+    fn deref(&self) -> &Registry {
+        &self.0
+    }
+}
+
+/// Immutable match specification shared across states, workers, and replays:
+/// a shared `Registry` plus this match's physical deck binding.
+///
+/// Registry fields read through `Deref` (`spec.card_defs`, `spec.predicates`).
+/// Writing through them (`DerefMut`) copies the registry first, so other specs
+/// and the `SharedRegistry` never observe the edit; like any post-construction
+/// edit it is not revalidated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchSpec {
+    registry: Arc<Registry>,
+    pub format: FormatConfig,
     /// Physical `CardId(0..card_count)` -> `CardDefId`.
     pub card_to_def: [CardDefId; MAX_CARDS],
     /// Total physical cards in this match (`2 * deck_size_per_seat`).
     pub card_count: u8,
+}
+
+impl core::ops::Deref for MatchSpec {
+    type Target = Registry;
+
+    #[inline]
+    fn deref(&self) -> &Registry {
+        &self.registry
+    }
+}
+
+impl core::ops::DerefMut for MatchSpec {
+    /// Copy-on-write: detaches this spec from any shared registry.
+    fn deref_mut(&mut self) -> &mut Registry {
+        Arc::make_mut(&mut self.registry)
+    }
 }
 
 impl MatchSpec {
@@ -957,322 +1030,64 @@ impl MatchSpec {
         p0_deck: &[CardDefId],
         p1_deck: &[CardDefId],
     ) -> Result<Self, &'static str> {
-        let expected = format.deck_size_per_seat as usize;
-        if expected == 0 || p0_deck.len() != expected || p1_deck.len() != expected {
-            return Err("deck length does not match FormatConfig::deck_size_per_seat");
-        }
-        if expected * 2 > MAX_CARDS {
-            return Err("combined deck size exceeds MAX_CARDS (120)");
-        }
-        if format.opening_hand_size == 0 {
-            return Err("opening_hand_size must be >= 1");
-        }
-        if (format.opening_hand_size as usize) + (format.prizes_per_seat as usize) >= expected {
-            return Err("opening_hand_size + prizes_per_seat must leave >= 1 card in deck");
-        }
-        if format.bench_limit > 8 {
-            return Err("bench_limit exceeds MAX_BOARD_SLOTS per side (8)");
-        }
-
-        for program in &programs {
-            predicates.program(program)?;
-            validate_program(program)?;
-        }
-
-        // Validate every admitted CardDef upfront.
-        for (idx, def) in card_defs.iter().enumerate() {
-            predicates.definition(def)?;
-            if def.id.0 as usize != idx {
-                return Err("CardDef::id must equal its dense index in card_defs");
-            }
-            if def.supertype == Supertype::Creature && def.hp == 0 {
-                return Err("Creature CardDef must have hp > 0");
-            }
-            if def.supertype == Supertype::Energy
-                && matches!(def.energy_provision, EnergyProvision::AnyElement(0))
-                || (def.supertype == Supertype::Energy
-                    && def.energy_provision == EnergyProvision::Standard
-                    && def.energy_amount == 0)
-            {
-                return Err("Energy CardDef must provide energy_amount > 0");
-            }
-            for ab in [def.ability, def.stadium_ability].into_iter().flatten() {
-                if ab.unlimited_per_turn && ab.named_group_bit.is_some() {
-                    return Err("unlimited ability cannot also have a once-per-turn group");
-                }
-                if let Some(bit) = ab.named_group_bit
-                    && bit >= 32
-                {
-                    return Err("AbilityDef::named_group_bit must be < 32");
-                }
-                if let Some(pid) = ab.program
-                    && (pid.0 as usize) >= programs.len()
-                {
-                    return Err("AbilityDef references out-of-bounds ProgramId");
-                }
-                validate_simple_effect(ab.effect)?;
-            }
-            for passive in def.passives() {
-                if let PassiveEffect::ActiveDamageBoostWhileCondition { cond, .. } = passive.effect
-                {
-                    validate_condition(cond)?;
-                    if matches!(
-                        cond,
-                        Condition::HasZoneMatching {
-                            zone: PickZone::Deck | PickZone::Hand,
-                            ..
-                        } | Condition::CanEvolutionSkip
-                    ) {
-                        return Err("continuous damage modifiers require public information");
-                    }
-                }
-                if matches!(passive.effect, PassiveEffect::ExpandedBenchIfTeraInPlay { limit } if limit > 8)
-                {
-                    return Err("expanded bench exceeds available slots");
-                }
-                if matches!(
-                    passive.effect,
-                    PassiveEffect::LockAbilitiesByFilter {
-                        filter: BoardFilter::DamagedActiveWithMinEnergy(_)
-                    } | PassiveEffect::LockAbilitiesWhileActive {
-                        filter: BoardFilter::DamagedActiveWithMinEnergy(_),
-                        ..
-                    }
-                ) {
-                    return Err("ability lock filter cannot depend on energy count");
-                }
-
-                if let Some(cond) = passive.when {
-                    validate_condition(cond)?;
-                    if matches!(
-                        cond,
-                        Condition::HasZoneMatching {
-                            zone: PickZone::Deck | PickZone::Hand,
-                            ..
-                        } | Condition::CanEvolutionSkip
-                            | Condition::LastCountPositive
-                            | Condition::LastCountAtLeast(_)
-                            | Condition::HostExtraEnergyAtLeast(_)
-                    ) {
-                        return Err("passive gate requires an independent public condition");
-                    }
-                    if matches!(
-                        passive.effect,
-                        PassiveEffect::DisableAllToolsStadium
-                            | PassiveEffect::MaxHpModifierStadium { .. }
-                            | PassiveEffect::Stage2HpModifierStadium { .. }
-                            | PassiveEffect::MaxHpBonus { .. }
-                            | PassiveEffect::MaxHpBonusIfTrait { .. }
-                            | PassiveEffect::MaxHpBonusIfElement { .. }
-                    ) && matches!(cond, Condition::HostRemainingHpAtMost(_))
-                    {
-                        return Err("cyclic maximum HP gate");
-                    }
-                    if matches!(
-                        passive.effect,
-                        PassiveEffect::DisableAllToolsStadium
-                            | PassiveEffect::LockAbilitiesByFilter { .. }
-                            | PassiveEffect::LockAbilitiesWhileActive { .. }
-                            | PassiveEffect::BasicEnergyProvidesDouble(_)
-                    ) && !matches!(
-                        cond,
-                        Condition::HostIsActive
-                            | Condition::HostMovedToActiveThisTurn
-                            | Condition::HostHasElement(_)
-                            | Condition::HostHasSpecialCondition
-                            | Condition::HostHasCondition(_)
-                            | Condition::HostDamaged
-                            | Condition::HostDamageCountersAtLeast(_)
-                            | Condition::SupporterPlayedThisTurn { .. }
-                            | Condition::HandSize { .. }
-                            | Condition::HandSizesEqual
-                            | Condition::HandNonEmpty(_)
-                            | Condition::HandSizeBelow(_)
-                            | Condition::FirstTurnOnly
-                            | Condition::MorePrizesThanOpp
-                            | Condition::OppPrizesEqual(_)
-                            | Condition::OwnPrizesEqual(_)
-                            | Condition::OppPrizesAtMost(_)
-                            | Condition::StadiumInPlay
-                            | Condition::OppKoLastTurn
-                            | Condition::OppAttackDamageKoLastTurn
-                            | Condition::OppActiveHasSpecialCondition
-                            | Condition::OppActiveHasRuleBox
-                            | Condition::DeckNonEmpty(_)
-                    ) {
-                        return Err(
-                            "gated ability locks and energy providers require independent source resolution",
-                        );
-                    }
-                }
-                if matches!(
-                    passive.effect,
-                    PassiveEffect::CoinFlipSurviveKo { hp_left: 0 }
-                ) {
-                    return Err("survival HP must be positive");
-                }
-            }
-            if let Some(cond) = def.hand_bench_condition {
-                if def.supertype != Supertype::Creature
-                    || !matches!(def.stage, Some(Stage::Stage1 | Stage::Stage2))
-                {
-                    return Err("hand_bench_condition requires a Stage 1 or Stage 2 creature");
-                }
-                validate_condition(cond)?;
-                if matches!(
-                    cond,
-                    Condition::HasZoneMatching {
-                        zone: PickZone::Deck | PickZone::Hand,
-                        ..
-                    } | Condition::CanEvolutionSkip
-                        | Condition::LastCountPositive
-                        | Condition::LastCountAtLeast(_)
-                ) {
-                    return Err("hand_bench_condition must be a public predicate");
-                }
-            }
-            if def.is_combined_stadium && def.trainer_kind != Some(TrainerKind::Stadium) {
-                return Err("is_combined_stadium requires TrainerKind::Stadium");
-            }
-            for atk in def.attacks.iter().flatten() {
-                if let Some(pid) = atk.program {
-                    let Some(prog) = programs.get(pid.0 as usize) else {
-                        return Err("AttackDef references out-of-bounds ProgramId");
-                    };
-                    if prog
-                        .preconditions
-                        .iter()
-                        .chain(&prog.any_preconditions)
-                        .any(|c| {
-                            matches!(
-                                c,
-                                Condition::HasZoneMatching {
-                                    zone: PickZone::Deck | PickZone::Hand,
-                                    ..
-                                } | Condition::CanEvolutionSkip
-                            )
-                        })
-                    {
-                        return Err("attack preconditions must be public predicates");
-                    }
-                }
-            }
-            if let Some(pid) = def.trainer_program
-                && (pid.0 as usize) >= programs.len()
-            {
-                return Err("CardDef::trainer_program references out-of-bounds ProgramId");
-            }
-            if let Some(trig) = def.trigger {
-                if let Some(bit) = trig.named_group_bit
-                    && bit >= 32
-                {
-                    return Err("TriggerDef::named_group_bit must be < 32");
-                }
-                if (trig.program.0 as usize) >= programs.len() {
-                    return Err("TriggerDef references out-of-bounds ProgramId");
-                }
-            }
-            if let Some(eff) = def.trainer_effect {
-                validate_simple_effect(eff)?;
-            }
-        }
-
-        let mut card_to_def = [CardDefId(0); MAX_CARDS];
-        let mut p0_has_basic = false;
-        let mut p1_has_basic = false;
-        for (i, &def_id) in p0_deck.iter().enumerate() {
-            let def = card_defs
-                .get(def_id.0 as usize)
-                .ok_or("p0 deck references unknown CardDefId")?;
-            if def.is_basic_creature() && !def.enter_only_via_effect {
-                p0_has_basic = true;
-            }
-            card_to_def[i] = def_id;
-        }
-        for (i, &def_id) in p1_deck.iter().enumerate() {
-            let def = card_defs
-                .get(def_id.0 as usize)
-                .ok_or("p1 deck references unknown CardDefId")?;
-            if def.is_basic_creature() && !def.enter_only_via_effect {
-                p1_has_basic = true;
-            }
-            card_to_def[expected + i] = def_id;
-        }
-        if !p0_has_basic || !p1_has_basic {
-            return Err("each deck must contain at least one Basic creature");
-        }
-        let mut tracked_attacks = Vec::new();
-        let mut track = |cond| -> Result<(), &'static str> {
-            if let Condition::AttackUsedLastOwnTurn { def, slot }
-            | Condition::AttackUnusedLastOwnTurn { def, slot } = cond
-            {
-                if usize::from(slot) >= 2
-                    || card_defs
-                        .get(usize::from(def.0))
-                        .and_then(|d| d.attacks[usize::from(slot)])
-                        .is_none()
-                {
-                    return Err("unknown attack history reference");
-                }
-                tracked_attacks.push((def, slot));
-            }
-            Ok(())
-        };
-        for p in &programs {
-            for &c in p.preconditions.iter().chain(&p.any_preconditions) {
-                track(c)?;
-            }
-            for &ins in &p.instrs {
-                match ins {
-                    Instr::JumpIf { cond, .. } => track(cond)?,
-                    Instr::ChooseMode { mode_conds, .. } => {
-                        for c in mode_conds.into_iter().flatten() {
-                            track(c)?;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        for d in &card_defs {
-            if let Some(c) = d.hand_bench_condition {
-                track(c)?;
-            }
-            for p in d.passives() {
-                if let Some(c) = p.when {
-                    track(c)?;
-                }
-                if let PassiveEffect::ActiveDamageBoostWhileCondition { cond, .. } = p.effect {
-                    track(cond)?;
-                }
-            }
-        }
-        tracked_attacks.sort_unstable();
-        tracked_attacks.dedup();
-        Ok(Self {
-            tracked_attacks,
+        validate_format(format, p0_deck, p1_deck)?;
+        validate_rules(&card_defs, &programs, &predicates)?;
+        let card_to_def = bind_decks(format, &card_defs, p0_deck, p1_deck)?;
+        let tracked_attacks = tracked_attacks(&card_defs, &programs)?;
+        let registry = Registry {
             predicates,
-            format,
+            tracked_attacks,
             card_defs,
             programs,
+        };
+        Ok(Self::bound(Arc::new(registry), format, card_to_def))
+    }
+
+    /// Bind both ordered decks to an already validated `rules`. Same checks,
+    /// messages, and precedence as `with_predicates` on the same rules; the
+    /// registry is shared, not copied.
+    pub fn bind(
+        rules: &SharedRegistry,
+        format: FormatConfig,
+        p0_deck: &[CardDefId],
+        p1_deck: &[CardDefId],
+    ) -> Result<Self, &'static str> {
+        validate_format(format, p0_deck, p1_deck)?;
+        let card_to_def = bind_decks(format, &rules.card_defs, p0_deck, p1_deck)?;
+        Ok(Self::bound(Arc::clone(&rules.0), format, card_to_def))
+    }
+
+    fn bound(
+        registry: Arc<Registry>,
+        format: FormatConfig,
+        card_to_def: [CardDefId; MAX_CARDS],
+    ) -> Self {
+        Self {
+            registry,
+            format,
             card_to_def,
-            card_count: (expected * 2) as u8,
-        })
+            card_count: (format.deck_size_per_seat as usize * 2) as u8,
+        }
+    }
+
+    /// Both specs read the same registry storage.
+    pub fn same_registry(&self, other: &MatchSpec) -> bool {
+        Arc::ptr_eq(&self.registry, &other.registry)
     }
 
     pub fn programs(&self) -> &[CompiledProgram] {
-        &self.programs
+        &self.registry.programs
     }
 
     #[inline]
     pub fn program(&self, pid: ProgramId) -> &CompiledProgram {
-        &self.programs[pid.0 as usize]
+        &self.registry.programs[pid.0 as usize]
     }
 
     #[inline]
     pub fn def_of(&self, card: CardId) -> &CardDef {
         let def_id = self.card_to_def[card.0 as usize];
-        &self.card_defs[def_id.0 as usize]
+        &self.registry.card_defs[def_id.0 as usize]
     }
 
     #[inline]
@@ -1282,8 +1097,335 @@ impl MatchSpec {
 
     #[inline]
     pub fn def(&self, def_id: CardDefId) -> &CardDef {
-        &self.card_defs[def_id.0 as usize]
+        &self.registry.card_defs[def_id.0 as usize]
     }
+}
+
+fn validate_format(
+    format: FormatConfig,
+    p0_deck: &[CardDefId],
+    p1_deck: &[CardDefId],
+) -> Result<(), &'static str> {
+    let expected = format.deck_size_per_seat as usize;
+    if expected == 0 || p0_deck.len() != expected || p1_deck.len() != expected {
+        return Err("deck length does not match FormatConfig::deck_size_per_seat");
+    }
+    if expected * 2 > MAX_CARDS {
+        return Err("combined deck size exceeds MAX_CARDS (120)");
+    }
+    if format.opening_hand_size == 0 {
+        return Err("opening_hand_size must be >= 1");
+    }
+    if (format.opening_hand_size as usize) + (format.prizes_per_seat as usize) >= expected {
+        return Err("opening_hand_size + prizes_per_seat must leave >= 1 card in deck");
+    }
+    if format.bench_limit > 8 {
+        return Err("bench_limit exceeds MAX_BOARD_SLOTS per side (8)");
+    }
+
+    Ok(())
+}
+
+/// Registry checks that run before the decks are bound (programs, then definitions).
+fn validate_rules(
+    card_defs: &[CardDef],
+    programs: &[CompiledProgram],
+    predicates: &crate::predicates::Predicates,
+) -> Result<(), &'static str> {
+    for program in programs {
+        predicates.program(program)?;
+        validate_program(program)?;
+    }
+
+    // Validate every admitted CardDef upfront.
+    for (idx, def) in card_defs.iter().enumerate() {
+        predicates.definition(def)?;
+        if def.id.0 as usize != idx {
+            return Err("CardDef::id must equal its dense index in card_defs");
+        }
+        if def.supertype == Supertype::Creature && def.hp == 0 {
+            return Err("Creature CardDef must have hp > 0");
+        }
+        if def.supertype == Supertype::Energy
+            && matches!(def.energy_provision, EnergyProvision::AnyElement(0))
+            || (def.supertype == Supertype::Energy
+                && def.energy_provision == EnergyProvision::Standard
+                && def.energy_amount == 0)
+        {
+            return Err("Energy CardDef must provide energy_amount > 0");
+        }
+        for ab in [def.ability, def.stadium_ability].into_iter().flatten() {
+            if ab.unlimited_per_turn && ab.named_group_bit.is_some() {
+                return Err("unlimited ability cannot also have a once-per-turn group");
+            }
+            if let Some(bit) = ab.named_group_bit
+                && bit >= 32
+            {
+                return Err("AbilityDef::named_group_bit must be < 32");
+            }
+            if let Some(pid) = ab.program
+                && (pid.0 as usize) >= programs.len()
+            {
+                return Err("AbilityDef references out-of-bounds ProgramId");
+            }
+            validate_simple_effect(ab.effect)?;
+        }
+        for passive in def.passives() {
+            if let PassiveEffect::ActiveDamageBoostWhileCondition { cond, .. } = passive.effect
+            {
+                validate_condition(cond)?;
+                if matches!(
+                    cond,
+                    Condition::HasZoneMatching {
+                        zone: PickZone::Deck | PickZone::Hand,
+                        ..
+                    } | Condition::CanEvolutionSkip
+                ) {
+                    return Err("continuous damage modifiers require public information");
+                }
+            }
+            if matches!(passive.effect, PassiveEffect::ExpandedBenchIfTeraInPlay { limit } if limit > 8)
+            {
+                return Err("expanded bench exceeds available slots");
+            }
+            if matches!(
+                passive.effect,
+                PassiveEffect::LockAbilitiesByFilter {
+                    filter: BoardFilter::DamagedActiveWithMinEnergy(_)
+                } | PassiveEffect::LockAbilitiesWhileActive {
+                    filter: BoardFilter::DamagedActiveWithMinEnergy(_),
+                    ..
+                }
+            ) {
+                return Err("ability lock filter cannot depend on energy count");
+            }
+
+            if let Some(cond) = passive.when {
+                validate_condition(cond)?;
+                if matches!(
+                    cond,
+                    Condition::HasZoneMatching {
+                        zone: PickZone::Deck | PickZone::Hand,
+                        ..
+                    } | Condition::CanEvolutionSkip
+                        | Condition::LastCountPositive
+                        | Condition::LastCountAtLeast(_)
+                        | Condition::HostExtraEnergyAtLeast(_)
+                ) {
+                    return Err("passive gate requires an independent public condition");
+                }
+                if matches!(
+                    passive.effect,
+                    PassiveEffect::DisableAllToolsStadium
+                        | PassiveEffect::MaxHpModifierStadium { .. }
+                        | PassiveEffect::Stage2HpModifierStadium { .. }
+                        | PassiveEffect::MaxHpBonus { .. }
+                        | PassiveEffect::MaxHpBonusIfTrait { .. }
+                        | PassiveEffect::MaxHpBonusIfElement { .. }
+                ) && matches!(cond, Condition::HostRemainingHpAtMost(_))
+                {
+                    return Err("cyclic maximum HP gate");
+                }
+                if matches!(
+                    passive.effect,
+                    PassiveEffect::DisableAllToolsStadium
+                        | PassiveEffect::LockAbilitiesByFilter { .. }
+                        | PassiveEffect::LockAbilitiesWhileActive { .. }
+                        | PassiveEffect::BasicEnergyProvidesDouble(_)
+                ) && !matches!(
+                    cond,
+                    Condition::HostIsActive
+                        | Condition::HostMovedToActiveThisTurn
+                        | Condition::HostHasElement(_)
+                        | Condition::HostHasSpecialCondition
+                        | Condition::HostHasCondition(_)
+                        | Condition::HostDamaged
+                        | Condition::HostDamageCountersAtLeast(_)
+                        | Condition::SupporterPlayedThisTurn { .. }
+                        | Condition::HandSize { .. }
+                        | Condition::HandSizesEqual
+                        | Condition::HandNonEmpty(_)
+                        | Condition::HandSizeBelow(_)
+                        | Condition::FirstTurnOnly
+                        | Condition::MorePrizesThanOpp
+                        | Condition::OppPrizesEqual(_)
+                        | Condition::OwnPrizesEqual(_)
+                        | Condition::OppPrizesAtMost(_)
+                        | Condition::StadiumInPlay
+                        | Condition::OppKoLastTurn
+                        | Condition::OppAttackDamageKoLastTurn
+                        | Condition::OppActiveHasSpecialCondition
+                        | Condition::OppActiveHasRuleBox
+                        | Condition::DeckNonEmpty(_)
+                ) {
+                    return Err(
+                        "gated ability locks and energy providers require independent source resolution",
+                    );
+                }
+            }
+            if matches!(
+                passive.effect,
+                PassiveEffect::CoinFlipSurviveKo { hp_left: 0 }
+            ) {
+                return Err("survival HP must be positive");
+            }
+        }
+        if let Some(cond) = def.hand_bench_condition {
+            if def.supertype != Supertype::Creature
+                || !matches!(def.stage, Some(Stage::Stage1 | Stage::Stage2))
+            {
+                return Err("hand_bench_condition requires a Stage 1 or Stage 2 creature");
+            }
+            validate_condition(cond)?;
+            if matches!(
+                cond,
+                Condition::HasZoneMatching {
+                    zone: PickZone::Deck | PickZone::Hand,
+                    ..
+                } | Condition::CanEvolutionSkip
+                    | Condition::LastCountPositive
+                    | Condition::LastCountAtLeast(_)
+            ) {
+                return Err("hand_bench_condition must be a public predicate");
+            }
+        }
+        if def.is_combined_stadium && def.trainer_kind != Some(TrainerKind::Stadium) {
+            return Err("is_combined_stadium requires TrainerKind::Stadium");
+        }
+        for atk in def.attacks.iter().flatten() {
+            if let Some(pid) = atk.program {
+                let Some(prog) = programs.get(pid.0 as usize) else {
+                    return Err("AttackDef references out-of-bounds ProgramId");
+                };
+                if prog
+                    .preconditions
+                    .iter()
+                    .chain(&prog.any_preconditions)
+                    .any(|c| {
+                        matches!(
+                            c,
+                            Condition::HasZoneMatching {
+                                zone: PickZone::Deck | PickZone::Hand,
+                                ..
+                            } | Condition::CanEvolutionSkip
+                        )
+                    })
+                {
+                    return Err("attack preconditions must be public predicates");
+                }
+            }
+        }
+        if let Some(pid) = def.trainer_program
+            && (pid.0 as usize) >= programs.len()
+        {
+            return Err("CardDef::trainer_program references out-of-bounds ProgramId");
+        }
+        if let Some(trig) = def.trigger {
+            if let Some(bit) = trig.named_group_bit
+                && bit >= 32
+            {
+                return Err("TriggerDef::named_group_bit must be < 32");
+            }
+            if (trig.program.0 as usize) >= programs.len() {
+                return Err("TriggerDef references out-of-bounds ProgramId");
+            }
+        }
+        if let Some(eff) = def.trainer_effect {
+            validate_simple_effect(eff)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn bind_decks(
+    format: FormatConfig,
+    card_defs: &[CardDef],
+    p0_deck: &[CardDefId],
+    p1_deck: &[CardDefId],
+) -> Result<[CardDefId; MAX_CARDS], &'static str> {
+    let expected = format.deck_size_per_seat as usize;
+    let mut card_to_def = [CardDefId(0); MAX_CARDS];
+    let mut p0_has_basic = false;
+    let mut p1_has_basic = false;
+    for (i, &def_id) in p0_deck.iter().enumerate() {
+        let def = card_defs
+            .get(def_id.0 as usize)
+            .ok_or("p0 deck references unknown CardDefId")?;
+        if def.is_basic_creature() && !def.enter_only_via_effect {
+            p0_has_basic = true;
+        }
+        card_to_def[i] = def_id;
+    }
+    for (i, &def_id) in p1_deck.iter().enumerate() {
+        let def = card_defs
+            .get(def_id.0 as usize)
+            .ok_or("p1 deck references unknown CardDefId")?;
+        if def.is_basic_creature() && !def.enter_only_via_effect {
+            p1_has_basic = true;
+        }
+        card_to_def[expected + i] = def_id;
+    }
+    if !p0_has_basic || !p1_has_basic {
+        return Err("each deck must contain at least one Basic creature");
+    }
+    Ok(card_to_def)
+}
+
+/// Attack-history dependencies; checked after the decks are bound.
+fn tracked_attacks(
+    card_defs: &[CardDef],
+    programs: &[CompiledProgram],
+) -> Result<Vec<(CardDefId, u8)>, &'static str> {
+    let mut tracked_attacks = Vec::new();
+    let mut track = |cond| -> Result<(), &'static str> {
+        if let Condition::AttackUsedLastOwnTurn { def, slot }
+        | Condition::AttackUnusedLastOwnTurn { def, slot } = cond
+        {
+            if usize::from(slot) >= 2
+                || card_defs
+                    .get(usize::from(def.0))
+                    .and_then(|d| d.attacks[usize::from(slot)])
+                    .is_none()
+            {
+                return Err("unknown attack history reference");
+            }
+            tracked_attacks.push((def, slot));
+        }
+        Ok(())
+    };
+    for p in programs {
+        for &c in p.preconditions.iter().chain(&p.any_preconditions) {
+            track(c)?;
+        }
+        for &ins in &p.instrs {
+            match ins {
+                Instr::JumpIf { cond, .. } => track(cond)?,
+                Instr::ChooseMode { mode_conds, .. } => {
+                    for c in mode_conds.into_iter().flatten() {
+                        track(c)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for d in card_defs {
+        if let Some(c) = d.hand_bench_condition {
+            track(c)?;
+        }
+        for p in d.passives() {
+            if let Some(c) = p.when {
+                track(c)?;
+            }
+            if let PassiveEffect::ActiveDamageBoostWhileCondition { cond, .. } = p.effect {
+                track(cond)?;
+            }
+        }
+    }
+    tracked_attacks.sort_unstable();
+    tracked_attacks.dedup();
+    Ok(tracked_attacks)
 }
 
 fn validate_condition(cond: Condition) -> Result<(), &'static str> {
