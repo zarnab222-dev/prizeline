@@ -49,6 +49,29 @@ fn separate_pools_do_not_share_registries() {
     let (sa, sb) = (a.snapshot_slot(0).unwrap(), b.snapshot_slot(0).unwrap());
     assert_eq!(*sa.spec, *sb.spec);
     assert!(!sa.spec.same_registry(&sb.spec));
+
+    // Supplying one explicit catalog shares storage across differently
+    // configured handles, even after the original handle is dropped.
+    let cards = synthetic_card_pool();
+    let catalog = prizeline_env::CardCatalog::from(cards.clone());
+    let create = |version| {
+        let mut pool = VecEnvPool::new_versioned(
+            catalog.clone(), SchemaDescriptor::reference_v4(), synthetic_vocab(),
+            PoolConfig::new(1, 1), version,
+        ).unwrap();
+        let (d, e, s) = reset_inputs(1);
+        pool.reset_all(&d, &e, &s).unwrap();
+        pool
+    };
+    let legacy = create(prizeline_env::SimulationVersion::Legacy);
+    let v2 = create(prizeline_env::SimulationVersion::V2);
+    let left = legacy.snapshot_slot(0).unwrap();
+    drop(legacy);
+    drop(catalog);
+    let right = v2.snapshot_slot(0).unwrap();
+    assert!(left.spec.same_registry(&right.spec));
+    assert_ne!(left.spec.defers_trainer_discard(), right.spec.defers_trainer_discard());
+    assert_eq!(v2.cards(), &cards);
 }
 
 #[test]

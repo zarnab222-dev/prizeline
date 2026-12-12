@@ -50,6 +50,12 @@ fn create_pair_version(version: u32) -> (*mut c_void, *mut c_void) {
         }
         assert_eq!(prizeline_registry_destroy(reg), 0);
     }
+    // The two handles own the same validated rules after registry destruction.
+    let actor = POOLS.with(p, |p| Ok(p.env.catalog().clone())).unwrap();
+    SEARCH.with(s, |s| {
+        assert!(std::ptr::eq(actor.card_defs(), s.env.catalog().card_defs()));
+        Ok(())
+    }).unwrap();
     (p, s)
 }
 fn decks() -> (Vec<u16>, Vec<i32>) {
