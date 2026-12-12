@@ -171,6 +171,17 @@ impl MatchState {
             }
         }
 
+        for seat in [Seat::P0, Seat::P1] {
+            let pile = self.piles[resolving_pile(seat)];
+            let foreign = self
+                .pile_cards(resolving_pile(seat))
+                .any(|c| self.cards[c.0 as usize].zone != Zone::Resolving as u8
+                    || self.cards[c.0 as usize].owner != seat as u8);
+            if pile.len > 1 || foreign {
+                return Err(InvariantError::CapacityOutOfBounds("resolving trainer"));
+            }
+        }
+
         // Single-pile contiguous group invariant (B'): every nonzero group ID (`1..=31`) in
         // `Deck` or `Prizes` appears in at most one of those two piles and forms one contiguous run.
         for seat in [Seat::P0, Seat::P1] {

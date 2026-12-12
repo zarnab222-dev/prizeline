@@ -8,6 +8,29 @@ impl MatchState {
         self.push_pile_back(discard_pile(seat), card, Zone::Discard, REVEAL_ALL);
     }
 
+    /// Put a just-played Item or Supporter where its effect resolves: discard at once
+    /// for legacy specs, otherwise the public resolving pile until
+    /// `commit_resolving_trainer` (Advanced Manual B-01, B-03).
+    pub(crate) fn play_trainer_to_resolution(&mut self, spec: &MatchSpec, seat: Seat, card: CardId) {
+        if spec.defers_trainer_discard() {
+            debug_assert_eq!(self.header.frame_len, 0, "Trainer played with a pending effect");
+            debug_assert_eq!(self.piles[resolving_pile(seat)].len, 0, "Trainer already resolving");
+            self.push_pile_back(resolving_pile(seat), card, Zone::Resolving, REVEAL_ALL);
+        } else {
+            self.push_discard(seat, card);
+        }
+    }
+
+    /// Discard a resolved Item or Supporter exactly once; no-op when none is resolving.
+    #[inline]
+    pub(crate) fn commit_resolving_trainer(&mut self) {
+        for seat in [Seat::P0, Seat::P1] {
+            if let Some(card) = self.pop_pile_front(resolving_pile(seat)) {
+                self.push_discard(seat, card);
+            }
+        }
+    }
+
     pub(crate) fn look_at_private_deck_top(&mut self, spec: &MatchSpec, seat: Seat, look: u8) -> u8 {
         let mut moved = 0;
         for _ in 0..look {

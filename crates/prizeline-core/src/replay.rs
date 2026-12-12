@@ -50,6 +50,10 @@ fn spec_fingerprint(spec: &MatchSpec) -> u64 {
         program.max_fuel.hash(&mut h);
         program.op_mask.hash(&mut h);
     }
+    if spec.defers_trainer_discard() {
+        // Appended only when set, so legacy fingerprints stay bit-identical.
+        h.write_bytes(b"deferred-trainer-discard");
+    }
     h.finish()
 }
 

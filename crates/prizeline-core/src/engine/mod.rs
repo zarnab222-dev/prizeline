@@ -125,6 +125,10 @@ impl MatchState {
     /// `Chance`, or `Terminal` boundary.
     pub fn advance(&mut self, spec: &MatchSpec) -> StepOutcome {
         loop {
+            if !matches!(self.phase(), Phase::AwaitPrompt | Phase::AwaitChance) {
+                // Native effects that end straight in `Main` finish their Trainer here.
+                self.commit_resolving_trainer();
+            }
             if matches!(
                 self.phase(),
                 Phase::Main | Phase::Checkup | Phase::TurnStartDraw

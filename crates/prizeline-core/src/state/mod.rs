@@ -194,6 +194,8 @@ pub enum Zone {
     AttachedTool = 8,
     Stadium = 9,
     TempReveal = 10,
+    /// Played Item or Supporter, public, while its effect resolves (deferred-discard specs).
+    Resolving = 11,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -372,6 +374,17 @@ pub const fn shuffle_buf_pile(seat: Seat) -> usize {
     match seat {
         Seat::P0 => 12,
         Seat::P1 => 13,
+    }
+}
+
+/// Pile holding `seat`'s played Item or Supporter while its effect resolves. Always
+/// empty unless the spec opts into deferred Trainer discard, so legacy states and
+/// hashes are unchanged.
+#[inline]
+pub const fn resolving_pile(seat: Seat) -> usize {
+    match seat {
+        Seat::P0 => 14,
+        Seat::P1 => 15,
     }
 }
 
@@ -1072,8 +1085,10 @@ impl MatchState {
     /// Publicly revealed Item or Supporter whose effect is still resolving, with its
     /// owner. Always `None` unless the spec opts into deferred Trainer discard.
     pub fn resolving_trainer(&self, spec: &MatchSpec) -> Option<(CardDefId, Seat)> {
-        let _ = spec;
-        None
+        [Seat::P0, Seat::P1].into_iter().find_map(|seat| {
+            let head = self.piles[resolving_pile(seat)].head;
+            (head != NONE_U8).then(|| (spec.def_id_of(CardId(head)), seat))
+        })
     }
 
     /// Current prompt kind (`PromptKind::None` outside decisions).

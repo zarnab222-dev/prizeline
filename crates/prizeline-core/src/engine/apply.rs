@@ -451,7 +451,7 @@ impl MatchState {
                     Some(TrainerKind::Supporter) => {
                         self.header.flags[seat as usize] |= SEAT_FLAG_SUPPORTER_PLAYED;
                         self.set_played_supporter_traits(def.trait_mask);
-                        self.push_discard(seat, cid);
+                        self.play_trainer_to_resolution(spec, seat, cid);
                         if let Some(pid) = def.trainer_program {
                             self.start_vm_program(
                                 spec,
@@ -468,7 +468,7 @@ impl MatchState {
                         }
                     }
                     Some(TrainerKind::Item) => {
-                        self.push_discard(seat, cid);
+                        self.play_trainer_to_resolution(spec, seat, cid);
                         if let Some(pid) = def.trainer_program {
                             self.start_vm_program(
                                 spec,

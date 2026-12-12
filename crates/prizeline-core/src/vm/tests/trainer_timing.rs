@@ -1,7 +1,7 @@
-//! Item/Supporter discard timing. Official Advanced Manual (2025) B-01 and B-03 and the
-//! rulebook Trainer sequence put a played Item or Supporter in the discard pile only
-//! after its effect resolves; the February 2026 Professor update keeps that sequence.
-//! <https://asia.pokemon-card.com/sg/wp-content/uploads/sites/6/2025/10/EN_advanced_manual-2025.pdf>
+//! Item/Supporter discard timing. The official English Advanced Manual (2025), B-01 and
+//! B-03, and the official rulebook's Trainer sequence put a played Item or Supporter in
+//! the discard pile only after its effect resolves; the February 2026 Professor update
+//! keeps that sequence. (Source URL lives in the commit message: core is name-isolated.)
 //! Fixtures below are synthetic definitions authored for this test, not printed cards.
 
 use super::*;
@@ -250,4 +250,60 @@ fn deferred_replay_fingerprint_is_distinct_from_legacy() {
     let (legacy_log, _) = DualReplayLog::record(&legacy, 5, 9, Seat::P0, 400, first).unwrap();
     assert_ne!(legacy_log.header.spec_fingerprint, log.header.spec_fingerprint);
     assert!(matches!(legacy_log.replay_by_outcomes(&fixed), Err(ReplayError::SpecMismatch)));
+}
+
+/// Every native Supporter effect, driven in lockstep under legacy and deferred specs:
+/// deferred holds the source at every intermediate boundary, then both settle to the
+/// same position (none of these effects discards from its player's side).
+#[test]
+fn deferred_native_effects_match_legacy_after_resolution() {
+    let any = CardFilter::Any;
+    let basic = CardFilter::BasicCreature { max_hp: None };
+    let effects = [
+        SimpleEffect::Draw { count: 2 },
+        SimpleEffect::ShuffleHandAndDraw { count: 3 },
+        SimpleEffect::SearchDeckToHand { filter: any, min_count: 1, max_count: 2, reveal_public: true },
+        SimpleEffect::SearchDeckToBench { filter: basic, min_count: 0, max_count: 2 },
+        SimpleEffect::TopDeckSplit { look: 3 },
+        SimpleEffect::SwitchOpponentActive,
+        SimpleEffect::CoinFlipDiscardOppEnergy,
+        SimpleEffect::HealActive { amount: 30 },
+    ];
+    let mut boundaries = 0;
+    for effect in effects {
+        for coin in [0, 1] {
+            let specs = [false, true].map(|d| timing_spec(None, Some(effect), d));
+            let [mut legacy, mut fixed] = specs.each_ref().map(|spec| {
+                let (mut st, _) = hold(spec, SUPPORTER);
+                let bench = move_def_deck_to_bench(&mut st, spec, Seat::P1, CardDefId(1));
+                attach_from_deck(&mut st, spec, Seat::P1, 2, bench);
+                attach_from_deck(&mut st, spec, Seat::P1, 4, bench);
+                st.board[active_slot(P0)].damage = 40;
+                st.verify_invariants().unwrap();
+                st
+            });
+            let card = fixed.find_first_in_pile_by_def(&specs[1], hand_pile(P0), SUPPORTER).unwrap();
+            act(&mut legacy, &specs[0], Action::PlayTrainer { def_id: SUPPORTER });
+            act(&mut fixed, &specs[1], Action::PlayTrainer { def_id: SUPPORTER });
+            while fixed.phase() != Phase::Main {
+                boundaries += 1;
+                assert_resolving(&fixed, &specs[1], card);
+                assert_eq!(legacy.phase(), fixed.phase(), "{effect:?}");
+                assert_eq!(legacy.legal_actions(&specs[0]), fixed.legal_actions(&specs[1]));
+                if fixed.phase() == Phase::AwaitChance {
+                    let outcome = coin.min(fixed.header.chance_outcomes - 1);
+                    resolve_chance(&mut legacy, &specs[0], outcome);
+                    resolve_chance(&mut fixed, &specs[1], outcome);
+                } else {
+                    let action = fixed.legal_actions(&specs[1]).as_slice()[0];
+                    act(&mut legacy, &specs[0], action);
+                    act(&mut fixed, &specs[1], action);
+                }
+            }
+            assert_committed(&fixed, &specs[1], card);
+            assert_eq!(legacy, fixed, "{effect:?} coin={coin}");
+        }
+    }
+    // Prompts or chance nodes from all six multi-step effects, under both coin outcomes.
+    assert!(boundaries >= 20, "sweep reached only {boundaries} boundaries");
 }
