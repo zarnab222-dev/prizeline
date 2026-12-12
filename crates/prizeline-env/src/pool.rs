@@ -8,6 +8,13 @@
 //! inputs into pool-owned memory before returning, `wait_group` commits finished
 //! games and returns the group to `Idle` even when the caller's view is too small,
 //! and `Drop` drains every queued job before joining the workers.
+//!
+//! Worker failure fails closed: a panic during a group's step/encode, or during
+//! a reset touching it, poisons the group. Until every slot of a poisoned group
+//! has been successfully reset (`reset_all`, or `reset_slot` on each), its
+//! encode, step, refill, and snapshot calls return `EnvError::Panic`; the other
+//! group, pending waits, and `Drop` are unaffected. Input-validation errors
+//! never poison and never clear poison.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -228,6 +235,8 @@ struct GroupCtl {
     state: GroupState,
     rx: Option<Receiver<RunReply>>,
     encode: bool,
+    /// Slots awaiting a successful reset after a worker failure (`0` = healthy).
+    poisoned: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -236,7 +245,15 @@ struct SlotCache {
     visible: i32,
     /// Terminal as of the last encode (refill eligibility).
     terminal_seen: bool,
+    /// Counted in the owning group's `poisoned`.
+    poisoned: bool,
 }
+
+const FRESH_CACHE: SlotCache = SlotCache {
+    visible: -1,
+    terminal_seen: false,
+    poisoned: false,
+};
 
 /// Worker-owned vectorized match pool.
 pub struct VecEnvPool {
@@ -549,18 +566,26 @@ fn worker_main(shared: Arc<Shared>, w: usize, n_workers: usize, rx: Receiver<Job
                         &mut scratch,
                     )
                 }));
+                if r.is_err() {
+                    // Never carry half-written scratch into the other group's runs.
+                    scratch = EncodeScratch::default();
+                }
                 let _ = reply.send(r.map_err(|_| EnvError::Panic));
             }
             Job::Snapshot { slot, reply } => {
-                let snap = slots[slot / n_workers].as_ref().map(|ms| SlotSnapshot {
-                    state: ms.st.snapshot(),
-                    spec: Arc::clone(&ms.spec),
-                    deck_ext_ids: ms.ext.clone(),
-                    adapter_state: ms.adapter_state,
-                    seed: ms.seed,
-                    decisions: ms.decisions,
-                });
-                let _ = reply.send(snap);
+                // Read-only; a caught panic drops `reply` (reported as `Panic`).
+                if let Ok(snap) = catch_unwind(AssertUnwindSafe(|| {
+                    slots[slot / n_workers].as_ref().map(|ms| SlotSnapshot {
+                        state: ms.st.snapshot(),
+                        spec: Arc::clone(&ms.spec),
+                        deck_ext_ids: ms.ext.clone(),
+                        adapter_state: ms.adapter_state,
+                        seed: ms.seed,
+                        decisions: ms.decisions,
+                    })
+                })) {
+                    let _ = reply.send(snap);
+                }
             }
         }
     }
@@ -614,19 +639,14 @@ impl VecEnvPool {
                 state: GroupState::Idle,
                 rx: None,
                 encode: false,
+                poisoned: 0,
             })
             .collect();
         Ok(Self {
             shared,
             workers,
             groups,
-            cache: vec![
-                SlotCache {
-                    visible: -1,
-                    terminal_seen: false,
-                };
-                n
-            ],
+            cache: vec![FRESH_CACHE; n],
         })
     }
 
@@ -673,6 +693,27 @@ impl VecEnvPool {
             .expect("slot in range")
     }
 
+    /// `Err(Panic)` while group `gi` awaits a full reset after a worker failure.
+    fn check_healthy(&self, gi: usize) -> Result<(), EnvError> {
+        if self.groups[gi].poisoned == 0 {
+            Ok(())
+        } else {
+            Err(EnvError::Panic)
+        }
+    }
+
+    /// Mark every slot of group `gi` as needing a reset and drop its cached maps.
+    fn poison_group(&mut self, gi: usize) {
+        let g = &mut self.groups[gi];
+        for c in &mut self.cache[g.lo..g.hi] {
+            *c = SlotCache {
+                poisoned: true,
+                ..FRESH_CACHE
+            };
+        }
+        g.poisoned = g.hi - g.lo;
+    }
+
     fn worker_of(&self, slot: usize) -> usize {
         slot % self.workers.len()
     }
@@ -699,33 +740,33 @@ impl VecEnvPool {
         })
     }
 
+    /// Reset validated `items` (all in `Idle` groups). Any worker failure poisons
+    /// every group the batch touches; success clears those slots' poison.
     fn dispatch_resets(&mut self, items: Vec<Refill>) -> Result<(), EnvError> {
         let w = self.workers.len();
         let mut per: Vec<Vec<Refill>> = (0..w).map(|_| Vec::new()).collect();
+        let slots: Vec<usize> = items.iter().map(|it| it.slot).collect();
         for it in items {
-            self.cache[it.slot] = SlotCache {
-                visible: -1,
-                terminal_seen: false,
-            };
             per[self.worker_of(it.slot)].push(it);
         }
         let (tx, rx) = channel();
         let mut sent = 0;
+        let mut result = Ok(());
         for (i, batch) in per.into_iter().enumerate() {
             if batch.is_empty() {
                 continue;
             }
-            self.workers[i]
-                .0
-                .send(Job::Reset {
-                    items: batch,
-                    reply: tx.clone(),
-                })
-                .map_err(|_| EnvError::Panic)?;
-            sent += 1;
+            let job = Job::Reset {
+                items: batch,
+                reply: tx.clone(),
+            };
+            if self.workers[i].0.send(job).is_ok() {
+                sent += 1;
+            } else {
+                result = Err(EnvError::Panic);
+            }
         }
         drop(tx);
-        let mut result = Ok(());
         for _ in 0..sent {
             match rx.recv() {
                 Ok(Ok(())) => {}
@@ -733,7 +774,22 @@ impl VecEnvPool {
                 Err(_) => result = Err(EnvError::Panic),
             }
         }
-        result
+        if result.is_err() {
+            for gi in 0..self.groups.len() {
+                let (lo, hi) = (self.groups[gi].lo, self.groups[gi].hi);
+                if slots.iter().any(|s| (lo..hi).contains(s)) {
+                    self.poison_group(gi);
+                }
+            }
+            return result;
+        }
+        for s in slots {
+            if std::mem::replace(&mut self.cache[s], FRESH_CACHE).poisoned {
+                let gi = self.group_of_slot(s);
+                self.groups[gi].poisoned -= 1;
+            }
+        }
+        Ok(())
     }
 
     /// Reset every slot (`decks_*`: `n_slots * match_cards`, `seeds`: `n_slots`).
@@ -803,29 +859,35 @@ impl VecEnvPool {
         g.state = GroupState::SteppingInFlight;
     }
 
-    /// Every worker's shard for group `gi`, indexed by worker.
+    /// Every worker's shard for group `gi`, indexed by worker. Any worker
+    /// failure discards the run's shards and poisons the group.
     fn collect(&mut self, gi: usize) -> Result<Shards, EnvError> {
         let rx = self.groups[gi].rx.take().expect("in-flight group has a receiver");
         let mut shards = Vec::with_capacity(self.workers.len());
-        let mut result = Ok(());
+        let mut failed = false;
         for _ in 0..self.workers.len() {
             match rx.recv() {
                 Ok(Ok(r)) => shards.push(r),
-                Ok(Err(e)) => result = Err(e),
+                Ok(Err(_)) => failed = true,
                 Err(_) => {
-                    result = Err(EnvError::Panic);
+                    failed = true;
                     break;
                 }
             }
         }
         self.groups[gi].state = GroupState::Idle;
-        result?;
-        shards.sort_unstable_by_key(|s| s.w);
         let shards = Shards {
             lo: self.groups[gi].lo,
             hi: self.groups[gi].hi,
             shards,
         };
+        if failed {
+            self.recycle(shards);
+            self.poison_group(gi);
+            return Err(EnvError::Panic);
+        }
+        let mut shards = shards;
+        shards.shards.sort_unstable_by_key(|s| s.w);
         if self.groups[gi].encode {
             for r in shards.shards.iter().flat_map(|s| &s.reports) {
                 let c = &mut self.cache[r.slot];
@@ -938,6 +1000,7 @@ impl VecEnvPool {
         if self.groups[gi].state != GroupState::Idle {
             return Err(EnvError::Busy);
         }
+        self.check_healthy(gi)?;
         let step = self.validate_and_copy(gi, inputs, finished_cap)?;
         self.after_step_invalidate(gi, &step);
         self.dispatch_run(gi, Some(Arc::new(step)), encode);
@@ -959,7 +1022,7 @@ impl VecEnvPool {
         if self.groups[gi].state != GroupState::SteppingInFlight || !self.groups[gi].encode {
             return Err(EnvError::InvalidArg("group has no in-flight step_and_encode"));
         }
-        let shards = self.collect(gi)?;
+        let shards = self.collect(gi).inspect_err(|_| out_finished.clear())?;
         shards.commit_finished(out_finished);
         let meta = self.assemble_reports(&shards, out_view);
         self.recycle(shards);
@@ -976,7 +1039,7 @@ impl VecEnvPool {
     ) -> Result<(), EnvError> {
         self.submit(group_id, inputs, finished_cap, false)?;
         let gi = self.group_index(group_id)?;
-        let shards = self.collect(gi)?;
+        let shards = self.collect(gi).inspect_err(|_| out_finished.clear())?;
         shards.commit_finished(out_finished);
         self.recycle(shards);
         Ok(())
@@ -993,6 +1056,7 @@ impl VecEnvPool {
         if self.groups[gi].state != GroupState::Idle {
             return Err(EnvError::Busy);
         }
+        self.check_healthy(gi)?;
         self.dispatch_run(gi, None, true);
         let shards = self.collect(gi)?;
         let meta = self.assemble_reports(&shards, out_view);
@@ -1029,9 +1093,11 @@ impl VecEnvPool {
         if slot >= self.n_slots() {
             return Err(EnvError::InvalidArg("slot out of range"));
         }
-        if self.groups[self.group_of_slot(slot)].state != GroupState::Idle {
+        let gi = self.group_of_slot(slot);
+        if self.groups[gi].state != GroupState::Idle {
             return Err(EnvError::Busy);
         }
+        self.check_healthy(gi)?;
         let (tx, rx) = channel();
         self.workers[self.worker_of(slot)]
             .0
