@@ -202,6 +202,14 @@ receipts for the counts quoted in `README.md`. correctness and inventory only; t
 
 ---
 
+### shared registry and fused batch delivery (pre-registered 2026-12-12)
+
+Freeze the legacy simulation at `2334ad2`. Changes to what a policy observes are opt-in and tested separately. Do not replace a legacy golden. These CPU tests cannot establish a learner speedup.
+
+- **R3, registry.** Does validating and sharing the immutable rules once per pool speed up repeated cohort reset? Compare the original and candidate release binaries on the same machine. Use the full Standard registry, Worlds finals decks in both seat orders, seed 202602, 256 slots, one group and 8 workers. Time whole `reset_all` calls after warmup. Count successfully initialized matches/s. Require identical starting states, invalid deck rejection, one shared rules allocation and independent physical mappings. Check masked split Worlds 256-slot 8-worker decisions/s as the regression control.
+- **R4, delivery.** Does a single fused dispatch improve 8-worker masked Worlds delivery without shrinking the policy batch? Compare one-group split and fused on the same revision, 256 slots, seed 202602. Use the same action and refill stream. Measure active decisions/s. Require identical full rows, legal maps, records, terminal events, generation ownership, and recoverable capacity errors. Treat bucketing as a layout choice. Check inverse maps, padding waste, and semantic equality independently of timing.
+- **Protocol.** Use the section 2 paired protocol above, release profile, 10 pairs of 30 s per arm on independent launches, balanced randomized order (seed 20261212), warmup and a 64 MiB cache scrub. Report paired geometric mean and 2,000-resample percentile 95% interval. Retain an optimization only with lower bound above 1.00 and no regression control upper bound below 1.00. Stop on any parity failure. Leave unproven delivery options opt-in, with no performance claim. Reject a default change on inconclusive evidence.
+
 ## 3. research & search gates (v0.3)
 
 | experiment | estimand & baseline | promotion / stop rule |
