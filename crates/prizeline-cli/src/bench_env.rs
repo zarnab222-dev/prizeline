@@ -8,7 +8,7 @@ use prizeline_env::{
 };
 
 const TRACE_TICKS: usize = 8;
-const USAGE: &str = "bench-env [--workload micro|worlds2026] [--slots N] [--threads W] [--groups 1|2] [--api split|fused] [--obs-mode native|masked] [--seconds S] [--seed U64] [--ctde-priv] [--windows N [--order-seed U64] [--flush-llc-mb MB] [--vs \"<B flags>\"]]";
+const USAGE: &str = "bench-env [--workload micro|worlds2026|worlds2026-full] [--slots N] [--threads W] [--groups 1|2] [--api split|fused] [--obs-mode native|masked] [--seconds S] [--seed U64] [--ctde-priv] [--windows N [--order-seed U64] [--flush-llc-mb MB] [--vs \"<B flags>\"]]";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Api {
@@ -46,7 +46,9 @@ impl Options {
                 .ok_or_else(|| format!("missing value for {flag}\n{USAGE}"))?;
             let invalid = || format!("invalid argument {flag} {val}\n{USAGE}");
             match flag.as_str() {
-                "--workload" if matches!(val.as_str(), "micro" | "worlds2026") => {
+                "--workload"
+                    if matches!(val.as_str(), "micro" | "worlds2026" | "worlds2026-full") =>
+                {
                     opts.workload = val
                 }
                 "--slots" => opts.config.n_slots = val.parse().map_err(|_| invalid())?,
@@ -201,18 +203,37 @@ impl Driver {
                 .map_err(|e| e.to_string())?
                 .0
         };
-        let vocab = VocabRemap::identity(&spec.card_defs);
+        let cards = if opts.workload == "worlds2026-full" {
+            // Change only the registry resident during reset and refill. The
+            // pinned decks must keep the same definition and program ids.
+            let full = prizeline_cards_standard::compile_standard_card_pool()
+                .map_err(|e| e.to_string())?;
+            if !full.card_defs.starts_with(&spec.card_defs)
+                || !full.programs.starts_with(spec.programs())
+            {
+                return Err("Standard catalog does not preserve the pinned Finals prefix".into());
+            }
+            CardPool {
+                format: spec.format,
+                programs: full.programs,
+                predicates: full.predicates,
+                card_defs: full.card_defs,
+                display_names: Vec::new(),
+            }
+        } else {
+            CardPool {
+                format: spec.format,
+                programs: spec.programs().to_vec(),
+                predicates: spec.predicates.clone(),
+                card_defs: spec.card_defs.clone(),
+                display_names: Vec::new(),
+            }
+        };
+        let vocab = VocabRemap::identity(&cards.card_defs);
         let ids = &spec.card_to_def[..usize::from(spec.card_count)];
         let deck = Deck {
             defs: ids.iter().map(|d| d.0).collect(),
             exts: ids.iter().map(|&d| vocab.ext_of_def(d)).collect(),
-        };
-        let cards = CardPool {
-            format: spec.format,
-            programs: spec.programs().to_vec(),
-            predicates: spec.predicates.clone(),
-            card_defs: spec.card_defs.clone(),
-            display_names: Vec::new(),
         };
         let schema = SchemaDescriptor::reference_v4();
         let widths = schema.array_widths;
