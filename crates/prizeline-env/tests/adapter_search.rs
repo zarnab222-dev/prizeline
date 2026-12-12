@@ -674,3 +674,66 @@ fn parallel_search_pool_drops_cleanly() {
         drop(sp);
     }
 }
+
+#[test]
+fn versioned_search_preserves_known_decision_indices_across_forks_and_noops() {
+    use prizeline_env::{SimulationVersion as V, StepInputs, VecEnvPool, obs::rec};
+    let schema = SchemaDescriptor::reference_v4();
+    for version in [V::Legacy, V::V2] {
+        let cfg = PoolConfig::new(1, 1);
+        let mut pool = VecEnvPool::new_versioned(
+            synthetic_card_pool(), schema.clone(), synthetic_vocab(), cfg, version,
+        ).unwrap();
+        let (defs, ext, seeds) = common::reset_inputs(1);
+        pool.reset_all(&defs, &ext, &seeds).unwrap();
+        let mut b = buffers(1, BIG_CAPS, false);
+        for _ in 0..5 {
+            pool.encode_sync(-1, &mut b.view()).unwrap();
+            pool.step_sync(-1, &StepInputs::actions_only(&[0]), 1, &mut vec![]).unwrap();
+        }
+        pool.encode_sync(-1, &mut b.view()).unwrap();
+        assert_eq!(b.record(0)[rec::DECISION_INDEX], 5);
+        let create = |v| SearchPool::new_versioned(
+            synthetic_card_pool(), schema.clone(), synthetic_vocab(), cfg.adapter, cfg.obs_mode, 2, v,
+        ).unwrap();
+        let other = if version == V::V2 { V::Legacy } else { V::V2 };
+        assert!(create(other).fork_from_slot(&pool, 0, 0).is_err());
+        let mut sp = create(version);
+        let mut node = sp.fork_from_slot(&pool, 0, 0).unwrap();
+        let mut child = buffers(1, BIG_CAPS, false);
+        for (i, action) in [-1, -1, 0, -1].into_iter().enumerate() {
+            let rows = sp.step_many(&[node], &[action], &[false], &[29], Some(&mut child.view())).unwrap();
+            node = rows[0].child_id;
+            let expected = if version == V::Legacy { i as i32 + 1 } else { 5 + i32::from(i >= 2) };
+            assert_eq!(child.record(0)[rec::DECISION_INDEX], expected);
+            if version == V::V2 && i < 2 {
+                assert_eq!(child.row_digest(0), b.row_digest(0));
+            }
+        }
+    }
+}
+
+#[test]
+fn versioned_printed_ability_and_unobserved_live_clock() {
+    use prizeline_env::{ArrayId, SemanticField as S, SimulationVersion as V, obs::rec};
+    let schema = SchemaDescriptor::reference_v4();
+    let field = |s| schema.field_slots.iter().find(|f| f.semantic_field == s).unwrap();
+    let a = field(S::F2AbilityPresent);
+    let d = field(S::ReadoutDecisionIndex);
+    for v in [V::Legacy, V::V2] {
+        let mut cards = synthetic_card_pool();
+        cards.card_defs[FX_BASIC_FIRE.0 as usize].setup_place_active = true;
+        let mut sp = SearchPool::new_versioned(
+            cards, schema.clone(), synthetic_vocab(), ActionAdapter::DittoCompat,
+            ObsMode::NativePlayerView, 1, v,
+        ).unwrap();
+        with_world(&[], 0, |defs, world| {
+            let root = sp.begin_live_main(3, defs, world).unwrap();
+            let mut b = buffers(1, BIG_CAPS, false);
+            sp.step_many(&[root], &[-1], &[false], &[5], Some(&mut b.view())).unwrap();
+            assert_eq!(b.cell(a.array_id, 0, 0, a.col_idx as usize) != 0.0, v == V::V2);
+            assert_eq!(b.cell(ArrayId::F5NumValid, 0, 0, d.valid_col_idx as usize) != 0.0, v == V::Legacy);
+            assert_eq!(b.record(0)[rec::DECISION_INDEX], if v == V::Legacy { 1 } else { -1 });
+        });
+    }
+}

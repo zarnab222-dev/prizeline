@@ -22,6 +22,9 @@ fn schema_c() -> PrizelineSchemaDescriptorC {
     }
 }
 fn create_pair() -> (*mut c_void, *mut c_void) {
+    create_pair_version(1)
+}
+fn create_pair_version(version: u32) -> (*mut c_void, *mut c_void) {
     let r = synthetic_card_pool();
     let n = r.card_defs.len();
     let ids: Vec<_> = (0..n as i32).map(|i| 100 + i).collect();
@@ -36,14 +39,15 @@ fn create_pair() -> (*mut c_void, *mut c_void) {
     let reg = REG.insert(r).unwrap();
     let (mut p, mut s) = (null_mut(), null_mut());
     unsafe {
-        assert_eq!(
-            prizeline_pool_create(reg, &config_c(1, 1), &schema_c(), &vocab, &mut p),
-            0
-        );
-        assert_eq!(
-            prizeline_search_create(reg, &config_c(1, 1), &schema_c(), &vocab, &mut s),
-            0
-        );
+        let cfg = config_c(1, 1);
+        let schema = schema_c();
+        if version == 1 {
+            assert_eq!(prizeline_pool_create(reg, &cfg, &schema, &vocab, &mut p), 0);
+            assert_eq!(prizeline_search_create(reg, &cfg, &schema, &vocab, &mut s), 0);
+        } else {
+            assert_eq!(prizeline_pool_create_versioned(reg, &cfg, &schema, null(), 0, &vocab, version, &mut p), 0);
+            assert_eq!(prizeline_search_create_versioned(reg, &cfg, &schema, null(), 0, &vocab, version, &mut s), 0);
+        }
         assert_eq!(prizeline_registry_destroy(reg), 0);
     }
     (p, s)
@@ -1279,4 +1283,52 @@ fn snapshot_json_escapes_strings() {
     let mut s = String::new();
     snapshot::escape(&mut s, "Ace\u{2019}s \"Card\"\\\n\t\u{1}é");
     assert_eq!(parse_json(&s), J::Str("Ace\u{2019}s \"Card\"\\\n\t\u{1}é".to_owned()));
+}
+
+#[test]
+fn versioned_printings_and_fused_retry_commit_once() {
+    let (defs, _) = decks();
+    let ids: Vec<_> = defs.iter().enumerate().map(|(i, &d)| match i % 3 {
+        0 => 0,
+        1 => 100 + i32::from(d),
+        _ => 1100 + i32::from(d),
+    }).collect();
+    for version in [1, 2] {
+        let (p, s) = create_pair_version(version);
+        let mut full = buffers(1, [16, 18, 64, 80, 64, 36]);
+        let mut meta = PrizelineOutMeta::default();
+        let view = wire(&mut full, &mut meta);
+        let mut small = buffers(1, [0; 6]);
+        let mut need = PrizelineOutMeta::default();
+        let tiny = wire(&mut small, &mut need);
+        let mut game = PrizelineFinishedGame::default();
+        let mut n = 100;
+        unsafe {
+            assert_eq!(prizeline_pool_reset_slot(p, 0, defs.as_ptr(), ids.as_ptr(), 5), 0);
+            assert_eq!(prizeline_pool_encode_sync(p, -1, &view), 0);
+            let next = |v, game: &mut _, n: &mut _| prizeline_pool_step_and_encode_sync(
+                p, -1, &0, 1, null(), null(), null(), null(), 0, game, 1, n, v,
+            );
+            assert_eq!(next(&tiny, &mut game, &mut n), -2);
+            assert!(need.req_cap[0] > 0);
+            assert_eq!(n, 0);
+            assert_eq!(prizeline_pool_encode_sync(p, -1, &view), 0);
+            assert_eq!(full.record(0)[prizeline_env::obs::rec::DECISION_INDEX], 1);
+            for _ in 0..12 {
+                if full.priv_own_prizes.as_ref().unwrap()[0] > 0 { break; }
+                assert_eq!(next(&view, &mut game, &mut n), 0);
+                assert_eq!(n, 0);
+            }
+            let (mut hand, mut prizes) = ([-99; 60], [-99; 6]);
+            assert_eq!(prizeline_pool_priv_bags(p, &0, 1, 60, 6, hand.as_mut_ptr(), prizes.as_mut_ptr()), 0);
+            assert_eq!(prizes[0], 101);
+            assert_eq!(hand[..] == full.priv_opp_hand.as_deref().unwrap()[..], version == 2);
+            assert_eq!(prizes[..] == full.priv_own_prizes.as_deref().unwrap()[..], version == 2);
+            assert_eq!(prizes[5], if version == 2 { 1105 } else { 111 });
+            let mut root = 0;
+            assert_eq!(prizeline_search_fork_vec_slot(s, p, 0, 77, &mut root), 0);
+            assert_eq!(prizeline_search_destroy(s), 0);
+            assert_eq!(prizeline_pool_destroy(p), 0);
+        }
+    }
 }
