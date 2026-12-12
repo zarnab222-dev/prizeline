@@ -8,9 +8,10 @@
 #include <stdint.h>
 
 #ifdef __cplusplus
-#include <type_traits>
+template <class A, class B> struct pl_same { enum { value = 0 }; };
+template <class A> struct pl_same<A, A> { enum { value = 1 }; };
 #define PL_ASSERT(c, m) static_assert(c, m)
-#define PL_SIG(fn, T) PL_ASSERT((std::is_same<decltype(&fn), T>::value), #fn)
+#define PL_SIG(fn, T) PL_ASSERT((pl_same<decltype(&fn), T>::value), #fn)
 #else
 #define PL_ASSERT(c, m) _Static_assert(c, m)
 #define PL_SIG(fn, T) PL_ASSERT(_Generic(&(fn), T: 1, default: 0), #fn)
