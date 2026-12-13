@@ -276,7 +276,10 @@ define_set! {
     => passive(PassiveEffect::ExpandedBenchIfTeraInPlay { limit: 8 });
 
     "132" supporter("Briar").cats(&[PlayRestrictionLock])
-        .verified("Requires two opposing Prizes remaining. For this turn a friendly Tera attacker earns a bonus Prize when its damage knocks out the opposing Active."),
+        .verified_src(
+            "https://limitlesstcg.com/cards/SCR/132; https://www.pokemon.com/uk/pokemon-tcg/pokemon-cards/series/sv07/163/",
+            "Requires two opposing Prizes remaining. For this turn a friendly Tera attacker earns a bonus Prize when its damage knocks out the opposing Active. The attacker determines eligibility even when it borrows the attack.",
+        ),
         reprints [("PRE", "100"), ("SCR", "163"), ("SCR", "171")]
     => trainer(|b| {
         b.precondition(Condition::OppPrizesEqual(2))

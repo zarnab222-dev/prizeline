@@ -304,7 +304,10 @@ define_set! {
     })?;
 
     "83" item("Transformation Tome").cats(&[DiscardRecovery])
-        .verified("Item played as a pair: needs a second Transformation Tome in hand, which is discarded with it, and the effect resolves once. Choose one of the user's Basic creatures in play and one Basic creature in their discard; the discarded one takes its place, keeping every attached card, damage counter, Special Condition, turns in play, and lasting effect, and the replaced creature goes to the discard. Damage at or above the new creature's HP knocks it out.")
+        .verified_src(
+            "https://limitlesstcg.com/cards/CRI/83; https://www.pokemon-card.com/rules/faq/search.php?freeword=%E5%A4%89%E5%8C%96%E3%81%AE%E6%9B%B8&regulation_header_search_item1=all",
+            "Play a pair to exchange a friendly Basic in play with one in discard. Attachments, damage, conditions, turns in play and lasting effects carry over. A used Ability stays spent for the turn while a different Ability remains eligible. Check for a knockout against the incoming HP.",
+        )
     => trainer(|b| {
         b.preconditions([
             Condition::HasZoneMatching {

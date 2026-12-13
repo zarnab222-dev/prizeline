@@ -50,9 +50,9 @@ fn spec_fingerprint(spec: &MatchSpec) -> u64 {
         program.max_fuel.hash(&mut h);
         program.op_mask.hash(&mut h);
     }
-    if spec.defers_trainer_discard() {
-        // Appended only when set, so legacy fingerprints stay bit-identical.
-        h.write_bytes(b"deferred-trainer-discard");
+    match spec.simulation_version() {
+        crate::SimulationVersion::Legacy => {} // Keep the original fingerprint byte stream.
+        crate::SimulationVersion::V2 => h.write_bytes(b"simulation-v2-revision-2"),
     }
     h.finish()
 }

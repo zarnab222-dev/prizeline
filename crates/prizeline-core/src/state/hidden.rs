@@ -64,15 +64,15 @@ impl MatchState {
         card_defs: &[CardDefId],
     ) -> usize {
         let pile = hand_pile(seat);
-        let pub_bits = REVEAL_PUBLIC | reveal_bit_for(seat.opponent());
         let mut marked = 0usize;
         for &want in card_defs {
             let mut cur = self.piles[pile].head;
             while cur != NONE_U8 {
                 let cid = CardId(cur);
-                let row = &mut self.cards[cur as usize];
+                let row = &self.cards[cur as usize];
                 if spec.def_id_of(cid) == want && (row.reveal_mask & REVEAL_PUBLIC) == 0 {
-                    row.reveal_mask |= pub_bits;
+                    self.reveal_in_hand(spec, seat, cid);
+                    self.cards[cur as usize].reveal_mask |= reveal_bit_for(seat.opponent());
                     marked += 1;
                     break;
                 }

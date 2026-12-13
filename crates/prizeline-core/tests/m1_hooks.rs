@@ -320,6 +320,52 @@ fn sample_chance_with_nonce_is_a_pure_function_of_nonce_and_position() {
 }
 
 #[test]
+fn settled_replacement_history_is_versioned_scoped_and_expires() {
+    with_settled(7, |_, snap| {
+        // Use the fixture's third definition for the displaced creature.
+        let displaced = ITEM;
+        let mut cards = defs();
+        cards[usize::from(displaced.0)] = CardDef {
+            id: displaced,
+            species_id: displaced.0,
+            ability: Some(prizeline_core::AbilityDef::new(SimpleEffect::Draw { count: 1 })),
+            ..cards[usize::from(CREATURE.0)]
+        };
+        let legacy = MatchSpec::new(FORMAT, cards, &deck(), &deck()).unwrap();
+        let prior = SettledEffect {
+            kind: prizeline_core::EffectKind::AbilityHistory,
+            subject_seat: Seat::P0,
+            subject_slot: Some(0),
+            expiry_turn: snap.turn + 1,
+            expiry_phase: Phase::TurnStartDraw,
+            param: displaced.0,
+            extra: 1,
+            flags: 0,
+            source_slot: None,
+        };
+        let load = |spec: &MatchSpec, effects: &[SettledEffect]| {
+            MatchState::from_settled_main_snapshot(spec, &SettledMainSnapshot { effects, ..snap })
+        };
+        assert!(load(&legacy, &[prior]).is_err());
+        let v2 = prizeline_core::SimulationVersion::V2.configure(legacy);
+        let (mut st, _) = load(&v2, &[prior]).unwrap();
+        assert_eq!(st.active_effects_view(), [prior]);
+        st.apply_action(&v2, prizeline_core::Action::EndTurn).unwrap();
+        assert!(st.active_effects_view().is_empty());
+        assert!(load(&v2, &[prior; 2]).is_err());
+        for bad in [
+            SettledEffect { subject_slot: None, ..prior },
+            SettledEffect { param: CREATURE.0, ..prior },
+            SettledEffect { param: ENERGY.0, ..prior },
+            SettledEffect { extra: 4, ..prior },
+            SettledEffect { expiry_turn: snap.turn + 2, ..prior },
+        ] {
+            assert!(load(&v2, &[bad]).is_err());
+        }
+    });
+}
+
+#[test]
 fn from_settled_round_trip_and_rejections() {
     with_settled(7, |spec, snap| {
         let (st, ext) = MatchState::from_settled_main_snapshot(spec, &snap).unwrap();

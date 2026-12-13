@@ -175,7 +175,15 @@ impl MatchState {
             h.write_u8(e.subject_seat);
             h.write_u8(e.expiry_phase);
             h.write_u8(e.flags);
-            if matches!(EffectKind::from_u8(e.kind), EffectKind::TurnDamageBoost | EffectKind::PreventDamageAndEffectsFromFilter | EffectKind::AttackHistory) { h.write_bytes(&e.reserved[..2]); }
+            if matches!(
+                EffectKind::from_u8(e.kind),
+                EffectKind::TurnDamageBoost
+                    | EffectKind::PreventDamageAndEffectsFromFilter
+                    | EffectKind::AttackHistory
+                    | EffectKind::AbilityHistory
+            ) {
+                h.write_bytes(&e.reserved[..2]);
+            }
         }
 
         h.write_u8(self.header.event_len);

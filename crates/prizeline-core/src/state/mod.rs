@@ -289,6 +289,9 @@ pub enum EffectKind {
     /// Host lock: whenever the subject is damaged by an opposing attack, put `param`
     /// damage counters on the attacking creature.
     RetaliateCounters = 19,
+    /// Once-per-turn uses on a replaced root. `param` is the canonical definition,
+    /// `extra` the per-creature usage bits. The current root uses the board mask.
+    AbilityHistory = 20,
 }
 
 impl EffectKind {
@@ -313,6 +316,7 @@ impl EffectKind {
             17 => Self::EvolveFromHandLock,
             18 => Self::PoisonedCantRetreat,
             19 => Self::RetaliateCounters,
+            20 => Self::AbilityHistory,
             _ => Self::None,
         }
     }

@@ -306,6 +306,29 @@ impl MatchState {
                     st.board[s].incarnation
                 }
             };
+            if e.kind == EffectKind::AbilityHistory {
+                // Only a displaced root can appear here. The current root's
+                // uses live in the slot itself, and a return consumes one record.
+                let prior = CardDefId(e.param);
+                let valid = spec.simulation_version() == crate::SimulationVersion::V2
+                    && e.subject_seat == snap.active_seat
+                    && e.subject_slot.is_some_and(|s| {
+                        let slot = usize::from(s);
+                        spec.def_id_of(CardId(st.board[slot].root_card)) != prior
+                            && st.ability_history_index(slot, prior).is_none()
+                    })
+                    && spec.card_defs.get(usize::from(e.param)).is_some_and(|def| {
+                        def.supertype == Supertype::Creature
+                    })
+                    && (1..=u16::from(ABILITY_USED_MASK)).contains(&e.extra)
+                    && e.expiry_turn == snap.turn.saturating_add(1)
+                    && e.expiry_phase == Phase::TurnStartDraw
+                    && e.source_slot.is_none()
+                    && e.flags == 0;
+                if !valid {
+                    return Err(InvariantError::CapacityOutOfBounds("invalid ability history"));
+                }
+            }
             let source_card = match e.source_slot {
                 None => NONE_U8,
                 Some(s) if (s as usize) < MAX_BOARD_SLOTS && st.board[s as usize].is_occupied() => {

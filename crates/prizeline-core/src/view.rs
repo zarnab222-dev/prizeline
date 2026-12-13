@@ -1351,6 +1351,7 @@ fn is_view_effect(kind: crate::state::EffectKind) -> bool {
     matches!(
         kind,
         EffectKind::AttackHistory
+            | EffectKind::AbilityHistory
             | EffectKind::NoWeakness
             | EffectKind::IncreaseDamageTaken
             | EffectKind::PreventDamageAndEffectsFromFilter

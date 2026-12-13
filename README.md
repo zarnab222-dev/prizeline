@@ -69,7 +69,7 @@ cargo +nightly miri test -p prizeline-ffi --lib
 
 ## training and search consumers
 
-**ABI 2 supports two simulation versions.** `*_create` and `*_create_scaled` select v1. for a fresh v1 run, pin the library, card map and schema together. keep the original artifacts for existing checkpoints and evaluations. opt into `PRIZELINE_V2` on both versioned constructors to change Trainer timing, Ability features, critic printing IDs and the search clock.
+**ABI 2 supports two simulation versions.** `*_create` and `*_create_scaled` select v1. for a fresh v1 run, pin the library, card map and schema together. keep the original artifacts for existing checkpoints and evaluations. opt into `PRIZELINE_V2` on both versioned constructors for the [revised rules and features](docs/TRAINING.md#choose-the-trajectory-contract), including hidden-card sampling, copied attacks and Ability use after a replacement.
 
 the [training guide](docs/TRAINING.md) covers artifact checks, matching actor and search handles, buffer lifetimes and retrying a short wait without stepping twice. the [C11 example](crates/prizeline-ffi/tests/consumer.c) runs both a two-group scaled v1 rollout and ticketed delivery on synthetic decks.
 

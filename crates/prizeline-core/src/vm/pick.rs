@@ -144,6 +144,9 @@ impl MatchState {
                             && slot_owner(slot) == actor
                         {
                             let old = CardId(self.board[slot].root_card);
+                            if spec.simulation_version() == crate::SimulationVersion::V2 {
+                                self.transfer_ability_usage(spec, slot, cid);
+                            }
                             let row = &mut self.cards[cid.0 as usize];
                             row.zone = Zone::BoardRoot as u8;
                             row.host = slot as u8;

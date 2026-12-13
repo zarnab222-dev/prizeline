@@ -58,6 +58,53 @@ impl MatchState {
         }
     }
 
+    pub(super) fn ability_history_index(&self, slot: usize, def: CardDefId) -> Option<usize> {
+        self.effects[..usize::from(self.header.effect_len)].iter().position(|e| {
+            e.kind == EffectKind::AbilityHistory as u8
+                && e.subject_incarnation == self.board[slot].incarnation
+                && e.param == def.0
+        })
+    }
+
+    /// A replacement inherits this incarnation's used Abilities. Reprints share
+    /// a definition, and each definition has one activated and one trigger slot.
+    /// Named once-per-turn groups remain on the seat, independent of the root.
+    pub(crate) fn transfer_ability_usage(&mut self, spec: &MatchSpec, slot: usize, next: CardId) {
+        let host = self.board[slot];
+        let outgoing = spec.def_id_of(CardId(host.root_card));
+        let incoming = spec.def_id_of(next);
+        if outgoing == incoming {
+            return;
+        }
+
+        // Keep only displaced uses in the effect list. Restore a returning
+        // root before saving the outgoing one so repeated swaps reuse space.
+        let len = usize::from(self.header.effect_len);
+        let prior = self.ability_history_index(slot, incoming);
+        self.board[slot].ability_used_mask = if let Some(i) = prior {
+            let used = self.effects[i].reserved[0];
+            self.effects.copy_within(i + 1..len, i);
+            self.effects[len - 1] = Effect16::default();
+            self.header.effect_len -= 1;
+            used
+        } else {
+            0
+        };
+        if host.ability_used_mask != 0 {
+            self.push_effect(Effect16 {
+                kind: EffectKind::AbilityHistory as u8,
+                subject_seat: host.owner,
+                subject_incarnation: host.incarnation,
+                expiry_turn: self.turn().saturating_add(1),
+                expiry_phase: Phase::TurnStartDraw as u8,
+                param: outgoing.0,
+                reserved: [host.ability_used_mask, 0, 0, 0, 0],
+                source_card: NONE_U8,
+                ..Effect16::default()
+            });
+        }
+    }
+
     /// Evolve an occupied board slot with `evo_card` (already detached from hand).
     /// Official rulebook (Standard2026_02): evolving clears Special Conditions and
     /// creature-bound lasting effects, sets `turn_entered` to current turn, and
@@ -682,10 +729,9 @@ impl MatchState {
         let mut write = 0usize;
         for read in 0..len {
             let e = self.effects[read];
-            let keep_trainer_shield = on_switch
-                && e.kind == EffectKind::PreventDamageAndEffectsFromFilter as u8
-                && (e.flags & 1) != 0;
-            if e.subject_incarnation != incarnation || keep_trainer_shield {
+            let keep_on_switch = e.kind == EffectKind::AbilityHistory as u8
+                || (e.kind == EffectKind::PreventDamageAndEffectsFromFilter as u8 && e.flags & 1 != 0);
+            if e.subject_incarnation != incarnation || (on_switch && keep_on_switch) {
                 self.effects[write] = e;
                 write += 1;
             }

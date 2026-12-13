@@ -773,8 +773,14 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
             EffectKind::ExtraPrizeOnActiveKoIfTera => {
                 "This turn, if opponent's Active creature is Knocked Out by damage from an attack by your creature with the bench damage shield trait, take 1 more Prize card.".to_string()
             }
-            EffectKind::CantRetreat | EffectKind::CantAttack | EffectKind::TurnDamageBoost | EffectKind::CantUseAttackSlot | EffectKind::PreventDamageAndEffectsHost | EffectKind::ReduceDamageTakenHost | EffectKind::OutgoingDamagePenalty | EffectKind::PreventDamageFromBasic | EffectKind::PreventDamageFromEvolution | EffectKind::AttackHistory | EffectKind::NoWeakness | EffectKind::IncreaseDamageTaken | EffectKind::PreventDamageAndEffectsFromFilter | EffectKind::RetaliateCounters => "Invalid seat lock.".into(),
             EffectKind::None => "Apply no seat lock.".to_string(),
+            EffectKind::CantRetreat | EffectKind::CantAttack | EffectKind::TurnDamageBoost
+            | EffectKind::CantUseAttackSlot | EffectKind::PreventDamageAndEffectsHost
+            | EffectKind::ReduceDamageTakenHost | EffectKind::OutgoingDamagePenalty
+            | EffectKind::PreventDamageFromBasic | EffectKind::PreventDamageFromEvolution
+            | EffectKind::AttackHistory | EffectKind::AbilityHistory | EffectKind::NoWeakness
+            | EffectKind::IncreaseDamageTaken | EffectKind::PreventDamageAndEffectsFromFilter
+            | EffectKind::RetaliateCounters => "Invalid seat lock.".into(),
         },
         Instr::HealActive { amount } => {
             format!("Heal {amount} damage from your Active creature.")

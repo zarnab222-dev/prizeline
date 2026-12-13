@@ -32,7 +32,8 @@ pub mod vocab;
 
 mod catalog;
 pub use catalog::{CardCatalog, CardPool, PreparedCards};
-use prizeline_core::{InvariantError, MatchSpec};
+use prizeline_core::InvariantError;
+pub use prizeline_core::SimulationVersion;
 
 pub use adapter::{ActionAdapter, ActionMap, AdapterChoice, AdapterState};
 pub use obs::{
@@ -50,27 +51,6 @@ pub use schema::{
 };
 pub use search::{MAX_SEARCH_THREADS, SearchPool, SearchRecord, SearchVersion, crn_subnonce};
 pub use vocab::{CardObsMeta, VocabRemap};
-
-/// Persist this alongside the schema and vocabulary in learner checkpoints.
-/// Existing constructors keep producing the original trajectory contract.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(u32)]
-pub enum SimulationVersion {
-    #[default]
-    Legacy = 1,
-    /// Deferred Trainer discard, printed Abilities, physical critic identities
-    /// and decision indices that survive search forks.
-    V2 = 2,
-}
-
-impl SimulationVersion {
-    fn configure(self, spec: MatchSpec) -> MatchSpec {
-        match self {
-            Self::Legacy => spec,
-            Self::V2 => spec.with_deferred_trainer_discard(),
-        }
-    }
-}
 
 /// Runtime error. `code()` gives the stable C-ABI status code.
 #[derive(Debug, Clone, PartialEq, Eq)]

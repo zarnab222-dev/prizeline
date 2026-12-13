@@ -476,22 +476,25 @@ impl MatchState {
                 }
             }
         }
-        let attacking_card = self
-            .top_frame()
-            .filter(|f| {
-                f.resume_tag == ResumeTag::VmExec as u8
-                    && f.flags[7] != 0
-                    && f.source_card < self.header.card_count
-            })
-            .map_or(CardId(self.board[source].root_card), |f| {
-                CardId(f.source_card)
-            });
+        // A copied attack keeps its program source. Only the creature using
+        // the attack determines the bonus Prize, including after a damage flip.
+        let attacking_is_tera = match spec.simulation_version() {
+            crate::SimulationVersion::V2 => attacker.is_tera,
+            crate::SimulationVersion::Legacy => self
+                .top_frame()
+                .filter(|f| {
+                    f.resume_tag == ResumeTag::VmExec as u8
+                        && f.flags[7] != 0
+                        && f.source_card < self.header.card_count
+                })
+                .map_or(attacker.is_tera, |f| spec.def_of(CardId(f.source_card)).is_tera),
+        };
         self.resolve_calculated_hit(
             spec,
             source,
             target,
             damage,
-            spec.def_of(attacking_card).is_tera,
+            attacking_is_tera,
             ignore_defender_effects,
         );
     }

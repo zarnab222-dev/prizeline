@@ -960,6 +960,27 @@ impl core::ops::Deref for SharedRegistry {
     }
 }
 
+/// Trajectory contract shared by the rules kernel, vector pools and search.
+/// Distinct from the date of the official rules in `FormatConfig::ruleset`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u32)]
+pub enum SimulationVersion {
+    /// Original behavior for existing checkpoints and replays.
+    #[default]
+    Legacy = 1,
+    /// Revised Trainer timing, public knowledge, attack attribution and Ability use.
+    V2 = 2,
+}
+
+impl SimulationVersion {
+    /// Select the rules before starting or reconstructing a match.
+    #[must_use]
+    pub fn configure(self, mut spec: MatchSpec) -> MatchSpec {
+        spec.simulation_version = self;
+        spec
+    }
+}
+
 /// Immutable match specification shared across states, workers, and replays:
 /// a shared `Registry` plus this match's physical deck binding.
 ///
@@ -975,9 +996,7 @@ pub struct MatchSpec {
     pub card_to_def: [CardDefId; MAX_CARDS],
     /// Total physical cards in this match (`2 * deck_size_per_seat`).
     pub card_count: u8,
-    /// Opt-in corrected Item/Supporter timing (Advanced Manual B-01, B-03): the played
-    /// card stays outside discard until its effect finishes. `false` keeps legacy replay.
-    defers_trainer_discard: bool,
+    simulation_version: SimulationVersion,
 }
 
 impl core::ops::Deref for MatchSpec {
@@ -1070,7 +1089,7 @@ impl MatchSpec {
             format,
             card_to_def,
             card_count: (format.deck_size_per_seat as usize * 2) as u8,
-            defers_trainer_discard: false,
+            simulation_version: SimulationVersion::Legacy,
         }
     }
 
@@ -1079,20 +1098,23 @@ impl MatchSpec {
         Arc::ptr_eq(&self.registry, &other.registry)
     }
 
-    /// Opt in to corrected Item/Supporter timing for new simulations: a played Item or
-    /// Supporter is held publicly outside discard while its effect resolves, then
-    /// discarded exactly once before deferred triggers, knockouts, `Main`, or a
-    /// terminal state. Legacy constructors keep the historical timing and fingerprint.
+    /// Original core opt-in for v2. Equivalent to `SimulationVersion::V2.configure(spec)`,
+    /// including all v2 rule corrections.
     #[must_use]
-    pub fn with_deferred_trainer_discard(mut self) -> Self {
-        self.defers_trainer_discard = true;
-        self
+    pub fn with_deferred_trainer_discard(self) -> Self {
+        SimulationVersion::V2.configure(self)
     }
 
-    /// Whether this spec uses corrected Item/Supporter discard timing.
+    #[inline]
+    pub fn simulation_version(&self) -> SimulationVersion {
+        self.simulation_version
+    }
+
+    /// Items and Supporters stay outside discard until their effects finish
+    /// (Advanced Manual B-01, B-03).
     #[inline]
     pub fn defers_trainer_discard(&self) -> bool {
-        self.defers_trainer_discard
+        self.simulation_version == SimulationVersion::V2
     }
 
     pub fn programs(&self) -> &[CompiledProgram] {

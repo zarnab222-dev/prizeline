@@ -587,7 +587,9 @@ impl SearchPool {
     ) -> i64 {
         // Vec forks already carry the configured spec. Live roots and synthetic
         // callers may pass an ordinary spec, whose immutable rules can be shared.
-        let spec = if self.version() == SimulationVersion::V2 && !spec.defers_trainer_discard() {
+        let spec = if self.version() == SimulationVersion::V2
+            && spec.simulation_version() == SimulationVersion::Legacy
+        {
             Arc::new(self.version().configure((*spec).clone()))
         } else {
             spec

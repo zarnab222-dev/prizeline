@@ -20,6 +20,12 @@ LD_LIBRARY_PATH=target/debug target/consumer
 | isolate the search clock | v1 pool, `prizeline_search_create_versioned` with `PRIZELINE_SEARCH_LEGACY_EPISODE_CLOCK` | report the episode decision index while preserving legacy mask draws. schemas without `ReadoutDecisionIndex` see the change only in metadata |
 | train with revised rules and features | both `*_create_versioned` with `PRIZELINE_V2` | Items and Supporters resolve before entering discard. printed Ability flags, standalone critic printing IDs and the search clock can change |
 
+the current v2 build also corrects three rules. when a hand copy becomes public through Rare Candy, Tyme or Doublade, an indistinguishable hidden copy can still be in Prizes. Briar checks the Pokémon using the attack, even for a copied attack. Transformation Tome carries forward which Abilities were used, including across a switch and a swap back.
+
+v1 keeps the previous behavior and replay fingerprint. v2 keeps its ABI selector but has a new replay fingerprint. replay earlier v2 logs with their original library. in Rust, `SimulationVersion::V2.configure(spec)` and the existing `with_deferred_trainer_discard()` opt into the full v2 rules.
+
+for a mid-turn search after a replacement, fork the pool slot with `prizeline_search_fork_vec_slot`. a Rust snapshot can also carry `active_effects_view()` in `SettledMainSnapshot.effects`. the C live snapshot carries the current Ability mask only and cannot restore a displaced Ability's history.
+
 on ABI 2, record `prizeline_pool_info` and `prizeline_search_info` with the run. check the simulation versions, search mode, adapter, mask configuration and effective catalog, schema and vocabulary fingerprints. fingerprints compare handles within one build. hash the library and input files separately. use the same pins in evaluation, including any intentional difference between actor and search masking.
 
 ## verify a frozen bundle

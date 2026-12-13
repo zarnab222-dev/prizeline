@@ -488,7 +488,7 @@ impl MatchState {
 
     /// Consume one matching `REVEAL_KNOWN_NOT_PRIZE` mark from any concealed duplicate of
     /// `target_def` across `seat`'s hidden piles (`hand_pile` and `deck_pile`) when an
-    /// unstarred concealed copy departs into a public zone.
+    /// unstarred concealed copy becomes public.
     pub(super) fn consume_starred_duplicate_across_hidden(&mut self, spec: &MatchSpec, seat: Seat, target_def: CardDefId) {
         let opp_bit = reveal_bit_for(seat.opponent());
         let pub_bits = REVEAL_PUBLIC | opp_bit;
@@ -601,6 +601,18 @@ impl MatchState {
                 self.consume_starred_duplicate_across_hidden(spec, seat, target_def);
             }
         }
+    }
+
+    /// Reveal a copy without removing it. Unlike a departure, this cannot
+    /// conceal another visible copy, including one in the same joint reveal.
+    pub(crate) fn reveal_in_hand(&mut self, spec: &MatchSpec, seat: Seat, card: CardId) {
+        let mask = self.cards[card.0 as usize].reveal_mask;
+        if spec.simulation_version() == crate::SimulationVersion::V2
+            && mask & (REVEAL_PUBLIC | REVEAL_KNOWN_NOT_PRIZE) == 0
+        {
+            self.consume_starred_duplicate_across_hidden(spec, seat, spec.def_id_of(card));
+        }
+        self.cards[card.0 as usize].reveal_mask |= REVEAL_PUBLIC;
     }
 
     /// Return `REVEAL_PUBLIC` iff `cid` (just popped from `deck_pile(seat)`) was

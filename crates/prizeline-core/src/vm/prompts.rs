@@ -186,7 +186,7 @@ impl MatchState {
                 let Action::GuessHp { hp } = action else { unreachable!() };
                 let card = CardId(frame_copy.flags[4]);
                 let def = spec.def_of(card);
-                self.cards[card.0 as usize].reveal_mask |= REVEAL_PUBLIC;
+                self.reveal_in_hand(spec, actor, card);
                 self.record_public_event(PUB_EVENT_SEARCH_REVEAL, actor, def.id);
                 let frame = self.top_frame_mut().expect("guess frame");
                 frame.flags[2] = u8::from(hp == def.hp);
@@ -820,6 +820,9 @@ impl MatchState {
                         self.find_first_in_pile_by_def(spec, hand_pile(actor), def_id)
                 {
                     self.remove_from_pile(hand_pile(actor), cid);
+                    if spec.simulation_version() == crate::SimulationVersion::V2 {
+                        self.on_public_hand_pop(spec, actor, cid);
+                    }
                     self.evolve_slot(spec, target_slot, cid);
                     self.queue_hand_trigger(spec, target_slot, cid, TriggerKind::OnEvolveFromHand);
                 }

@@ -765,7 +765,7 @@ impl MatchState {
                     self.push_pile_back(reveal_pile(actor), card, Zone::TempReveal, REVEAL_PUBLIC);
                 }
             } else {
-                self.cards[card.0 as usize].reveal_mask |= REVEAL_PUBLIC;
+                self.reveal_in_hand(spec, actor, card);
             }
             self.record_public_event(PUB_EVENT_SEARCH_REVEAL, actor, spec.def_id_of(card));
         }
