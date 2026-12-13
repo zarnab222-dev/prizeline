@@ -73,7 +73,7 @@ cargo +nightly miri test -p prizeline-ffi --lib
 
 the [training guide](docs/TRAINING.md) covers artifact checks, matching actor and search handles, buffer lifetimes and retrying a short wait without stepping twice. the [C11 example](crates/prizeline-ffi/tests/consumer.c) runs both a two-group scaled v1 rollout and ticketed delivery on synthetic decks.
 
-**Rust migration.** `MatchSpec` shares registry fields through `Arc`. borrow them or clone to take ownership. struct literals for `PlayerView` and `VisibleCardRefs` now include `resolving_trainer`, and exhaustive zone matches must handle `Zone::Resolving`.
+**Rust migration.** `MatchSpec` shares registry fields through `Arc`. borrow them or clone to take ownership. struct literals for `PlayerView` and `VisibleCardRefs` now include `resolving_trainer`. update exhaustive matches on `Zone` and `EffectKind` to handle `Zone::Resolving` and `EffectKind::AbilityHistory` respectively.
 
 ## architecture
 

@@ -1,15 +1,11 @@
 //! Paired synthetic positions. Historical v1 outcomes are compatibility controls.
 
 use crate::test_harness::*;
-use prizeline_core::{MatchOutcome, prize_pile};
-
-fn game(pos: &Position<'_>, v2: bool) -> Game {
-    let mut g = pos.game();
-    if v2 {
-        g.spec = g.spec.with_deferred_trainer_discard();
-    }
-    g
-}
+use prizeline_core::{
+    MatchOutcome,
+    SimulationVersion::{Legacy, V2},
+    prize_pile,
+};
 
 const PSYCHIC: &str = "Psychic Energy";
 
@@ -37,10 +33,10 @@ fn check_prize_support(
                 .contains(&def)
         })
     };
-    for v2 in [false, true] {
+    for version in [Legacy, V2] {
         let mut pair = seeds.map(|seed| {
             pos.run_seed = seed;
-            let mut g = game(&pos, v2);
+            let mut g = pos.game_with_version(version);
             g.act(play("Poké Pad"));
             g.act(choose(name));
             g.settle();
@@ -59,7 +55,7 @@ fn check_prize_support(
             assert_eq!(g.state.chooser(), Seat::P1);
         }
         assert_eq!(pair[0].opp_view(), pair[1].opp_view());
-        assert_eq!(pair.each_ref().map(can_be_prized), [v2, true]);
+        assert_eq!(pair.each_ref().map(can_be_prized), [version == V2, true]);
     }
 }
 
@@ -131,9 +127,9 @@ fn briar_uses_the_attackers_tera_status_even_for_borrowed_attacks() {
         ),
         (dragapult, basic, ATTACK_0, dragapult.dmg(260)),
     ];
-    for (v2, bonus) in [
-        (false, [true, true, false, true]),
-        (true, [false, false, true, true]),
+    for (version, bonus) in [
+        (Legacy, [true, true, false, true]),
+        (V2, [false, false, true, true]),
     ] {
         for ((active, bench, attack, defender), earns_bonus) in cases.into_iter().zip(bonus) {
             let mut pos = Position::vs(active, defender);
@@ -142,7 +138,7 @@ fn briar_uses_the_attackers_tera_status_even_for_borrowed_attacks() {
             pos.board[OPP_BENCH] = basic;
             pos.prizes = [cards(&[PSYCHIC; 3]), cards(&[PSYCHIC; 2])];
             pos.hand[0] = cards(&["Briar"]);
-            let root = game(&pos, v2);
+            let root = pos.game_with_version(version);
             for play_briar in [false, true] {
                 let mut g = root.fork();
                 if play_briar {
@@ -186,7 +182,7 @@ fn replace(g: &mut Game, slot: usize, incoming: &str) {
 
 #[test]
 fn transformation_tome_carries_only_used_abilities_across_replacements() {
-    for v2 in [false, true] {
+    for version in [Legacy, V2] {
         for incoming in [OGERPON, "Munkidori"] {
             let mut unused_hash = None;
             for used in [false, true] {
@@ -203,14 +199,14 @@ fn transformation_tome_carries_only_used_abilities_across_replacements() {
                     GRASS,
                     if used { GRASS } else { PSYCHIC },
                 ]);
-                let mut g = game(&pos, v2);
+                let mut g = pos.game_with_version(version);
                 if used {
                     g.act(ability(0));
                     g.act(choose(GRASS));
                 }
                 assert_eq!(g.legal(ability(0)), !used);
                 replace(&mut g, 0, incoming);
-                let available = !used || (v2 && incoming != OGERPON);
+                let available = !used || (version == V2 && incoming != OGERPON);
                 assert_eq!(g.legal(ability(0)), available);
                 assert_eq!(g.slot(0).ability_used_mask, u8::from(!available));
                 // The incoming Ability can be legal in both worlds, but a swap
@@ -230,6 +226,36 @@ fn transformation_tome_carries_only_used_abilities_across_replacements() {
                 g.act_p1(Action::EndTurn);
                 assert!(g.legal(ability(1)));
             }
+        }
+    }
+}
+
+#[test]
+fn tome_restores_both_displaced_abilities_from_a_settled_snapshot() {
+    let mut pos = Position::vs(mon(OGERPON, &[DARK, GRASS]).dmg(10), mon("Dreepy", &[]));
+    pos.board[0].ability_used_mask = 1; // Teal Dance already used.
+    pos.board[1] = mon("Dreepy", &[]).dmg(10);
+    pos.discard[0] = cards(&["Munkidori", "Abra"]);
+    pos.hand[0] = cards(&[TOME; 4]);
+    let mut g = pos.game_with_version(V2);
+    replace(&mut g, 0, "Munkidori");
+    for action in [ability(0), target(1), target(OPP), count(1)] {
+        g.act(action);
+    }
+    assert_eq!(g.damage(OPP), 10);
+    replace(&mut g, 0, "Abra");
+
+    // Isolate the public history. Either returning Ability would otherwise be legal.
+    let mut resumed = Position::vs(mon("Abra", &[DARK, GRASS]).dmg(10), mon("Dreepy", &[]));
+    resumed.discard[0] = cards(&[OGERPON, "Munkidori"]);
+    resumed.hand[0] = cards(&[TOME, TOME, GRASS]);
+    for (spent, effects) in [(false, vec![]), (true, g.state.active_effects_view())] {
+        resumed.effects = effects;
+        let root = resumed.game_with_version(V2);
+        for incoming in [OGERPON, "Munkidori"] {
+            let mut restored = root.fork();
+            replace(&mut restored, 0, incoming);
+            assert_eq!(restored.legal(ability(0)), !spent, "{incoming}");
         }
     }
 }

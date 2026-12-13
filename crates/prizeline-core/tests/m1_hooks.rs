@@ -355,12 +355,20 @@ fn settled_replacement_history_is_versioned_scoped_and_expires() {
         assert!(load(&v2, &[prior; 2]).is_err());
         for bad in [
             SettledEffect { subject_slot: None, ..prior },
+            SettledEffect {
+                subject_seat: Seat::P1,
+                subject_slot: Some(prizeline_core::active_slot(Seat::P1) as u8),
+                ..prior
+            },
             SettledEffect { param: CREATURE.0, ..prior },
             SettledEffect { param: ENERGY.0, ..prior },
+            SettledEffect { extra: 0, ..prior },
             SettledEffect { extra: 4, ..prior },
+            SettledEffect { flags: 1, ..prior },
+            SettledEffect { source_slot: Some(1), ..prior },
             SettledEffect { expiry_turn: snap.turn + 2, ..prior },
         ] {
-            assert!(load(&v2, &[bad]).is_err());
+            assert!(load(&v2, &[bad]).is_err(), "{bad:?}");
         }
     });
 }

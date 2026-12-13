@@ -4,6 +4,7 @@
 use crate::{compile_standard_card_pool, worlds_2026::card_def_id};
 use prizeline_core::{
     CardDef, FormatConfig, MAX_BOARD_SLOTS, MatchSpec, MatchState, PlayerView, SettledMainSnapshot,
+    SimulationVersion,
 };
 
 pub const OPP: usize = active_slot(Seat::P1);
@@ -306,6 +307,10 @@ impl<'a> Position<'a> {
     }
 
     pub fn game(&self) -> Game {
+        self.game_with_version(SimulationVersion::Legacy)
+    }
+
+    pub fn game_with_version(&self, version: SimulationVersion) -> Game {
         let mut pool = compile_standard_card_pool().unwrap();
         if let Some(patch) = self.patch_defs {
             patch(&mut pool.card_defs);
@@ -371,6 +376,7 @@ impl<'a> Position<'a> {
             &decks[1],
         )
         .unwrap();
+        let spec = version.configure(spec);
         let snapshot = SettledMainSnapshot {
             run_seed: self.run_seed,
             episode_id: 0,
