@@ -2,6 +2,53 @@
 
 use super::*;
 
+#[test]
+fn hand_reveals_count_only_new_copies_and_preserve_owner_knowledge() {
+    use crate::state::{REVEAL_KNOWN_NOT_PRIZE, REVEAL_OWNER_KNOWN_NOT_PRIZE};
+    let mut spec = expansion_spec(vec![pick_from_zone(
+        PickZone::Hand,
+        CardFilter::AnyCreature,
+        0..=2,
+        PickDest::RevealInHand,
+        RevealPick::Public,
+    )])
+    .with_deferred_trainer_discard();
+    // The fixture deals positions 1 and 2 as Prizes. Keep all four copies outside.
+    spec.card_to_def[1..=2].fill(CardDefId(2));
+    let seat = Seat::P0;
+    let def = CardDefId(1);
+    let mut root = ready_main_state(&spec, 3);
+    for mask in [REVEAL_PUBLIC, 0] {
+        let c = take_from_deck(&mut root, &spec, seat, def.0);
+        root.push_pile_back(hand_pile(seat), c, Zone::Hand, REVEAL_P0 | mask);
+    }
+    // Two more copies are known outside Prizes, independently to the owner.
+    for (i, row) in root.cards.iter_mut().enumerate() {
+        if row.owner == seat as u8 && row.zone == Zone::Deck as u8 && spec.card_to_def[i] == def {
+            row.reveal_mask |= REVEAL_KNOWN_NOT_PRIZE | REVEAL_OWNER_KNOWN_NOT_PRIZE;
+        }
+    }
+    let mut joint = root.snapshot();
+    run_main_program(&mut joint, &spec);
+    selection_step(&mut joint, &spec, choose_def(def.0));
+    assert_eq!(joint.revealed_hand_defs(&spec, seat), [def]);
+    selection_step(&mut joint, &spec, choose_def(def.0));
+    // A live root can also receive the newly seen copy through the search API.
+    assert_eq!(root.mark_revealed_hand(&spec, seat, &[def]), 1);
+    for st in [joint, root] {
+        assert_eq!(st.revealed_hand_defs(&spec, seat), [def; 2]);
+        for (viewer, max_prized) in [(Seat::P0, 0), (Seat::P1, 1)] {
+            let most = (0..64)
+                .map(|seed| {
+                    let sample = st.clone_with_permuted_hidden(&spec, viewer, seed);
+                    sample.pile_cards(prize_pile(seat)).filter(|&c| spec.def_id_of(c) == def).count()
+                })
+                .max();
+            assert_eq!(most, Some(max_prized));
+        }
+    }
+}
+
 // --- M6a generic primitives ---------------------------------------------------------
 
 #[test]

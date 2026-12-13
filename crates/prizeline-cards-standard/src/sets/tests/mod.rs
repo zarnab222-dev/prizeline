@@ -14,6 +14,7 @@ mod metal;
 mod provenance_promotions;
 mod psychic;
 mod rocket;
+mod rules_v2;
 mod special_energy;
 mod staple_trainer_promotions;
 mod stadiums_tools;
