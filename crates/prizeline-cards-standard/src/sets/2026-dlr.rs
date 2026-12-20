@@ -1034,7 +1034,7 @@ define_set! {
 
     "92" supporter("Emcee's Hype").cats(&[DrawCards])
         .verified("This Supporter needs a nonempty deck. Draw two cards, then repeat if the opposing Prize pile holds at most three cards. Equivalent printing: https://limitlesstcg.com/cards/DLR/128."),
-        reprints [("DLR", "128")]
+        reprints [("DLR", "128"), ("DRI", "163"), ("DRI", "220")]
     => trainer(|b| {
         b.precondition(Condition::DeckNonEmpty(Actor))
             .draw(Actor, 2)
@@ -1085,7 +1085,6 @@ define_set! {
             .heal_active_per_discarded_copy(30, 30);
     })?;
 }
-
 /// Voltaic Hammer: the attacker picks any number of its Basic Energy cards (`u8::MAX` would
 /// force discarding all of them).
 const VOLTAIC_HAMMER_MAX: u8 = 60;

@@ -758,7 +758,7 @@ fn mega_chandelure(energy: &[&str]) -> SettledBoardSlot<'static> {
 /// limited by open Bench space.
 #[test]
 fn lampent_spreading_light_benches_up_to_three_lampent_from_the_deck() {
-    let lampent = || mon("Lampent", &["Psychic Energy"]).under(&["Litwick"]);
+    let lampent = || pmon("PBL 37", &["Psychic Energy"]).under(&["Litwick"]);
     let mut pos = Position::vs(lampent(), mega_gengar());
     pos.board[1] = mon("Litwick", &[]);
     pos.deck[0] = cards(&["Litwick", "Lampent", "Lampent", "Lampent", "Lampent"]);

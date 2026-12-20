@@ -513,7 +513,7 @@ fn mew_ex_memory_helix_mega_brave_lock_survives_a_bench_reorder() {
 #[test]
 fn lampent_on_a_full_bench_and_cinderace_on_an_empty_bench_never_shuffle() {
     let mut pos = Position::vs(
-        mon("Lampent", &["Psychic Energy"]).under(&["Litwick"]),
+        pmon("PBL 37", &["Psychic Energy"]).under(&["Litwick"]),
         mon("Mega Kangaskhan ex", &[]),
     );
     pos.board[1..6].fill(mon("Litwick", &[]));

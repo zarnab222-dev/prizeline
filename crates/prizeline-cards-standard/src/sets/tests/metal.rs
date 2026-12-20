@@ -508,7 +508,7 @@ fn copied_metallic_hammer_discards_as_much_as_available_including_zero() {
     for available in 0..=2 {
         let energy = [vec!["Darkness Energy"; 2], vec!["Metal Energy"; available]].concat();
         let mut pos = vs_excadrill(mon("N's Zoroark ex", &energy));
-        pos.board[1] = mon("Metagross", &[]);
+        pos.board[1] = pmon("CRI 61", &[]);
         // Synthetic: tag Metagross as an N's creature so Zoroark may copy it.
         pos.patch_defs =
             Some(|defs| defs[pid("CRI", "61").0 as usize].trait_mask |= crate::traits::TRAIT_N);

@@ -823,7 +823,7 @@ fn sylveon_ex_magical_charm_cuts_the_defenders_next_attack_by_one_hundred() {
 fn buneary_charm_cuts_the_defenders_next_attack_by_twenty_and_skip_hits_ten() {
     let pos = Position::vs(
         pmon("MEG 107", &["Psychic Energy"]),
-        mon("Snover", &["Water Energy"; 2]),
+        pmon("MEG 35", &["Water Energy"; 2]),
     );
     let mut g = pos.game();
     g.act(ATTACK_0);
@@ -839,9 +839,9 @@ fn buneary_charm_cuts_the_defenders_next_attack_by_twenty_and_skip_hits_ten() {
 fn buneary_charm_penalty_binds_to_the_defender_not_the_opposing_seat() {
     let mut pos = Position::vs(
         pmon("MEG 107", &["Psychic Energy"]),
-        mon("Snover", &["Water Energy"; 3]),
+        pmon("MEG 35", &["Water Energy"; 3]),
     );
-    pos.board[OPP_BENCH] = mon("Snover", &["Water Energy"; 2]);
+    pos.board[OPP_BENCH] = pmon("MEG 35", &["Water Energy"; 2]);
     let mut g = pos.game();
     g.act(ATTACK_0);
     g.act_p1(retreat(OPP_BENCH));

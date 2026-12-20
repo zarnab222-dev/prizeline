@@ -612,6 +612,7 @@ fn cynthias_roserade_boosts_each_cynthia_attacker_per_copy_before_weakness() {
     pos.board[1] = roserade(&[]);
     let mut g = pos.game();
     g.act(ATTACK_0);
+    g.act(choose("Fire Energy"));
     assert_eq!(g.damage(OPP), 30);
 }
 
@@ -1169,6 +1170,7 @@ fn exoskeleton_reduces_damage_after_weakness_and_floors_at_zero() {
     pos.board[OPP] = mon("Kakuna", &[]);
     let mut g = pos.game();
     g.act(ATTACK_0);
+    g.act(choose("Fire Energy"));
     assert_eq!(
         g.damage(OPP),
         40,
@@ -1507,10 +1509,10 @@ fn rigidify_reduces_ember_after_weakness_then_ember_discards_the_chosen_energy()
     let mut g = pos.game();
     g.act(ATTACK_0);
     g.act_p1(ATTACK_0);
-    assert_eq!(g.damage(0), 30, "30 x 2 - 30");
     assert_eq!(g.energy(OPP).len(), 2);
     assert!(!g.legal(Action::Done));
     g.act_p1(choose("Water Energy"));
+    assert_eq!(g.damage(0), 30, "30 x 2 - 30");
     assert_eq!(g.energy(OPP), [id("Fire Energy")]);
     assert!(g.opp_view().own_discard.contains(&id("Water Energy")));
     assert!(g.state.active_effects_view().is_empty());

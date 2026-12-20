@@ -71,7 +71,7 @@ fn impidimp_draws_one_and_punches_for_ten_and_morgrem_evolves_from_it() {
 #[test]
 fn dhelmise_anchor_counts_only_tagged_discards_and_applies_one_damage_packet() {
     for (fourth, damage) in [("Fire Energy", 30), ("Yveltal", 170)] {
-        let mut pos = Position::vs(mon("Dhelmise", &["Psychic Energy"]), mon("N's Zekrom", &[]));
+        let mut pos = Position::vs(pmon("PBL 39", &["Psychic Energy"]), mon("N's Zekrom", &[]));
         pos.discard[0] = cards(&[
             "Yveltal",
             "Yveltal",

@@ -107,7 +107,8 @@ define_set! {
 
     "78" basic("Flutter Mane", Psychic, 90).traits(TRAIT_ANCIENT)
         .cats(&[PlayRestrictionLock, ActiveAttackDamage, PlaceDamageCounters])
-        .verified("In the Active Spot, this Ancient creature suppresses the opposing Active's other abilities and leaves Midnight Fluttering in effect. Its attack deals 90 and distributes two counters among opposing Bench slots.")
+        .verified("In the Active Spot, this Ancient creature suppresses the opposing Active's other abilities and leaves Midnight Fluttering in effect. Its attack deals 90 and distributes two counters among opposing Bench slots."),
+        reprints [("PRE", "43")]
     => creature(Metal, 1)
         .passive(PassiveEffect::LockAbilitiesWhileActive {
             filter: BoardFilter::Any,
@@ -229,7 +230,8 @@ define_set! {
 
     "129" stage1("Dudunsparce", Colorless, 140)
         .cats(&[DrawCards, SelfBounceOrShuffle, ActiveAttackDamage])
-        .draft("Draw 3 then shuffle self + attached into deck (incarnation reset)")
+        .draft("Draw 3 then shuffle self + attached into deck (incarnation reset)"),
+        reprints [("PRE", "80")]
     => creature(Fighting, 3)
         .evolves("Dunsparce")
         .ability(ability(None, false, |b| {
@@ -243,7 +245,7 @@ define_set! {
 
     "144" item("Buddy-Buddy Poffin").cats(&[DeckSearchAndShuffle])
         .verified("With deck cards and Bench space, search for zero to two Basics of at most 70 HP. Bench the selections within capacity and shuffle the deck."),
-        reprints [("ASC", "184")]
+        reprints [("ASC", "184"), ("MEG", "167"), ("PRE", "101")]
     => trainer(|b| {
         b.preconditions([
             Condition::DeckNonEmpty(Actor),
@@ -278,7 +280,8 @@ define_set! {
     })?;
 
     "146" supporter("Eri").cats(&[OpponentHandRevealDiscard])
-        .draft("Opponent reveals hand; caster discards up to 2 Item cards found")
+        .draft("Opponent reveals hand; caster discards up to 2 Item cards found"),
+        reprints [("PRE", "136")]
     => trainer(|b| {
         b.precondition(Condition::HandNonEmpty(Opponent));
         b.with_revealed_opp_hand(|b| {

@@ -405,7 +405,7 @@ define_set! {
     "95" basic("Munkidori", Psychic, 110)
         .cats(&[MoveDamageCounters, ActiveAttackDamage, ApplySpecialCondition])
         .verified("Once per turn with Darkness attached, transfer one to three counters from one friendly creature to one opposing creature. The attack deals 60 and causes Confusion."),
-        reprints [("ASC", "99")]
+        reprints [("ASC", "99"), ("PRE", "44")]
     => creature(Darkness, 1)
         .resist(Fighting)
         .ability(ability(None, false, |b| {
@@ -540,7 +540,7 @@ define_set! {
 
     "128" basic("Dreepy", Dragon, 70).cats(&[ActiveAttackDamage])
         .verified("Basic Dragon, 70 HP, no Weakness, retreat 1. One Psychic pays for a plain 10; Fire plus Psychic pays for a plain 40."),
-        reprints [("ASC", "158"), ("ASC", "247")]
+        reprints [("ASC", "158"), ("ASC", "247"), ("PRE", "71")]
     => no_weakness(1).attacks(vec![
         plain_attack(cost_p(), 10)?,
         plain_attack(cost_rp(), 40)?,
@@ -548,7 +548,7 @@ define_set! {
 
     "129" stage1("Drakloak", Dragon, 90).cats(&[TopDeckSplit, ActiveAttackDamage])
         .verified("Once per turn, inspect the first two cards privately, keep one and move the other to the bottom. Fire and Psychic pay for 70 damage."),
-        reprints [("ASC", "159"), ("ASC", "248")]
+        reprints [("ASC", "159"), ("ASC", "248"), ("PRE", "72")]
     => no_weakness(1)
         .evolves("Dreepy")
         .ability(ability(None, false, |b| {
@@ -560,7 +560,7 @@ define_set! {
     "130" stage2("Dragapult ex", Dragon, 320).ex().tera()
         .cats(&[PreventBenchAttackDamage, ActiveAttackDamage, PlaceDamageCounters])
         .verified("Tera shields this creature from attack damage on the Bench. The first attack hits for 70. The second deals 200 to the Active and allocates six counters across the opposing Bench."),
-        reprints [("ASC", "160")]
+        reprints [("ASC", "160"), ("PRE", "73"), ("PRE", "165")]
     => no_weakness(1).evolves("Drakloak").attacks(vec![
         plain_attack(cost_c(1), 70)?,
         attack(cost_rp(), 200, |b| {
@@ -623,7 +623,8 @@ define_set! {
     })?;
 
     "145" supporter("Carmine").cats(&[DrawCards])
-        .verified("Supporter that is legal on the very first turn of the player who starts. Its player throws away the rest of their hand, then draws five.")
+        .verified("Supporter that is legal on the very first turn of the player who starts. Its player throws away the rest of their hand, then draws five."),
+        reprints [("PRE", "103")]
     => CardDraft {
         allow_turn_one_first_supporter: true,
         ..trainer(|b| {

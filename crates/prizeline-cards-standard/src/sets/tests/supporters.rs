@@ -1027,7 +1027,12 @@ fn tyme_wrong_guess_lets_the_user_draw_four() {
 
 /// `attacker` (one Grass Energy) vs `defender`, optionally after playing `supporter`.
 fn attack_damage(attacker: &str, defender: &str, supporter: Option<&str>) -> u16 {
-    let mut pos = Position::vs(mon(attacker, &["Grass Energy"]), mon(defender, &[]));
+    let slot = if attacker == "PBL 42" {
+        pmon(attacker, &["Grass Energy"])
+    } else {
+        mon(attacker, &["Grass Energy"])
+    };
+    let mut pos = Position::vs(slot, mon(defender, &[]));
     pos.hand[0] = supporter
         .into_iter()
         .chain(["Ultra Ball"])
@@ -1047,8 +1052,8 @@ fn kieran_boost_hits_only_an_opposing_active_ex_before_weakness() {
     assert_eq!(attack_damage("Rellor", "Meowth ex", None), 30);
     assert_eq!(attack_damage("Rellor", "Meowth ex", Some("Kieran")), 60);
     assert_eq!(attack_damage("Rellor", "Dhelmise", Some("Kieran")), 30);
-    assert_eq!(attack_damage("Mankey", "Meowth ex", None), 40);
-    assert_eq!(attack_damage("Mankey", "Meowth ex", Some("Kieran")), 100);
+    assert_eq!(attack_damage("PBL 42", "Meowth ex", None), 40);
+    assert_eq!(attack_damage("PBL 42", "Meowth ex", Some("Kieran")), 100);
 }
 
 #[test]
@@ -1084,7 +1089,7 @@ fn black_belts_training_adds_forty_to_an_active_ex_before_weakness() {
         30
     );
     assert_eq!(
-        attack_damage("Mankey", "Meowth ex", Some("Black Belt's Training")),
+        attack_damage("PBL 42", "Meowth ex", Some("Black Belt's Training")),
         120
     );
 }
@@ -1117,7 +1122,7 @@ fn gladions_final_battle_boosts_only_non_rule_box_attackers() {
     assert_eq!(hit(mon("Rellor", &["Grass Energy"]), "Dhelmise"), 110);
     assert_eq!(hit(mon("Rellor", &["Grass Energy"]), "Meowth ex"), 110);
     assert_eq!(
-        hit(mon("Mankey", &["Grass Energy"]), "Bloodmoon Ursaluna ex"),
+        hit(pmon("PBL 42", &["Grass Energy"]), "Bloodmoon Ursaluna ex"),
         200
     );
     assert_eq!(hit(mon("Meowth ex", &["Grass Energy"; 3]), "Dhelmise"), 60);

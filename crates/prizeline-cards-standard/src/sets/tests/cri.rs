@@ -499,3 +499,305 @@ fn cri_66_goomy_absorb_heals_thirty_and_cri_67_sliggoo_evolves() {
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 70);
 }
+
+#[test]
+fn cri_32_deoxys_psyspear_snipes_bench_only_with_two_extra_energy() {
+    let mut pos = Position::vs(pmon("CRI 32", &["Psychic Energy"; 4]), mon("Latias ex", &[]));
+    pos.board[OPP_BENCH] = mon("Latias ex", &[]);
+    let mut g = pos.game();
+    g.act(ATTACK_0);
+    assert_eq!(g.damage(OPP), 120);
+    assert_eq!(g.damage(OPP_BENCH), 0);
+
+    let mut pos2 = Position::vs(pmon("CRI 32", &["Psychic Energy"; 5]), mon("Latias ex", &[]));
+    pos2.board[OPP_BENCH] = mon("Mega Kangaskhan ex", &[]);
+    let mut g2 = pos2.game();
+    g2.act(ATTACK_0);
+    assert_eq!(g2.damage(OPP), 120);
+    assert_eq!(g2.slot_choices(), [OPP_BENCH]);
+    g2.act(target(OPP_BENCH));
+    assert_eq!(g2.damage(OPP_BENCH), 120);
+}
+
+#[test]
+fn cri_34_deoxys_psyspeed_optional_draw_until_five() {
+    let mut pos = Position::vs(pmon("CRI 34", &["Psychic Energy"]), mon("Latias ex", &[]));
+    pos.hand[0] = cards(&["Psychic Energy", "Psychic Energy"]);
+    pos.deck[0] = cards(&["Fire Energy", "Water Energy", "Grass Energy", "Metal Energy"]);
+    let mut g = pos.game();
+    g.act(ATTACK_0);
+    assert_eq!(g.damage(OPP), 30);
+    assert_eq!(g.legal_actions(), [count(0), count(1)]);
+    g.act(count(0));
+    assert_eq!(g.hand().len(), 2);
+
+    let mut g2 = pos.game();
+    g2.act(ATTACK_0);
+    g2.act(count(1));
+    assert_eq!(g2.hand().len(), 5);
+
+    let mut pos3 = Position::vs(pmon("CRI 34", &["Psychic Energy"]), mon("Latias ex", &[]));
+    pos3.hand[0] = cards(&["Psychic Energy"; 5]);
+    let mut g3 = pos3.game();
+    g3.act(ATTACK_0);
+    assert_eq!(g3.damage(OPP), 30);
+    assert_eq!(g3.hand().len(), 5);
+}
+
+#[test]
+fn cri_35_mega_floette_ex_gentle_light_and_eternity_bloom() {
+    let mut pos = Position::vs(
+        pmon("CRI 35", &["Psychic Energy"; 3]).dmg(50),
+        mon("Mega Kangaskhan ex", &[]).dmg(40),
+    );
+    pos.board[OWN_BENCH] = pmon("CRI 40", &[]).dmg(20);
+    pos.board[OPP_BENCH] = mon("Latias ex", &[]).dmg(60);
+    let mut g = pos.game();
+    g.act(ATTACK_0);
+    assert_eq!(g.damage(0), 20);
+    assert_eq!(g.damage(OWN_BENCH), 0);
+    assert_eq!(g.damage(OPP), 10);
+    assert_eq!(g.damage(OPP_BENCH), 30);
+
+    let mut pos2 = Position::vs(
+        pmon("CRI 35", &["Psychic Energy"; 3]),
+        mon("Mega Kangaskhan ex", &[]),
+    );
+    pos2.board[OWN_BENCH] = pmon("CRI 40", &[]);
+    pos2.board[OWN_BENCH + 1] = pmon("CRI 42", &[]);
+    pos2.deck[0] = cards(&["Psychic Energy", "Psychic Energy", "Water Energy"]);
+    let mut g2 = pos2.game();
+    g2.act(ATTACK_1);
+    assert_eq!(g2.damage(OPP), 200);
+    g2.act(choose("Psychic Energy"));
+    assert_eq!(g2.slot_choices(), [OWN_BENCH, OWN_BENCH + 1]);
+    g2.act(target(OWN_BENCH));
+    g2.act(choose("Psychic Energy"));
+    g2.act(target(OWN_BENCH + 1));
+    g2.act(Action::Done);
+    g2.shuffle();
+    assert_eq!(g2.energy(OWN_BENCH), ids(&["Psychic Energy"]));
+    assert_eq!(g2.energy(OWN_BENCH + 1), ids(&["Psychic Energy"]));
+}
+
+#[test]
+fn cri_37_meowstic_tricky_steps_optional_energy_move() {
+    let mut pos = Position::vs(
+        pmon("CRI 37", &["Psychic Energy", "Psychic Energy"]).under(&["Espurr"]),
+        mon("Mega Kangaskhan ex", &["Fire Energy"]),
+    );
+    pos.board[OPP_BENCH] = mon("Latias ex", &[]);
+    let mut g = pos.game();
+    g.act(ATTACK_0);
+    assert_eq!(g.damage(OPP), 80);
+    assert_eq!(g.legal_actions(), [count(0), count(1)]);
+    g.act(count(0));
+    assert_eq!(g.energy(OPP), ids(&["Fire Energy"]));
+
+    let mut g2 = pos.game();
+    g2.act(ATTACK_0);
+    g2.act(count(1));
+    g2.act(choose("Fire Energy"));
+    g2.act(target(OPP_BENCH));
+    assert!(g2.energy(OPP).is_empty());
+    assert_eq!(g2.energy(OPP_BENCH), ids(&["Fire Energy"]));
+}
+
+#[test]
+fn cri_40_pumpkaboo_and_cri_41_gourgeist_ex_attacks() {
+    let mut g = Position::vs(pmon("CRI 40", &["Psychic Energy"]), mon("Latias ex", &[])).game();
+    g.act(ATTACK_0);
+    assert_eq!(g.damage(OPP), 20);
+
+    let mut pos = Position::vs(
+        pmon("CRI 41", &["Psychic Energy", "Psychic Energy"])
+            .under(&["Pumpkaboo"])
+            .dmg(30),
+        mon("Mega Kangaskhan ex", &[]),
+    );
+    pos.board[OWN_BENCH] = pmon("CRI 40", &[]).dmg(10);
+    pos.board[OWN_BENCH + 1] = pmon("CRI 40", &[]).dmg(20);
+    pos.board[OWN_BENCH + 2] = pmon("CRI 40", &[]);
+    let mut g2 = pos.game();
+    g2.act(ATTACK_0);
+    assert_eq!(g2.damage(OPP), 130);
+
+    let mut pos3 = Position::vs(
+        pmon("CRI 41", &["Psychic Energy", "Psychic Energy"]).under(&["Pumpkaboo"]),
+        mon("Mega Kangaskhan ex", &[]),
+    );
+    pos3.hand[1] = cards(&["Fire Energy", "Water Energy"]);
+    let mut g3 = pos3.game();
+    g3.act(ATTACK_1);
+    g3.chance(0);
+    assert_eq!(g3.damage(OPP), 140);
+    // Discard removes one of P1's two hand cards; start of P1's turn then draws 1 Psychic Energy.
+    assert_eq!(g3.opp_view().own_discard.len(), 1);
+    assert!(
+        g3.opp_view().own_discard == [id("Fire Energy")]
+            || g3.opp_view().own_discard == [id("Water Energy")]
+    );
+    assert_eq!(g3.opp_view().own_hand.len(), 2);
+}
+
+#[test]
+fn cri_42_xerneas_geo_storm_counts_all_psychic_energy() {
+    let mut pos = Position::vs(
+        pmon("CRI 42", &["Psychic Energy", "Psychic Energy", "Psychic Energy"]),
+        mon("Mega Kangaskhan ex", &[]),
+    );
+    pos.board[OWN_BENCH] = pmon("CRI 40", &["Psychic Energy", "Fire Energy"]);
+    let mut g = pos.game();
+    g.act(ATTACK_0);
+    assert_eq!(g.damage(OPP), 120);
+}
+
+#[test]
+fn cri_43_sudowoodo_tome_search_and_rock_hurl_ignores_resistance() {
+    let mut pos = Position::vs(pmon("CRI 43", &["Fighting Energy"]), pmon("CRI 40", &[]));
+    pos.deck[0] = cards(&["Transformation Tome", "Transformation Tome", "Fire Energy"]);
+    let mut g = pos.game();
+    g.act(ATTACK_0);
+    g.act(choose("Transformation Tome"));
+    g.act(choose("Transformation Tome"));
+    assert_eq!(
+        g.revealed(),
+        vec![id("Transformation Tome"), id("Transformation Tome")]
+    );
+    g.shuffle();
+    assert_eq!(
+        sorted(g.hand()),
+        ids(&["Transformation Tome", "Transformation Tome"])
+    );
+
+    let mut g2 = pos.game();
+    g2.act(ATTACK_1);
+    assert_eq!(g2.damage(OPP), 30);
+}
+
+#[test]
+fn cri_44_phanpy_and_cri_46_baltoy_attacks() {
+    let mut g = Position::vs(
+        pmon("CRI 44", &["Fighting Energy", "Fighting Energy", "Fighting Energy"]),
+        pmon("CRI 35", &[]),
+    )
+    .game();
+    g.act(ATTACK_0);
+    assert_eq!(g.damage(OPP), 10);
+
+    let mut g2 = Position::vs(
+        pmon("CRI 44", &["Fighting Energy", "Fighting Energy", "Fighting Energy"]),
+        pmon("CRI 35", &[]),
+    )
+    .game();
+    g2.act(ATTACK_1);
+    assert_eq!(g2.damage(OPP), 40);
+
+    let mut g3 = Position::vs(pmon("CRI 46", &["Fighting Energy"]), pmon("CRI 35", &[])).game();
+    g3.act(ATTACK_0);
+    g3.flip(true);
+    g3.flip(true);
+    g3.flip(false);
+    assert_eq!(g3.damage(OPP), 60);
+
+    let mut g4 = Position::vs(pmon("CRI 46", &["Fighting Energy"]), pmon("CRI 35", &[])).game();
+    g4.act(ATTACK_0);
+    g4.flip(false);
+    assert_eq!(g4.damage(OPP), 0);
+}
+
+#[test]
+fn cri_48_mega_gallade_ex_gale_slash_and_marvelous_edge() {
+    let mut g = Position::vs(
+        pmon("CRI 48", &["Fighting Energy"; 3]).under(&["Ralts", "Kirlia"]),
+        pmon("CRI 35", &[]),
+    )
+    .game();
+    g.act(ATTACK_0);
+    assert_eq!(g.damage(OPP), 200);
+
+    let mut g2 = Position::vs(
+        pmon("CRI 48", &["Fighting Energy"; 3])
+            .under(&["Ralts", "Kirlia"])
+            .dmg(10),
+        pmon("CRI 35", &[]),
+    )
+    .game();
+    g2.act(ATTACK_0);
+    assert_eq!(g2.damage(OPP), 50);
+
+    let mut g3 = Position::vs(
+        pmon("CRI 48", &["Fighting Energy"; 3]).under(&["Ralts", "Kirlia"]),
+        pmon("CRI 35", &[]),
+    )
+    .game();
+    g3.act(ATTACK_1);
+    assert_eq!(g3.damage(OPP), 240);
+}
+
+#[test]
+fn cri_49_zubat_cri_50_golbat_and_cri_51_crobat() {
+    let mut g = Position::vs(pmon("CRI 49", &["Darkness Energy"]), mon("Latias ex", &[])).game();
+    g.act(ATTACK_0);
+    assert_eq!(g.conditions(OPP), COND_CONFUSED);
+
+    let pos = Position::vs(
+        pmon("CRI 50", &["Darkness Energy"]).under(&["Zubat"]),
+        mon("Mega Kangaskhan ex", &["Psychic Energy"; 3]),
+    );
+    let mut g2 = pos.game();
+    g2.act(ATTACK_0);
+    assert_eq!(g2.damage(OPP), 30);
+    g2.act_p1(ATTACK_0);
+    g2.flip(false);
+    assert_eq!(g2.damage(0), 0);
+
+    let mut pos3 = Position::vs(
+        pmon("CRI 51", &["Darkness Energy"]).under(&["Zubat", "Golbat"]),
+        mon("Mega Kangaskhan ex", &[]),
+    );
+    pos3.deck[0] = cards(&["Fire Energy", "Water Energy"]);
+    let mut g3 = pos3.game();
+    g3.act(ability(0));
+    g3.act(choose("Water Energy"));
+    g3.shuffle();
+    assert!(g3.revealed().is_empty());
+    assert!(!g3.legal(ability(0)));
+    g3.act(ATTACK_0);
+    // 80 attack damage + 10 Poison damage during Checkup.
+    assert_eq!(g3.damage(OPP), 90);
+    assert_eq!(g3.conditions(OPP), COND_CONFUSED | COND_POISONED);
+}
+
+#[test]
+fn cri_52_qwilfish_poison_point_and_venoshock() {
+    let mut g = Position::vs(
+        pmon("CRI 52", &["Darkness Energy"]),
+        pmon("CRI 53", &["Darkness Energy"]),
+    )
+    .game();
+    g.act(ATTACK_0);
+    assert_eq!(g.damage(OPP), 30);
+    g.act_p1(ATTACK_0);
+    assert_eq!(g.conditions(OPP), COND_POISONED);
+
+    let mut g2 = Position::vs(
+        pmon("CRI 52", &["Darkness Energy"]),
+        mon("Mega Kangaskhan ex", &[]).cond(COND_POISONED),
+    )
+    .game();
+    g2.act(ATTACK_0);
+    // 80 attack damage + 10 Poison damage during Checkup.
+    assert_eq!(g2.damage(OPP), 90);
+}
+
+#[test]
+fn cri_53_stunky_scratch() {
+    let mut g = Position::vs(
+        pmon("CRI 53", &["Darkness Energy"]),
+        mon("Mega Kangaskhan ex", &[]),
+    )
+    .game();
+    g.act(ATTACK_0);
+    assert_eq!(g.damage(OPP), 20);
+}

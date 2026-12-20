@@ -1,19 +1,30 @@
 //! `CRI`: canonical printings, reprint aliases, and card authoring.
+
 use super::shared::*;
-use crate::author::{ability, attack, cost_c, pick, plain_attack, trigger};
+use crate::author::{
+    CardDraft, ability, attack, cost_c, cost_p,
+    pick, plain_attack, trigger,
+};
 use prizeline_core::RelSeat::{Actor, Opponent};
-use prizeline_core::bytecode::{DamageScale, HostLockKind, SlotAction, SlotTarget};
+use prizeline_core::bytecode::{
+    AttackerAction, DamageScale, HostLockKind, SlotAction, SlotTarget,
+};
+use prizeline_core::predicates::{Position, Predicates, SlotPred};
 use prizeline_core::spec::EnergyProvision;
 use prizeline_core::{
-    BoardFilter, COND_PARALYZED, COND_POISON_HEAVY, COND_POISONED, CardFilter, Condition,
-    EffectKind, Element, EnergyCost, PassiveEffect, PickDest, PickZone, RelSeat, TriggerKind,
+    BoardFilter, COND_CONFUSED, COND_PARALYZED, COND_POISON_HEAVY,
+    COND_POISONED, CardFilter, Condition, EffectKind, Element, EnergyCost, PassiveEffect,
+    PickDest, PickZone, RelSeat, TriggerKind,
 };
+use prizeline_dsl::BuildError;
 
 define_set! {
     "CRI";
     prelude {
-        use Element::{Darkness, Fighting, Fire, Grass, Lightning, Metal, Water};
-        use PickZone::{Discard, Hand};
+        use Element::{
+            Darkness, Fighting, Fire, Grass, Lightning, Metal, Psychic, Water,
+        };
+        use PickZone::{Deck, Discard, Hand};
         use RelSeat::Actor;
         use PickDest::{ActorDeck, ActorDiscard};
         let leaf = EnergyCost::single(Grass, 1, 0);
@@ -178,7 +189,7 @@ define_set! {
     "22" stage2("Mega Greninja ex", Water, 350).mega_ex()
         .cats(&[PlaceDamageCounters, EnergyRemoval, ActiveAttackDamage])
         .verified("While Active, each copy may pay a Basic Water from hand to place six counters once per turn. Returning one attached Water adds 80 to its 120 damage."),
-        reprints [("CRI", "100"), ("CRI", "116"), ("CRI", "122")]
+        reprints [("CRI", "100"), ("CRI", "116"), ("CRI", "122"), ("MEP", "81")]
     => creature(Lightning, 1)
         .evolves("Frogadier")
         .ability(ability(None, false, |b| {
@@ -310,6 +321,240 @@ define_set! {
             b.deal_scaled_damage(80, 20, DamageScale::OppActiveAttachedEnergy, false);
         })?,
     ]);
+
+    "32" basic("Deoxys", Psychic, 120).cats(&[ActiveAttackDamage, BenchSnipeDamage])
+        .verified("Basic Psychic, 120 HP, Darkness Weakness, Fighting Resistance, retreat 2. Three Psychic deal 120 to the opposing Active; when carrying at least two extra Energy units beyond the attack's effective cost, also deal 120 to one chosen opposing Benched creature (no Weakness or Resistance on Bench; respects bench damage shields).")
+    => creature(Darkness, 2).resist(Fighting).attacks(vec![attack(
+        EnergyCost::single(Psychic, 3, 0),
+        120,
+        |b| {
+            b.deal_active_damage(120)
+                .when(Condition::HostExtraEnergyAtLeast(2), |b| {
+                    b.bench_snipe_filtered(120, BoardFilter::BenchOnly, false, 1);
+                });
+        },
+    )?]);
+
+    "34" basic("Deoxys", Psychic, 100).cats(&[ActiveAttackDamage, DrawCards])
+        .verified("Basic Psychic, 100 HP, Darkness Weakness, Fighting Resistance, free retreat. One Psychic deals 30 and lets its owner optionally draw until holding five cards (no prompt when already at five or more cards or with an empty deck).")
+    => creature(Darkness, 0).resist(Fighting).attacks(vec![attack(
+        cost_p(),
+        30,
+        |b| {
+            b.deal_active_damage(30);
+            b.when(Condition::HandSizeBelow(5), |b| {
+                b.when(Condition::DeckNonEmpty(Actor), |b| {
+                    let skip = b.declare_label();
+                    let draw = b.declare_label();
+                    let end = b.declare_label();
+                    b.choose_mode_to(&[skip, draw])
+                        .bind_label(skip)
+                        .jump_to(end)
+                        .bind_label(draw)
+                        .draw_until_hand_size(5)
+                        .bind_label(end);
+                });
+            });
+        },
+    )?]);
+
+    "35" basic("Mega Floette ex", Psychic, 250).mega_ex()
+        .cats(&[ActiveAttackDamage, DeckSearchAndShuffle])
+        .verified("Basic Psychic Mega Evolution ex (three Prizes), 250 HP, Metal Weakness, retreat 1. One Psychic heals 30 damage from every creature on both boards (respects effect shields). Three Psychic deal 200, search the deck for up to four Basic Psychic Energy cards, reveal and attach them to friendly Benched creatures in any combination, and shuffle (skipped when the deck is empty). Equivalent printings: https://limitlesstcg.com/cards/CRI/101, https://limitlesstcg.com/cards/CRI/117."),
+        reprints [("CRI", "101"), ("CRI", "117")]
+    => creature(Metal, 1).attacks(vec![
+        attack(cost_p(), 0, |b| {
+            b.heal_board(Actor, 30).heal_board(Opponent, 30);
+        })?,
+        attack(EnergyCost::single(Psychic, 3, 0), 200, |b| {
+            b.deal_active_damage(200);
+            b.when(Condition::DeckNonEmpty(Actor), |b| {
+                pick(
+                    b,
+                    Deck,
+                    CardFilter::BasicEnergyOfElement(Psychic),
+                    0,
+                    4,
+                    PickDest::AttachToMatchingActorSlots(BoardFilter::BenchOnly),
+                    true,
+                );
+                b.shuffle_deck(Actor);
+            });
+        })?,
+    ]);
+
+    "37" stage1("Meowstic", Psychic, 100).cats(&[ActiveAttackDamage, EnergyRemoval])
+        .verified("Stage 1 Psychic from Espurr, 100 HP, Darkness Weakness, Fighting Resistance, retreat 1. Psychic plus Colorless deals 80 and lets its owner optionally move one Energy card from the opposing Active to an opposing Benched creature (skipped when no opposing Bench exists or the opposing Active carries no Energy).")
+    => creature(Darkness, 1).resist(Fighting).evolves("Espurr").attacks(vec![attack(
+        EnergyCost::single(Psychic, 1, 1),
+        80,
+        |b| {
+            b.deal_active_damage(80);
+            b.when(Condition::HasBenchCreature(Opponent), |b| {
+                b.when(
+                    Condition::ActiveMatches {
+                        seat: Opponent,
+                        filter: BoardFilter::HasAttachedEnergy {
+                            special_only: false,
+                        },
+                    },
+                    |b| {
+                        let skip = b.declare_label();
+                        let move_energy = b.declare_label();
+                        let end = b.declare_label();
+                        b.choose_mode_to(&[skip, move_energy])
+                            .bind_label(skip)
+                            .jump_to(end)
+                            .bind_label(move_energy)
+                            .move_opp_active_energy_to_bench()
+                            .bind_label(end);
+                    },
+                );
+            });
+        },
+    )?]);
+
+    "40" basic("Pumpkaboo", Psychic, 60).cats(&[ActiveAttackDamage])
+        .verified("Basic Psychic, 60 HP, Darkness Weakness, Fighting Resistance, retreat 2. One Psychic deals 20.")
+    => creature(Darkness, 2)
+        .resist(Fighting)
+        .attacks(vec![plain_attack(cost_p(), 20)?]);
+
+    "41" stage1("Gourgeist ex", Psychic, 270).ex()
+        .cats(&[ActiveAttackDamage, OpponentHandRevealDiscard])
+        .verified("Stage 1 Psychic ex from Pumpkaboo (two Prizes), 270 HP, Darkness Weakness, Fighting Resistance, retreat 2. One Psychic deals 30 plus 50 for each damaged friendly Benched creature. Two Psychic deal 140 and discard one random card from the opponent's hand (no-op when empty). Equivalent printing: https://limitlesstcg.com/cards/CRI/102."),
+        reprints [("CRI", "102")]
+    => CardDraft {
+        with_predicates: Some(cri_41_gourgeist_ex_attacks),
+        ..creature(Darkness, 2).resist(Fighting).evolves("Pumpkaboo")
+    };
+
+    "42" basic("Xerneas", Psychic, 130).cats(&[ActiveAttackDamage])
+        .verified("Basic Psychic, 130 HP, Metal Weakness, retreat 2. Three Psychic deal 30 per Psychic Energy unit attached across all friendly creatures. Equivalent printing: https://limitlesstcg.com/cards/CRI/91."),
+        reprints [("CRI", "91")]
+    => creature(Metal, 2).attacks(vec![attack(EnergyCost::single(Psychic, 3, 0), 0, |b| {
+        b.deal_scaled_damage(
+            0,
+            30,
+            DamageScale::OwnBoardEnergyOfElement(Some(Psychic)),
+            false,
+        );
+    })?]);
+
+    "43" basic("Sudowoodo", Fighting, 110).cats(&[DeckSearchAndShuffle, ActiveAttackDamage])
+        .verified("Basic Fighting, 110 HP, Grass Weakness, retreat 1. One Colorless searches the deck for up to two Transformation Tome cards, reveals them, puts them into hand, and shuffles (skipped when the deck is empty). One Fighting deals 30 ignoring Resistance (Weakness still applies).")
+    => creature(Grass, 1).attacks(vec![
+        attack(cost_c(1), 0, |b| {
+            b.when(Condition::DeckNonEmpty(Actor), |b| {
+                pick(
+                    b,
+                    Deck,
+                    CardFilter::HasSpecies(registry_species("Transformation Tome")),
+                    0,
+                    2,
+                    PickDest::ActorHand,
+                    true,
+                );
+                b.shuffle_deck(Actor);
+            });
+        })?,
+        attack(EnergyCost::single(Fighting, 1, 0), 30, |b| {
+            b.deal_active_damage_opts(30, true, false, false);
+        })?,
+    ]);
+
+    "44" basic("Phanpy", Fighting, 80).cats(&[ActiveAttackDamage])
+        .verified("Basic Fighting, 80 HP, Grass Weakness, retreat 2. One Fighting deals 10; three Colorless deal 40.")
+    => creature(Grass, 2).attacks(vec![
+        plain_attack(EnergyCost::single(Fighting, 1, 0), 10)?,
+        plain_attack(cost_c(3), 40)?,
+    ]);
+
+    "46" basic("Baltoy", Fighting, 70).cats(&[CoinFlipChance, ActiveAttackDamage])
+        .verified("Basic Fighting, 70 HP, Grass Weakness, retreat 2. One Fighting flips coins until tails and deals 30 per heads as one hit (no hit on zero heads).")
+    => creature(Grass, 2).attacks(vec![attack(EnergyCost::single(Fighting, 1, 0), 0, |b| {
+        b.flip_coins_until_tails()
+            .deal_scaled_damage(0, 30, DamageScale::LastCount, false);
+    })?]);
+
+    "48" stage2("Mega Gallade ex", Fighting, 350).mega_ex()
+        .cats(&[ActiveAttackDamage])
+        .verified("Stage 2 Fighting Mega Evolution ex from Kirlia (three Prizes), 350 HP, Psychic Weakness, retreat 2. One Fighting deals 200 while undamaged, or 50 when bearing any damage counters. Two Fighting plus Colorless deal 240.")
+    => creature(Psychic, 2).evolves("Kirlia").attacks(vec![
+        attack(EnergyCost::single(Fighting, 1, 0), 50, |b| {
+            b.if_else(
+                Condition::HostDamaged,
+                |b| {
+                    b.deal_active_damage(50);
+                },
+                |b| {
+                    b.deal_active_damage(200);
+                },
+            );
+        })?,
+        plain_attack(EnergyCost::single(Fighting, 2, 1), 240)?,
+    ]);
+
+    "49" basic("Zubat", Darkness, 40).cats(&[ApplySpecialCondition])
+        .verified("Basic Darkness, 40 HP, Lightning Weakness, Fighting Resistance, free retreat. One Darkness Confuses the opposing Active.")
+    => creature(Lightning, 0)
+        .resist(Fighting)
+        .attacks(vec![attack(EnergyCost::single(Darkness, 1, 0), 0, |b| {
+            b.apply_condition(Opponent, COND_CONFUSED);
+        })?]);
+
+    "50" stage1("Golbat", Darkness, 80).cats(&[ActiveAttackDamage, ContinuousStatModifier])
+        .verified("Stage 1 Darkness from Zubat, 80 HP, Lightning Weakness, Fighting Resistance, retreat 1. One Darkness deals 30 and prevents attack damage from Basic attackers to this creature during the opponent's next turn.")
+    => creature(Lightning, 1)
+        .resist(Fighting)
+        .evolves("Zubat")
+        .attacks(vec![attack(EnergyCost::single(Darkness, 1, 0), 30, |b| {
+            b.deal_active_damage(30)
+                .apply_host_lock(HostLockKind::PreventDamageFromBasic, DURING_OPP_NEXT_TURN);
+        })?]);
+
+    "51" stage2("Crobat", Darkness, 130)
+        .cats(&[DeckSearchAndShuffle, ActiveAttackDamage, ApplySpecialCondition])
+        .verified("Stage 2 Darkness from Golbat, 130 HP, Lightning Weakness, Fighting Resistance, retreat 1. Once per turn per copy while Active and deck is non-empty, search the deck for one card privately, shuffle the remaining deck, and place that card on top. One Darkness deals 80 and leaves the opposing Active both Confused and Poisoned. Equivalent printing: https://limitlesstcg.com/cards/CRI/93."),
+        reprints [("CRI", "93")]
+    => creature(Lightning, 1)
+        .resist(Fighting)
+        .evolves("Golbat")
+        .ability(ability(None, false, |b| {
+            b.preconditions([Condition::HostIsActive, Condition::DeckNonEmpty(Actor)]);
+            pick(
+                b,
+                Deck,
+                CardFilter::Any,
+                1,
+                1,
+                PickDest::ActorTopDeckOrdered,
+                false,
+            );
+        })?)
+        .attacks(vec![attack(EnergyCost::single(Darkness, 1, 0), 80, |b| {
+            b.deal_active_damage(80)
+                .apply_condition(Opponent, COND_CONFUSED | COND_POISONED);
+        })?]);
+
+    "52" basic("Qwilfish", Darkness, 90)
+        .cats(&[ReactiveTrigger, ApplySpecialCondition, ActiveAttackDamage])
+        .verified("Basic Darkness, 90 HP, Fighting Weakness, retreat 1. Whenever this creature is Active and damaged by an opposing attack (even if Knocked Out), Poison the attacking creature. One Darkness deals 30, plus 50 more if the opposing Active is Poisoned.")
+    => CardDraft {
+        with_predicates: Some(cri_52_qwilfish_attacks),
+        ..creature(Fighting, 1).trigger(trigger(
+            TriggerKind::OnActiveDamagedByOppAttack,
+            false,
+            None,
+            |b| {
+                b.act_on_attacker(AttackerAction::ApplyCondition(COND_POISONED));
+            },
+        )?)
+    };
+
+    "53" basic("Stunky", Darkness, 70).cats(&[ActiveAttackDamage])
+        .verified("Basic Darkness, 70 HP, Fighting Weakness, retreat 2. One Darkness deals 20.")
+    => creature(Fighting, 2).attacks(vec![plain_attack(EnergyCost::single(Darkness, 1, 0), 20)?]);
 
     "56" basic("Trubbish", Darkness, 70)
         .cats(&[ActiveAttackDamage, CoinFlipChance, EnergyRemoval])
@@ -624,5 +869,66 @@ fn cri_9_attacks(
         })?,
         plain_attack(EnergyCost::single(Element::Fire, 2, 0), 70)?,
     ];
+    Ok(draft)
+}
+
+fn cri_41_gourgeist_ex_attacks(
+    mut draft: CardDraft,
+    predicates: &mut Predicates,
+) -> Result<CardDraft, BuildError> {
+    let damaged_bench = slot_pred(
+        predicates,
+        SlotPred {
+            position: Position::Bench,
+            damaged: Some(true),
+            ..Default::default()
+        },
+    )?;
+    draft.attacks = vec![
+        attack(EnergyCost::single(Element::Psychic, 1, 0), 30, |b| {
+            b.deal_scaled_damage(
+                30,
+                50,
+                DamageScale::BoardCount(Actor, damaged_bench),
+                false,
+            );
+        })?,
+        attack(EnergyCost::single(Element::Psychic, 2, 0), 140, |b| {
+            b.deal_active_damage(140).discard_random_hand(Opponent, 1);
+        })?,
+    ];
+    Ok(draft)
+}
+
+fn cri_52_qwilfish_attacks(
+    mut draft: CardDraft,
+    predicates: &mut Predicates,
+) -> Result<CardDraft, BuildError> {
+    let not_poisoned = slot_pred(
+        predicates,
+        SlotPred {
+            position: Position::Active,
+            missing_condition_mask: COND_POISONED,
+            ..Default::default()
+        },
+    )?;
+    draft.attacks = vec![attack(
+        EnergyCost::single(Element::Darkness, 1, 0),
+        30,
+        |b| {
+            b.if_else(
+                Condition::ActiveMatches {
+                    seat: Opponent,
+                    filter: not_poisoned,
+                },
+                |b| {
+                    b.deal_active_damage(30);
+                },
+                |b| {
+                    b.deal_active_damage(80);
+                },
+            );
+        },
+    )?];
     Ok(draft)
 }

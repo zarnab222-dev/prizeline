@@ -48,7 +48,7 @@ define_set! {
 
     "10" stage2("Mega Meganium ex", Grass, 360).mega_ex().cats(&[ActiveAttackDamage])
         .verified("Three Colorless pay for 70 damage plus 50 per Grass unit on the attacker."),
-        reprints [("ASC", "272")]
+        reprints [("ASC", "272"), ("MEP", "34")]
     => creature(Fire, 2)
         .evolves("Bayleef")
         .attacks(vec![attack(cost_c(3), 70, |b| {
@@ -109,7 +109,7 @@ define_set! {
     "22" stage2("Mega Charizard Y ex", Fire, 360).mega_ex()
         .cats(&[ActiveAttackDamage, BenchSnipeDamage, EnergyRemoval])
         .verified_src("limitless:ASC/22; https://compendium.pokegym.net/ruling/2002/", "Hit one opposing creature for 280, applying Weakness and Resistance only to the Active. Three Energy units leave the attacker after damage."),
-        reprints [("ASC", "294")]
+        reprints [("ASC", "294"), ("MEP", "30")]
     => creature(Element::Water, 1)
         .evolves("Charmeleon")
         .attacks(vec![attack(EnergyCost::single(Fire, 2, 1), 0, |b| {
@@ -1261,7 +1261,7 @@ define_set! {
     "152" stage2("Mega Dragonite ex", Dragon, 370).mega_ex()
         .cats(&[SwitchActive, ActiveAttackDamage, EnergyRemoval])
         .verified("Each copy can bring a friendly Bench member forward once per turn, including itself. Its attack hits for 330 before the attacker sheds two Energy units."),
-        reprints [("ASC", "271"), ("ASC", "290"), ("ASC", "295")]
+        reprints [("ASC", "271"), ("ASC", "290"), ("ASC", "295"), ("MEP", "91")]
     => no_weakness(2)
         .evolves("Dragonair")
         .ability(ability(None, false, |b| {

@@ -480,7 +480,7 @@ define_set! {
 
     "48" basic("Mega Darkrai ex", Darkness, 280).mega_ex().cats(&[ActiveAttackDamage])
         .verified("A damaged friendly Bench member raises the first hit from 110 to 220. The second attack scores an effect KO against a defender with any Special Condition."),
-        reprints [("PBL", "101"), ("PBL", "116"), ("PBL", "120")]
+        reprints [("PBL", "101"), ("PBL", "116"), ("PBL", "120"), ("MEP", "90")]
     => creature(Grass, 2).attacks(vec![
         attack(EnergyCost::single(Darkness, 2, 0), 110, |b| {
             let [base, bonus, done] = [(); 3].map(|()| b.declare_label());

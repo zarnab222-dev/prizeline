@@ -52,7 +52,8 @@ define_set! {
 
     "36" stage1("Ceruledge ex", Fire, 270).ex().tera()
         .cats(&[PreventBenchAttackDamage, ActiveAttackDamage, EnergyRemoval])
-        .verified("Tera ex (two Prizes), shielded from all attack damage on the Bench. One Fire scores 30 plus 20 per Energy card in its owner's discard; Fire, Psychic and Metal score 280 and then strip every Energy off the attacker.")
+        .verified("Tera ex (two Prizes), shielded from all attack damage on the Bench. One Fire scores 30 plus 20 per Energy card in its owner's discard; Fire, Psychic and Metal score 280 and then strip every Energy off the attacker."),
+        reprints [("PRE", "147")]
     => creature(Element::Water, 2)
         .evolves("Charcadet")
         .attacks(vec![
@@ -368,8 +369,6 @@ define_set! {
         reprints [("ASC", "186"), ("ASC", "259"), ("SSP", "249")]
     => passive(PassiveEffect::AttackCostReductionIfMorePrizes { colorless: 1 });
 
-    // Every Rule Box Pokemon legal under the 2026-02 Standard rotation is a
-    // Pokemon ex, so the Rule Box filter selects exactly the printed targets.
     "170" supporter("Cyrano").cats(&[DeckSearchAndShuffle])
         .draft("Search deck for up to 3 Pokemon ex to hand, then shuffle"),
         reprints [("SSP", "230")]
@@ -440,8 +439,6 @@ define_set! {
         b.shuffle_deck(Actor);
     })?;
 
-    // Own-seat switches are never effect-shielded, so with a Benched creature the
-    // swap always happens and the draw is never reached without it.
     "187" supporter("Surfer").cats(&[SwitchActive, DrawCards])
         .verified("Needs a friendly Benched creature. Swap the user's Active for a Benched creature they pick; only after that swap, draw until the hand holds five cards."),
         reprints [("ASC", "200"), ("ASC", "293"), ("SSP", "235")]
@@ -469,7 +466,6 @@ define_set! {
         });
     })?;
 
-    // Official ruling: Tyme needs at least one creature card in hand.
     "190" supporter("Tyme").cats(&[DrawCards])
         .verified("Needs a creature card in hand. The user secretly sets one aside and names it; the opponent guesses its printed HP, then it is shown and kept in hand. A right guess lets the opponent draw four, a wrong one lets the user draw four."),
         reprints [("PRE", "143")]
@@ -499,8 +495,6 @@ define_set! {
         b.draw(Actor, 4);
     })?);
 }
-
-
 const TYME_DRAW: u8 = 4;
 
 fn clemonts_quick_wit(draft: CardDraft, preds: &mut Predicates) -> Result<CardDraft, BuildError> {

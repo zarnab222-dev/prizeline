@@ -288,7 +288,8 @@ define_set! {
         })?]);
 
     "18" basic("Seel", Water, 80).cats(&[ActiveAttackDamage])
-        .verified("One Water pays for 10 damage. Two Water pay for 30.")
+        .verified("One Water pays for 10 damage. Two Water pay for 30."),
+        reprints [("MEP", "116")]
     => creature(Lightning, 2).attacks(vec![
         plain_attack(EnergyCost::single(Water, 1, 0), 10)?,
         plain_attack(EnergyCost::single(Water, 2, 0), 30)?,
@@ -466,7 +467,8 @@ define_set! {
     ]);
 
     "42" basic("Binacle", Fighting, 80).cats(&[DrawCards, ActiveAttackDamage])
-        .verified("One Fighting draws two from the owner's deck. Two Fighting instead deal 30 damage.")
+        .verified("One Fighting draws two from the owner's deck. Two Fighting instead deal 30 damage."),
+        reprints [("MEP", "87")]
     => creature(Grass, 2).attacks(vec![
         attack(EnergyCost::single(Fighting, 1, 0), 0, |b| {
             b.draw(Actor, 2);
@@ -475,7 +477,8 @@ define_set! {
     ]);
 
     "43" stage1("Barbaracle", Fighting, 130).cats(&[ActiveAttackDamage])
-        .verified("Each copy can attach one basic Fighting Energy from hand to a friendly Fighting creature once per turn. Its attack deals 80.")
+        .verified("Each copy can attach one basic Fighting Energy from hand to a friendly Fighting creature once per turn. Its attack deals 80."),
+        reprints [("MEP", "65")]
     => creature(Grass, 2)
         .evolves("Binacle")
         .ability(ability(None, false, |b| {

@@ -294,13 +294,13 @@ fn lucario_hits_active_and_one_benched_creature() {
 
 #[test]
 fn numel_burns_an_attacker_that_damages_it() {
-    let mut g = Position::vs(mon("Numel", &[]), pmon("DLR 53", &["Fighting Energy"; 2])).game();
+    let mut g = Position::vs(pmon("ASC 27", &[]), pmon("DLR 53", &["Fighting Energy"; 2])).game();
     g.act(Action::EndTurn);
     g.act_p1(ATTACK_0);
     assert_eq!(g.damage(0), 40);
     assert_ne!(g.conditions(OPP) & COND_BURNED, 0);
 
-    let mut g = Position::vs(mon("Numel", &["Fire Energy"; 2]), camerupt(&[])).game();
+    let mut g = Position::vs(pmon("ASC 27", &["Fire Energy"; 2]), camerupt(&[])).game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 20);
 }
@@ -441,7 +441,7 @@ fn transformation_tome_needs_a_pair_and_swaps_the_root_in_place() {
 
 #[test]
 fn magmar_searches_up_to_two_basic_energy() {
-    let mut pos = Position::vs(mon("Magmar", &["Fire Energy"]), camerupt(&[]));
+    let mut pos = Position::vs(pmon("DLR 20", &["Fire Energy"]), camerupt(&[]));
     pos.deck[0] = cards(&["Groudon", "Lightning Energy", "Fire Energy"]);
     let mut g = pos.game();
     g.act(ATTACK_0);
@@ -493,7 +493,7 @@ fn buddy_boost_attaches_fire_and_lightning_only_to_electivire_and_magmortar() {
 
 #[test]
 fn electabuzz_benches_up_to_two_basic_creatures() {
-    let mut pos = Position::vs(mon("Electabuzz", &["Lightning Energy"]), camerupt(&[]));
+    let mut pos = Position::vs(pmon("DLR 30", &["Lightning Energy"]), camerupt(&[]));
     pos.deck[0] = cards(&["Groudon", "Magmortar", "Skrelp"]);
     let mut g = pos.game();
     g.act(ATTACK_0);

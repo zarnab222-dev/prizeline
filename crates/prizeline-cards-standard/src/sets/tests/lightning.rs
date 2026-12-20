@@ -312,7 +312,7 @@ fn tynamo_heals_one_counter_from_itself_and_electrike_takes_recoil() {
         g.act(ATTACK_0);
         assert_eq!((g.damage(0), g.damage(1), g.damage(OPP)), (after, 20, 0));
     }
-    let mut pos = vs_kanga(mon("Electrike", &["Lightning Energy"]));
+    let mut pos = vs_kanga(pmon("MEG 49", &["Lightning Energy"]));
     pos.board[OPP] = mon("Hop's Cramorant", &[]);
     let mut g = pos.game();
     g.act(ATTACK_0);
@@ -385,7 +385,7 @@ fn hops_snorlax_adds_thirty_once_to_its_owners_hop_attacks_on_the_active() {
     assert_eq!(hit(&pos), 80);
     pos.board[2] = mon("Hop's Snorlax", &[]);
     assert_eq!(hit(&pos), 80, "a second copy does not stack");
-    pos.board[0] = mon("Electrike", &energy[..1]);
+    pos.board[0] = pmon("MEG 49", &energy[..1]);
     assert_eq!(hit(&pos), 30, "non-Hop attackers gain nothing");
     pos.board[0] = mon("Hop's Snorlax", &energy);
     let mut press = pos.game();
@@ -407,7 +407,7 @@ fn postwick_boosts_hop_attackers_on_both_sides_and_stacks_with_snorlax() {
     let mut pos = vs_kanga(mon("Hop's Wooloo", &energy));
     pos.board[1] = mon("Hop's Snorlax", &[]);
     assert_eq!(hit(pos, Seat::P0), 110);
-    assert_eq!(hit(vs_kanga(mon("Electrike", &energy[..1])), Seat::P0), 30);
+    assert_eq!(hit(vs_kanga(pmon("MEG 49", &energy[..1])), Seat::P0), 30);
     let mut pos = vs_kanga(mon("Hop's Wooloo", &energy));
     pos.hand[0] = cards(&["Postwick"]);
     let mut played = pos.game();
@@ -442,7 +442,7 @@ fn hops_choice_band_discounts_and_boosts_only_hop_hosts() {
             .legal(ATTACK_0)
     );
     let mut plain =
-        vs_kanga(mon("Electrike", &["Lightning Energy"]).tools(&["Hop's Choice Band"])).game();
+        vs_kanga(pmon("MEG 49", &["Lightning Energy"]).tools(&["Hop's Choice Band"])).game();
     plain.act(ATTACK_0);
     assert_eq!(plain.damage(OPP), 30);
     let mut pos =
@@ -587,13 +587,13 @@ fn mega_manectric_flash_ray_blocks_basic_attackers_and_blasting_discard_is_optio
 #[test]
 fn manectric_barrier_blocks_evolution_attackers_and_sonic_edge_ignores_defender_effects() {
     let three = ["Lightning Energy"; 3];
-    let manectric = || mon("Manectric", &three).under(&["Electrike"]);
+    let manectric = || pmon("PBL 24", &three).under(&["Electrike"]);
     for (attacker, expected) in [
         (
             mon("Hop's Trevenant", &three[..1]).under(&["Hop's Phantump"]),
             0,
         ),
-        (mon("Electrike", &three[..1]), 30),
+        (pmon("MEG 49", &three[..1]), 30),
     ] {
         let mut pos = vs_kanga(manectric());
         pos.board[OPP] = attacker;
@@ -729,9 +729,9 @@ fn mega_eelektross_disaster_shock_paralyzes_only_when_two_lightning_units_are_di
 /// turn if that same Pokemon is still Active.
 #[test]
 fn stunfisk_pouncing_trap_blocks_retreat_then_adds_100_on_the_next_own_turn() {
-    let mut pos = vs_kanga(mon("Stunfisk", &["Lightning Energy"]));
+    let mut pos = vs_kanga(pmon("ASC 62", &["Lightning Energy"]));
     pos.board[OPP] = mon("Mega Kangaskhan ex", &["Water Energy"; 4]);
-    pos.board[OPP_BENCH] = mon("Stunfisk", &[]);
+    pos.board[OPP_BENCH] = pmon("ASC 62", &[]);
     let mut g = pos.game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 30);
@@ -744,7 +744,7 @@ fn stunfisk_pouncing_trap_blocks_retreat_then_adds_100_on_the_next_own_turn() {
 
 #[test]
 fn stunfisk_pouncing_trap_bonus_ends_when_the_defender_leaves_the_active_spot() {
-    let mut pos = vs_kanga(mon("Stunfisk", &["Lightning Energy"]));
+    let mut pos = vs_kanga(pmon("ASC 62", &["Lightning Energy"]));
     pos.board[OPP_BENCH] = mon("Mega Kangaskhan ex", &[]);
     pos.hand[1] = cards(&["Switch"]);
     let mut g = pos.game();

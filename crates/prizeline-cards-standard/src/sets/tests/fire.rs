@@ -544,13 +544,13 @@ fn cyndaquil_ember_hits_for_30_and_discards_exactly_one_attached_energy() {
         )
         .game();
         g.act(ATTACK_0);
-        assert_eq!(g.damage(OPP), 30);
         assert_eq!(g.view().phase, Phase::AwaitPrompt);
         let mut options = ids(energy);
         options.dedup();
         assert_eq!(g.legal_actions().len(), options.len());
         assert_eq!(g.choices(), options);
         g.act(choose(pick));
+        assert_eq!(g.damage(OPP), 30);
         assert_eq!(g.energy(0), ids(kept));
         assert_eq!(g.discard(), [id(pick)]);
         assert_eq!(g.view().active_seat, Seat::P1);

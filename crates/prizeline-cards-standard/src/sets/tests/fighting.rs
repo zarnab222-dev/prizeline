@@ -527,7 +527,10 @@ fn primeape_evolves_from_mankey_and_both_deal_printed_damage() {
     let mut pos = Position::new(printed("PBL 42"), printed("TWM 128"));
     pos.hand[0] = vec![printed("PBL 43")];
     let mut g = pos.game();
-    g.act(evolve("Primeape", 0));
+    g.act(Action::Evolve {
+        def_id: pid("PBL", "43"),
+        slot: 0,
+    });
     assert_eq!(g.slot_def(0), Some(pid("PBL", "43")));
     for (attacker, damage) in [
         (pmon("PBL 42", &["Fighting Energy"]), 20),

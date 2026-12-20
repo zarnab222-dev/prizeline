@@ -162,7 +162,8 @@ define_set! {
     => creature(Psychic, 1).attacks(vec![plain_attack(EnergyCost::single(Fighting, 1, 1), 30)?]);
 
     "106" basic("Duraludon", Metal, 130).cats(&[ActiveAttackDamage])
-        .verified("Basic Metal 130 HP. One-Metal attack for a flat 30. Two Metal plus one Colorless attack for 80 plus 10 per damage counter already on the attacker. Weak Fire, resists Grass, retreat 2.")
+        .verified("Basic Metal 130 HP. One-Metal attack for a flat 30. Two Metal plus one Colorless attack for 80 plus 10 per damage counter already on the attacker. Weak Fire, resists Grass, retreat 2."),
+        reprints [("PRE", "69")]
     => creature(Fire, 2).resist(Grass).attacks(vec![
         plain_attack(EnergyCost::single(Metal, 1, 0), 30)?,
         attack(EnergyCost::single(Metal, 2, 1), 80, |b| {
@@ -288,7 +289,7 @@ define_set! {
 
     "133" supporter("Crispin").cats(&[DeckSearchAndShuffle])
         .draft("Search up to 2 different-type Basic Energy: 1 to hand, 1 attach"),
-        reprints [("SCR", "133")]
+        reprints [("SCR", "133"), ("PRE", "105"), ("PRE", "171")]
     => trainer(|b| {
         b.precondition(Condition::DeckNonEmpty(Actor))
             .pick_from_zone(
@@ -365,8 +366,6 @@ define_set! {
         },
     );
 }
-
-
 const ASSAULT_LANDING: u16 = 70;
 
 /// Global named once-per-turn group for every "Fan Call" Ability (bits 0, 1, 4, 9, 10 are taken).

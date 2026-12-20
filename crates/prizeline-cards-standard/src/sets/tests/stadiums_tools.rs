@@ -452,7 +452,7 @@ fn tool_disabler() -> Option<(Card, Seat)> {
 
 fn helmet_duel(defender: &str, defender_damage: u16, disabled: bool) -> Game {
     let mut pos = Position::vs(
-        mon("Dhelmise", &["Psychic Energy"]),
+        pmon("PBL 39", &["Psychic Energy"]),
         mon(defender, &[])
             .tools(&["Punk Helmet"])
             .dmg(defender_damage),
@@ -496,8 +496,8 @@ fn punk_helmet_still_fires_when_its_darkness_host_is_knocked_out() {
 fn rescue_board_cuts_one_and_waives_retreat_at_thirty_hp_or_less() {
     let position = |damage: u16, disabled: bool| {
         let mut pos = Position::vs(
-            mon("Dhelmise", &[]).tools(&["Rescue Board"]).dmg(damage),
-            mon("Dhelmise", &[]),
+            pmon("PBL 39", &[]).tools(&["Rescue Board"]).dmg(damage),
+            pmon("PBL 39", &[]),
         );
         pos.board[OWN_BENCH] = mon("Yveltal", &[]);
         if disabled {
