@@ -432,7 +432,7 @@ define_set! {
 
     "82" item("Pokémon Catcher").cats(&[CoinFlipChance, SwitchActive])
         .verified("Needs an opposing Benched creature. On a heads flip the user promotes an opposing Benched creature of their choice; tails does nothing."),
-        reprints [("SVI", "187")]
+        reprints [("SVI", "187"), ("DLR", "129")]
     => trainer(|b| {
         b.precondition(Condition::HasBenchCreature(Opponent))
             .on_heads(|b| {

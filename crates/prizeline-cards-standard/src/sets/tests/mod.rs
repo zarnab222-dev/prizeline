@@ -4,6 +4,7 @@
 mod arceus_ladder;
 mod darkness;
 mod decklists;
+mod dlr;
 mod dragon_colorless;
 mod fighting;
 mod fire;
