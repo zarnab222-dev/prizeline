@@ -1521,7 +1521,7 @@ define_set! {
     ]);
 
     "119" basic("Skarmory", Metal, 120).cats(&[ActiveAttackDamage])
-        .verified("Basic Metal, 120 HP, weak Lightning, resist Fighting, retreat 2. One Metal deals 30. Three Colorless deal 90 and discard a Stadium in play.")
+        .verified("Basic Metal, 120 HP, weak Lightning, resist Fighting, retreat 2. One Metal deals 30. Three Colorless deal 90 and remove the current Stadium.")
     => creature(Lightning, 2).resist(Fighting).attacks(vec![
         plain_attack(EnergyCost::single(Metal, 1, 0), 30)?,
         attack(cost_c(3), 90, |b| {

@@ -238,7 +238,7 @@ define_set! {
         .verified("Stage 1 Fire from Pansear, 90 HP, weak Water, retreat 1. One Fire flips 2 coins and deals 70 per heads to the opposing Active (no hit on double tails).")
     => creature(Water, 1)
         .evolves("Pansear")
-        .attacks(vec![attack(fire, 70, |b| {
+        .attacks(vec![attack(fire, 0, |b| {
             damage_per_heads(b, 2, 70);
         })?]);
 
@@ -805,7 +805,7 @@ define_set! {
         .verified("Basic Psychic, 120 HP, weak Darkness, resists Fighting, retreat 2. Psychic plus Colorless deal 50 to one chosen opposing creature (Weakness/Resistance apply only on Active; respects bench damage shields). Two Psychic plus Colorless deal 110. Equivalent printing: https://limitlesstcg.com/cards/SSP/203."),
         reprints [("SSP", "203")]
     => creature(Darkness, 2).resist(Fighting).attacks(vec![
-        attack(EnergyCost::single(Psychic, 1, 1), 50, |b| {
+        attack(EnergyCost::single(Psychic, 1, 1), 0, |b| {
             b.bench_snipe_damage(50);
         })?,
         plain_attack(EnergyCost::single(Psychic, 2, 1), 110)?,
