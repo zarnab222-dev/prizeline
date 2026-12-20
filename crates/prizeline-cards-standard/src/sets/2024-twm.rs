@@ -404,7 +404,8 @@ define_set! {
 
     "95" basic("Munkidori", Psychic, 110)
         .cats(&[MoveDamageCounters, ActiveAttackDamage, ApplySpecialCondition])
-        .draft("Darkness-gated once-per-turn move up to 3 counters + Confused attack")
+        .draft("Darkness-gated once-per-turn move up to 3 counters + Confused attack"),
+        reprints [("ASC", "99")]
     => creature(Darkness, 1)
         .resist(Fighting)
         .ability(ability(None, false, |b| {
@@ -538,14 +539,16 @@ define_set! {
     ]);
 
     "128" basic("Dreepy", Dragon, 70).cats(&[ActiveAttackDamage])
-        .verified("Basic Dragon, 70 HP, no Weakness, retreat 1. One Psychic pays for a plain 10; Fire plus Psychic pays for a plain 40.")
+        .verified("Basic Dragon, 70 HP, no Weakness, retreat 1. One Psychic pays for a plain 10; Fire plus Psychic pays for a plain 40."),
+        reprints [("ASC", "158"), ("ASC", "247")]
     => no_weakness(1).attacks(vec![
         plain_attack(cost_p(), 10)?,
         plain_attack(cost_rp(), 40)?,
     ]);
 
     "129" stage1("Drakloak", Dragon, 90).cats(&[TopDeckSplit, ActiveAttackDamage])
-        .draft("Once-per-turn top-2 peek: 1 to hand, 1 to bottom of deck")
+        .draft("Once-per-turn top-2 peek: 1 to hand, 1 to bottom of deck"),
+        reprints [("ASC", "159"), ("ASC", "248")]
     => no_weakness(1)
         .evolves("Dreepy")
         .ability(ability(None, false, |b| {
@@ -556,7 +559,8 @@ define_set! {
 
     "130" stage2("Dragapult ex", Dragon, 320).ex().tera()
         .cats(&[PreventBenchAttackDamage, ActiveAttackDamage, PlaceDamageCounters])
-        .draft("Tera bench attack-damage prevention + 200 active + 6 bench counters")
+        .draft("Tera bench attack-damage prevention + 200 active + 6 bench counters"),
+        reprints [("ASC", "160")]
     => no_weakness(1).evolves("Drakloak").attacks(vec![
         plain_attack(cost_c(1), 70)?,
         attack(cost_rp(), 200, |b| {
@@ -819,8 +823,6 @@ define_set! {
         ..CardDraft::default()
     };
 }
-
-
 /// Energy cards Torrential Pump shuffles back as its optional cost.
 const TORRENTIAL_PUMP_SHUFFLE: u8 = 3;
 

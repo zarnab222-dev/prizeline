@@ -242,7 +242,8 @@ define_set! {
         .attacks(vec![plain_attack(cost_c(3), 90)?]);
 
     "144" item("Buddy-Buddy Poffin").cats(&[DeckSearchAndShuffle])
-        .draft("Search deck for up to 2 Basic Pokemon with <=70 HP onto Bench; triggers Risky Ruins")
+        .draft("Search deck for up to 2 Basic Pokemon with <=70 HP onto Bench; triggers Risky Ruins"),
+        reprints [("ASC", "184")]
     => trainer(|b| {
         b.preconditions([
             Condition::DeckNonEmpty(Actor),
@@ -276,9 +277,6 @@ define_set! {
         );
     })?;
 
-    // min = 1: discarding is compulsory when >= 1 Item is revealed (the VM
-    // clamps the minimum to the Items available; with 0 Items the reveal
-    // still pauses at an observable `Done`-only prompt).
     "146" supporter("Eri").cats(&[OpponentHandRevealDiscard])
         .draft("Opponent reveals hand; caster discards up to 2 Item cards found")
     => trainer(|b| {
@@ -312,8 +310,6 @@ define_set! {
         amount: 30,
     });
 
-    // `HandSize` counts the played Item while legality is checked, hence `> 6` for the
-    // user's own hand; the program runs after the Item has left the hand.
     "150" item("Hand Trimmer").cats(&[OpponentHandRevealDiscard])
         .verified("Each player with more than five cards in hand chooses and discards down to five, the opponent first. Unplayable when neither hand exceeds five (the played Item excluded).")
     => trainer(|b| {
@@ -379,7 +375,6 @@ define_set! {
             .switch_active(Actor);
     })?;
 
-    // "No Retreat Cost" overrides every increase, so the gated waiver clamps to zero.
     "159" tool("Rescue Board").cats(&[ContinuousStatModifier])
         .verified("Host's Retreat Cost drops by one Colorless; while the host has 30 or less HP remaining, it retreats for free."),
         reprints [("PRE", "126"), ("TWM", "225")]
@@ -405,8 +400,6 @@ define_set! {
         .draft("Stage 2 hosts receive two flexible units; other hosts receive one colorless unit.")
     => energy(EnergyProvision::Stage2AnyDual);
 }
-
-
 const HAND_TRIMMER_SIZE: u8 = 5;
 
 /// `PickFromZone` bound that clamps to every eligible card (forced whole-hand discard).

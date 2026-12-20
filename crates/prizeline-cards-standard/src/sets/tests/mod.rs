@@ -22,3 +22,8 @@ mod stadiums_tools;
 mod stage2_regressions;
 mod supporters;
 mod water;
+mod c30;
+mod pbl;
+mod cri;
+mod por;
+mod asc;

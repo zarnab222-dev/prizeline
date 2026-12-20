@@ -121,7 +121,8 @@ define_set! {
     )?]);
 
     "52" basic("Iono's Tadbulb", Lightning, 60).traits(TRAIT_IONO).cats(&[ActiveAttackDamage])
-        .verified("Tiny Charge hits for 30 and costs one Lightning plus one Colorless.")
+        .verified("Tiny Charge hits for 30 and costs one Lightning plus one Colorless."),
+        reprints [("ASC", "69")]
     => creature(Fighting, 2).attacks(vec![plain_attack(EnergyCost::single(Lightning, 1, 1), 30)?]);
 
     "53" stage1("Iono's Bellibolt ex", Lightning, 280).ex().traits(TRAIT_IONO)
@@ -385,7 +386,8 @@ define_set! {
     ]);
 
     "116" basic("N's Reshiram", Dragon, 130).traits(TRAIT_N).cats(&[ActiveAttackDamage])
-        .verified("The first attack converts each damage counter on the attacker into 20 base damage. The second hits for a fixed 170.")
+        .verified("The first attack converts each damage counter on the attacker into 20 base damage. The second hits for a fixed 170."),
+        reprints [("ASC", "154")]
     => no_weakness(2).attacks(vec![
         attack(EnergyCost::dual(Fire, 1, Lightning, 1, 0), 0, |b| {
             b.deal_scaled_damage(0, 20, DamageScale::HostDamageCounters, false);
@@ -615,8 +617,6 @@ define_set! {
         },
     )?);
 }
-
-
 const HOP_BOOST: u16 = 30;
 
 fn ruffian(mut d: CardDraft, preds: &mut Predicates) -> Result<CardDraft, BuildError> {

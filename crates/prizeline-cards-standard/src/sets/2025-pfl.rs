@@ -158,7 +158,8 @@ define_set! {
     ]);
 
     "55" stage1("Haunter", Darkness, 100).cats(&[ActiveAttackDamage])
-        .verified("One Darkness deals 40 damage to the defending Active with the usual type modifiers.")
+        .verified("One Darkness deals 40 damage to the defending Active with the usual type modifiers."),
+        reprints [("ASC", "124")]
     => creature(Fighting, 1)
         .evolves("Gastly")
         .attacks(vec![plain_attack(one_dark, 40)?]);
@@ -380,8 +381,6 @@ define_set! {
         .heal_active(80);
     })?;
 
-    // The Tool rides along with its host, so the element test at dispatch reads the
-    // damaged creature even after a knockout or an intervening switch.
     "92" tool("Punk Helmet").cats(&[ReactiveTrigger, PlaceDamageCounters])
         .verified("While a Darkness host sits in the Active spot and takes damage from an opposing attack, even a knockout, the attacker gets four damage counters."),
         reprints [("PFL", "121")]
@@ -420,4 +419,3 @@ define_set! {
         );
     })?;
 }
-

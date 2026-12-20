@@ -8,7 +8,7 @@ fn hide_n_sneak_blocks_opposing_ability_counters_but_not_boss_orders() {
     for (dest, shielded) in [(OPP, true), (OPP_BENCH, false)] {
         let mut pos = Position::vs(
             mon("Munkidori", &["Darkness Energy"]).dmg(30),
-            mon("Shuppet", &[]),
+            pmon("PBL 33", &[]),
         );
         pos.board[OPP_BENCH] = mon("Passimian", &[]);
         let mut g = pos.game();
@@ -764,7 +764,7 @@ fn spiritomb_checks_the_discard_threshold_and_requires_distinct_targets() {
     pos.board[OPP_BENCH] = mon("Brute Bonnet", &[]).dmg(20);
     pos.board[OPP_BENCH + 1] = mon("Toxel", &[]);
     let discard: Vec<_> = [
-        card("Shuppet"),
+        printed("PBL 33"),
         printed("PBL 5"),
         card("Banette"),
         printed("PBL 6"),

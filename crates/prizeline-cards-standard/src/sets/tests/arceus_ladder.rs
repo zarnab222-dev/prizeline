@@ -294,7 +294,7 @@ fn lucario_hits_active_and_one_benched_creature() {
 
 #[test]
 fn numel_burns_an_attacker_that_damages_it() {
-    let mut g = Position::vs(mon("Numel", &[]), mon("Groudon", &["Fighting Energy"; 2])).game();
+    let mut g = Position::vs(mon("Numel", &[]), pmon("DLR 53", &["Fighting Energy"; 2])).game();
     g.act(Action::EndTurn);
     g.act_p1(ATTACK_0);
     assert_eq!(g.damage(0), 40);
@@ -544,7 +544,7 @@ fn voltaic_hammer_deals_sixty_per_chosen_basic_energy() {
 
 #[test]
 fn groudon_hits_harder_with_a_legendary_stadium() {
-    let groudon = || mon("Groudon", &["Fighting Energy"; 3]);
+    let groudon = || pmon("DLR 53", &["Fighting Energy"; 3]);
     let mut g = Position::vs(groudon(), camerupt(&[])).game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 40);

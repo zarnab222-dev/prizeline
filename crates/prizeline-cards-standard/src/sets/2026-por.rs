@@ -1,42 +1,122 @@
-//! `POR` — Perfect Order: canonical printings, reprint aliases, and card authoring.
-
+//! `POR`: canonical printings, reprint aliases, and card authoring.
 use super::shared::*;
 use crate::author::{
-    AbilityDraft, CardDraft, ability, attack, cost_c, pick, plain_attack, prog, trigger,
+    AbilityDraft, CardDraft, ability, attack, cost_c, cost_p, pick, plain_attack, prog, trigger,
 };
+use prizeline_core::RelSeat::Opponent;
 use prizeline_core::bytecode::{
     Comparison, DamageScale, HitKind, HostLockKind, SlotAction, SlotTarget, TargetedHits,
 };
-use prizeline_core::predicates::{CardPred, Predicates};
+use prizeline_core::predicates::{CardPred, Position, Predicates, SlotPred};
 use prizeline_core::spec::CostScope;
 use prizeline_core::{
-    BoardFilter, CardFilter, Condition, Element, EnergyCost, PassiveEffect, PickDest, PickZone,
-    RelSeat, TriggerKind,
+    BoardFilter, COND_BURNED, COND_CONFUSED, COND_PARALYZED, COND_POISONED, CardFilter, Condition,
+    Element, EnergyCost, PassiveEffect, PickDest, PickZone, RelSeat, TriggerKind,
 };
-use prizeline_dsl::{
-    BuildError, VerifyError,
-};
+use prizeline_dsl::{BuildError, VerifyError};
 
 define_set! {
     "POR";
     prelude {
         use Element::{Darkness, Fighting, Fire, Grass, Lightning, Metal, Psychic, Water};
-        use RelSeat::{Actor, Opponent};
+        use RelSeat::Actor;
         let water = EnergyCost::single(Water, 1, 0);
         let one_dark = EnergyCost::single(Darkness, 1, 0);
         let grass = EnergyCost::single(Grass, 1, 0);
         let take_30_less = |b: &mut prizeline_dsl::ProgramBuilder, damage| {
-            b.deal_active_damage(damage)
-                .apply_host_lock(HostLockKind::ReduceDamageTaken(30), DURING_OPP_NEXT_TURN);
+        b.deal_active_damage(damage)
+        .apply_host_lock(HostLockKind::ReduceDamageTaken(30), DURING_OPP_NEXT_TURN);
         };
     }
+
+    "1" basic("Spinarak", Grass, 60).cats(&[ActiveAttackDamage, PlayRestrictionLock])
+        .verified("Basic Grass, 60 HP, weak Fire, retreat 1. One Grass hits for 10 and blocks the opposing Active from retreating during the opponent's next turn.")
+    => creature(Fire, 1).attacks(vec![attack(grass, 10, |b| {
+        b.deal_active_damage(10)
+            .apply_host_lock(HostLockKind::CantRetreatOppActive, DURING_OPP_NEXT_TURN);
+    })?]);
+
+    "2" stage1("Ariados", Grass, 110).cats(&[ActiveAttackDamage, ApplySpecialCondition, PlayRestrictionLock])
+        .verified("Stage 1 Grass from Spinarak, 110 HP, weak Fire, retreat 1. One Grass hits for 50, Poisons the opposing Active, and blocks it from retreating during the opponent's next turn.")
+    => creature(Fire, 1)
+        .evolves("Spinarak")
+        .attacks(vec![attack(grass, 50, |b| {
+            b.deal_active_damage(50)
+                .apply_condition(Opponent, COND_POISONED)
+                .apply_host_lock(HostLockKind::CantRetreatOppActive, DURING_OPP_NEXT_TURN);
+        })?]);
+
+    "3" basic("Shaymin", Grass, 70).cats(&[DeckSearchAndShuffle, ActiveAttackDamage])
+        .verified("Basic Grass, 70 HP, weak Fire, free retreat. Distinct from DRI 10. One Grass searches the deck for at most one Energy card of any kind to attach to a friendly Benched Grass creature, then shuffles (no search or shuffle without a deck card and a Benched Grass target). One Grass hits for 30.")
+    => creature(Fire, 0).attacks(vec![
+        attack(grass, 0, |b| {
+            b.when(Condition::DeckNonEmpty(Actor), |b| {
+                b.when(
+                    Condition::HasBoardMatching {
+                        seat: Actor,
+                        filter: BoardFilter::BenchOfElement(Grass),
+                    },
+                    |b| {
+                        pick(
+                            b,
+                            PickZone::Deck,
+                            CardFilter::AnyEnergy,
+                            0,
+                            1,
+                            PickDest::AttachToMatchingActorSlots(BoardFilter::BenchOfElement(Grass)),
+                            false,
+                        );
+                        b.shuffle_deck(Actor);
+                    },
+                );
+            });
+        })?,
+        plain_attack(grass, 30)?,
+    ]);
+
+    "4" basic("Snivy", Grass, 70).cats(&[ActiveAttackDamage])
+        .verified("Basic Grass, 70 HP, weak Fire, retreat 1. One Grass deals 30 to the opposing Active and 10 recoil to the attacker.")
+    => creature(Fire, 1).attacks(vec![attack(grass, 30, |b| {
+        b.deal_active_damage(30).self_attack_damage(10);
+    })?]);
+
+    "5" stage1("Servine", Grass, 100).cats(&[ActiveAttackDamage])
+        .verified("Stage 1 Grass from Snivy, 100 HP, weak Fire, retreat 1. One Grass deals 40.")
+    => creature(Fire, 1)
+        .evolves("Snivy")
+        .attacks(vec![plain_attack(grass, 40)?]);
+
+    "6" stage2("Serperior", Grass, 160).cats(&[ActiveAttackDamage])
+        .verified("Stage 2 Grass from Servine, 160 HP, weak Fire, retreat 2. One Grass deals 20 per friendly creature in play. Three Grass deal 100, or 250 when Rosa's Encouragement is in the attacker's discard pile.")
+    => creature(Fire, 2)
+        .evolves("Servine")
+        .attacks(vec![
+            attack(grass, 0, |b| {
+                b.deal_scaled_damage(0, 20, DamageScale::BoardCount(Actor, BoardFilter::Any), false);
+            })?,
+            attack(EnergyCost::single(Grass, 3, 0), 100, |b| {
+                b.if_else(
+                    discarded(
+                        CardFilter::HasSpecies(registry_species("Rosa's Encouragement")),
+                        1,
+                    ),
+                    |b| {
+                        b.deal_active_damage(250);
+                    },
+                    |b| {
+                        b.deal_active_damage(100);
+                    },
+                );
+            })?,
+        ]);
 
     "7" basic("Scatterbug", Grass, 40).cats(&[ActiveAttackDamage])
         .verified("One Grass deals 20 damage.")
     => creature(Fire, 1).attacks(vec![plain_attack(grass, 20)?]);
 
     "8" stage1("Spewpa", Grass, 80).cats(&[CoinFlipChance])
-        .verified("One Grass flips for protection. Heads shields the attacker from opposing attack damage and effects through the opponent's next turn.")
+        .verified("One Grass flips for protection. Heads shields the attacker from opposing attack damage and effects through the opponent's next turn."),
+        reprints [("POR", "89")]
     => creature(Fire, 3)
         .evolves("Scatterbug")
         .attacks(vec![attack(grass, 0, |b| {
@@ -68,6 +148,27 @@ define_set! {
             );
         })?]);
 
+    "10" basic("Rowlet", Grass, 80).cats(&[DeckSearchAndShuffle, ActiveAttackDamage])
+        .verified("Basic Grass, 80 HP, weak Fire, retreat 2. Distinct from SFA 3. One Grass fetches up to one creature card from the deck, reveals it to hand, and shuffles when the deck is nonempty. Three Colorless deal 30. Equivalent printing: https://limitlesstcg.com/cards/POR/90."),
+        reprints [("POR", "90")]
+    => creature(Fire, 2).attacks(vec![
+        attack(grass, 0, |b| {
+            b.when(Condition::DeckNonEmpty(Actor), |b| {
+                pick(
+                    b,
+                    PickZone::Deck,
+                    CardFilter::AnyCreature,
+                    0,
+                    1,
+                    PickDest::ActorHand,
+                    true,
+                );
+                b.shuffle_deck(Actor);
+            });
+        })?,
+        plain_attack(cost_c(3), 30)?,
+    ]);
+
     "11" stage1("Dartrix", Grass, 100).cats(&[ActiveAttackDamage, BenchSnipeDamage, EnergyRemoval])
         .verified("One Grass deals 20. Three Colorless deal 90 to a chosen opposing creature, then discard every Energy attached to the attacker.")
     => creature(Fire, 2).evolves("Rowlet").attacks(vec![
@@ -92,12 +193,8 @@ define_set! {
         weakness: Some(Fire),
         retreat: 2,
         attacks: vec![attack(EnergyCost::single(Grass, 1, 3), 240, |b| {
-            b.deal_active_damage(240).slot_op(
-                SlotTarget::OppActive,
-                SlotAction::DiscardEnergy {
-                    special_only: false,
-                },
-            );
+            b.deal_active_damage(240);
+            discard_opp_active_energy(b, false);
         })?],
         ..CardDraft::default()
     }
@@ -114,6 +211,81 @@ define_set! {
             ignore_colorless: true,
         },
     );
+
+    "13" stage1("Fletchinder", Fire, 90).cats(&[ActiveAttackDamage])
+        .verified("Stage 1 Fire from Fletchling, 90 HP, weak Lightning, resists Fighting, retreat 1. Two Fire deal 60.")
+    => creature(Lightning, 1)
+        .resist(Fighting)
+        .evolves("Fletchling")
+        .attacks(vec![plain_attack(EnergyCost::single(Fire, 2, 0), 60)?]);
+
+    "14" stage2("Talonflame", Fire, 150).cats(&[CoinFlipChance, OpponentHandRevealDiscard, ActiveAttackDamage])
+        .verified("Stage 2 Fire from Fletchinder, 150 HP, weak Lightning, resists Fighting, retreat 1. Once per turn per copy while the opponent holds a card, flip a coin and discard one random opposing hand card on heads. Two Fire deal 110. Equivalent printing: https://limitlesstcg.com/cards/POR/91."),
+        reprints [("POR", "91")]
+    => creature(Lightning, 1)
+        .resist(Fighting)
+        .evolves("Fletchinder")
+        .ability(ability(None, false, |b| {
+            b.precondition(Condition::HandNonEmpty(Opponent))
+                .on_heads(|b| {
+                    b.discard_random_hand(Opponent, 1);
+                });
+        })?)
+        .attacks(vec![plain_attack(EnergyCost::single(Fire, 2, 0), 110)?]);
+
+    "15" basic("Salandit", Fire, 70).cats(&[ActiveAttackDamage])
+        .verified("Basic Fire, 70 HP, weak Water, retreat 1. One Fire deals 20.")
+    => creature(Water, 1).attacks(vec![plain_attack(EnergyCost::single(Fire, 1, 0), 20)?]);
+
+    "16" stage1("Salazzle ex", Fire, 260).ex()
+        .cats(&[DeckSearchAndShuffle, ActiveAttackDamage, ApplySpecialCondition, SwitchActive])
+        .verified("Stage 1 Fire ex from Salandit, 260 HP (2 prizes), weak Water, retreat 1. One Fire privately searches the deck for up to two cards to hand and shuffles when the deck is nonempty. Two Fire deal 100, Burn and Poison the opposing Active, and switch the attacker with a friendly Benched creature if one exists. Equivalent printing: https://limitlesstcg.com/cards/POR/101."),
+        reprints [("POR", "101")]
+    => creature(Water, 1)
+        .evolves("Salandit")
+        .attacks(vec![
+            attack(EnergyCost::single(Fire, 1, 0), 0, |b| {
+                b.when(Condition::DeckNonEmpty(Actor), |b| {
+                    pick(
+                        b,
+                        PickZone::Deck,
+                        CardFilter::Any,
+                        0,
+                        2,
+                        PickDest::ActorHand,
+                        false,
+                    );
+                    b.shuffle_deck(Actor);
+                });
+            })?,
+            attack(EnergyCost::single(Fire, 2, 0), 100, |b| {
+                b.deal_active_damage(100)
+                    .apply_condition(Opponent, COND_BURNED | COND_POISONED)
+                    .when(Condition::HasBenchCreature(Actor), |b| {
+                        b.switch_active(Actor);
+                    });
+            })?,
+        ]);
+
+    "17" basic("Turtonator", Fire, 120).cats(&[ReactiveTrigger, EnergyRemoval, CoinFlipChance, ActiveAttackDamage])
+        .verified("Basic Fire, 120 HP, weak Water, retreat 2. Mandatory trigger when Active and damaged by an opposing attack (even if Knocked Out): discard one Energy from the attacking creature (chosen by Turtonator's owner when types differ). Two Fire plus Colorless deal 80, or 160 on heads.")
+    => creature(Water, 2)
+        .trigger(trigger(
+            TriggerKind::OnActiveDamagedByOppAttack,
+            false,
+            None,
+            |b| {
+                b.slot_op(
+                    SlotTarget::TriggerSubject,
+                    SlotAction::DiscardEnergy {
+                        special_only: false,
+                    },
+                );
+            },
+        )?)
+        .attacks(vec![attack(EnergyCost::single(Fire, 2, 1), 80, |b| {
+            flip_damage(b, 160, 80);
+        })?]);
 
     "18" basic("Seel", Water, 80).cats(&[ActiveAttackDamage])
         .verified("One Water pays for 10 damage. Two Water pay for 30.")
@@ -153,7 +325,8 @@ define_set! {
 
     "21" stage1("Mega Starmie ex", Water, 330).mega_ex()
         .cats(&[ActiveAttackDamage, BenchSnipeDamage])
-        .verified("Hits the Active for 120 and a single opposing Bench target for 50. Its 210 damage bypasses defensive effects, weakness and resistance.")
+        .verified("Hits the Active for 120 and a single opposing Bench target for 50. Its 210 damage bypasses defensive effects, weakness and resistance."),
+        reprints [("POR", "102"), ("POR", "118")]
     => creature(Lightning, 2).evolves("Staryu").attacks(vec![
         attack(water, 120, |b| {
             b.deal_active_damage(120)
@@ -161,6 +334,136 @@ define_set! {
         })?,
         attack(cost_c(3), 210, |b| {
             b.deal_raw_active_damage(210, true);
+        })?,
+    ]);
+
+    "22" basic("Lapras ex", Water, 210).ex().cats(&[ActiveAttackDamage, SwitchActive])
+        .verified("Basic Water ex, 210 HP (2 prizes), weak Lightning, retreat 2. Distinct from SCR 32. One Water deals 30 per Water Energy unit attached to the attacker, then switches with a friendly Benched creature if one exists. Three Water deal 140.")
+    => creature(Lightning, 2).attacks(vec![
+        attack(water, 0, |b| {
+            b.deal_scaled_damage(0, 30, DamageScale::HostEnergyOfElement(Some(Water)), false)
+                .when(Condition::HasBenchCreature(Actor), |b| {
+                    b.switch_active(Actor);
+                });
+        })?,
+        plain_attack(EnergyCost::single(Water, 3, 0), 140)?,
+    ]);
+
+    "26" basic("Shinx", Lightning, 70).cats(&[CoinFlipChance, ActiveAttackDamage])
+        .verified("Basic Lightning, 70 HP, weak Fighting, retreat 1. One Lightning flips two coins and deals 10 per heads (no damage call on two tails).")
+    => creature(Fighting, 1).attacks(vec![attack(EnergyCost::single(Lightning, 1, 0), 0, |b| {
+        damage_per_heads(b, 2, 10);
+    })?]);
+
+    "30" basic("Clefairy", Psychic, 70).cats(&[SwitchActive, ActiveAttackDamage])
+        .verified("Basic Psychic, 70 HP, weak Metal, retreat 1. One Psychic forces one opposing Benched creature to the Active Spot when the opponent has a Bench. Two Psychic deal 30. Equivalent printing: https://limitlesstcg.com/cards/POR/94."),
+        reprints [("POR", "94")]
+    => creature(Metal, 1).attacks(vec![
+        attack(cost_p(), 0, |b| {
+            b.when(Condition::HasBenchCreature(Opponent), |b| {
+                b.switch_active(Opponent);
+            });
+        })?,
+        plain_attack(EnergyCost::single(Psychic, 2, 0), 30)?,
+    ]);
+
+    "32" basic("Mawile", Psychic, 110).cats(&[ActiveAttackDamage])
+        .verified("Basic Psychic, 110 HP, Metal weakness, retreat 2. Psychic plus Colorless optionally discards up to two Energy cards from hand and hits for 60 per discarded card.")
+    => creature(Metal, 2).attacks(vec![attack(
+        EnergyCost::single(Psychic, 1, 1),
+        0,
+        |b| {
+            pick(
+                b,
+                PickZone::Hand,
+                CardFilter::AnyEnergy,
+                0,
+                2,
+                PickDest::ActorDiscard,
+                false,
+            );
+            b.deal_scaled_damage(0, 60, DamageScale::LastCount, false);
+        },
+    )?]);
+
+    "33" basic("Espurr", Psychic, 60).cats(&[ActiveAttackDamage])
+        .verified("Basic Psychic, 60 HP, Darkness weakness, Fighting resistance, retreat 1. One Colorless heals 20 damage from the attacker. One Psychic deals 10. Equivalent printing: https://limitlesstcg.com/cards/POR/95."),
+        reprints [("POR", "95")]
+    => creature(Darkness, 1).resist(Fighting).attacks(vec![
+        attack(cost_c(1), 0, |b| {
+            b.heal_active(20);
+        })?,
+        plain_attack(cost_p(), 10)?,
+    ]);
+
+    "34" stage1("Meowstic", Psychic, 100).cats(&[ApplySpecialCondition, ActiveAttackDamage])
+        .verified("Stage 1 Psychic from Espurr, 100 HP, Darkness weakness, Fighting resistance, retreat 1. One Psychic Confuses the opposing Active. One Psychic deals 30 plus 30 per Energy unit attached to the opposing Active.")
+    => creature(Darkness, 1)
+        .resist(Fighting)
+        .evolves("Espurr")
+        .attacks(vec![
+            attack(cost_p(), 0, |b| {
+                b.apply_condition(Opponent, COND_CONFUSED);
+            })?,
+            attack(cost_p(), 30, |b| {
+                b.deal_scaled_damage(30, 30, DamageScale::OppActiveAttachedEnergy, false);
+            })?,
+        ]);
+
+    "35" basic("Spritzee", Psychic, 70).cats(&[ActiveAttackDamage])
+        .verified("Basic Psychic, 70 HP, Metal weakness, retreat 1. One Colorless removes 30 damage from any chosen friendly creature. One Psychic deals 10.")
+    => creature(Metal, 1).attacks(vec![
+        attack(cost_c(1), 0, |b| {
+            b.choose_board_slot(Actor, BoardFilter::Any)
+                .slot_op(SlotTarget::Selected, SlotAction::Heal(30));
+        })?,
+        plain_attack(cost_p(), 10)?,
+    ]);
+
+    "36" stage1("Aromatisse", Psychic, 120).cats(&[DeckSearchAndShuffle, ActiveAttackDamage])
+        .verified("Stage 1 Psychic from Spritzee, 120 HP, Metal weakness, retreat 1. Per-copy once-per-turn Ability searches the deck for up to two Basic Psychic Energy, reveals them to hand, and shuffles (requires a nonempty deck). Psychic plus Colorless deals 50 and heals 30 from the attacker.")
+    => creature(Metal, 1)
+        .evolves("Spritzee")
+        .ability(ability(None, false, |b| {
+            b.precondition(Condition::DeckNonEmpty(Actor));
+            pick(
+                b,
+                PickZone::Deck,
+                CardFilter::BasicEnergyOfElement(Psychic),
+                0,
+                2,
+                PickDest::ActorHand,
+                true,
+            );
+            b.shuffle_deck(Actor);
+        })?)
+        .attacks(vec![attack(EnergyCost::single(Psychic, 1, 1), 50, |b| {
+            b.deal_active_damage(50).heal_active(30);
+        })?]);
+
+    "37" basic("Nosepass", Fighting, 90).cats(&[ActiveAttackDamage])
+        .verified("Basic Fighting, 90 HP, Grass weakness, retreat 3. Two Fighting deal 40.")
+    => creature(Grass, 3).attacks(vec![plain_attack(cost_f(2), 40)?]);
+
+    "38" stage1("Probopass", Fighting, 140).cats(&[ActiveAttackDamage, EnergyRemoval])
+        .verified("Stage 1 Fighting from Nosepass, 140 HP, Grass weakness, retreat 3. Two Fighting deal 60. Three Fighting plus Colorless deal 260 and discard three Energy units from the attacker. Equivalent printing: https://limitlesstcg.com/cards/POR/96."),
+        reprints [("POR", "96")]
+    => creature(Grass, 3).evolves("Nosepass").attacks(vec![
+        plain_attack(cost_f(2), 60)?,
+        attack(EnergyCost::single(Fighting, 3, 1), 260, |b| {
+            b.deal_active_damage(260).discard_host_energy_by_units(3);
+        })?,
+    ]);
+
+    "41" basic("Landorus", Fighting, 120).cats(&[ActiveAttackDamage])
+        .verified("Basic Fighting, 120 HP, Grass weakness, retreat 1. Two Fighting deal 50 ignoring Resistance (Weakness still applies). Two Fighting plus Colorless deal 120 and bounce one attached Energy card from the attacker to hand.")
+    => creature(Grass, 1).attacks(vec![
+        attack(cost_f(2), 50, |b| {
+            b.deal_active_damage_opts(50, true, false, false);
+        })?,
+        attack(EnergyCost::single(Fighting, 2, 1), 120, |b| {
+            b.deal_active_damage(120)
+                .move_host_energy(1, 1, CardFilter::AnyEnergy, true, false);
         })?,
     ]);
 
@@ -203,6 +506,13 @@ define_set! {
             );
         })?)
         .attacks(vec![plain_attack(EnergyCost::single(Fighting, 2, 1), 80)?]);
+
+    "46" basic("Hawlucha", Fighting, 70).cats(&[ActiveAttackDamage])
+        .verified("Basic Fighting, 70 HP, Psychic weakness, free retreat. One Fighting deals 30, or 90 if any friendly Benched creature has damage counters.")
+    => CardDraft {
+        with_predicates: Some(por_46_hawlucha_attacks),
+        ..creature(Psychic, 0)
+    };
 
     "47" basic("Mega Zygarde ex", Fighting, 310).mega_ex()
         .cats(&[CoinFlipChance, BenchSnipeDamage, ActiveAttackDamage])
@@ -248,6 +558,59 @@ define_set! {
             b.place_counters_on_seat_active(Opponent, 3);
         })?]);
 
+    "51" basic("Skorupi", Darkness, 80).cats(&[ActiveAttackDamage, ApplySpecialCondition])
+        .verified("Basic Darkness, 80 HP, Fighting weakness, retreat 2. Two Darkness deal 20 and Poison the opposing Active.")
+    => creature(Fighting, 2).attacks(vec![attack(
+        EnergyCost::single(Darkness, 2, 0),
+        20,
+        |b| {
+            b.deal_active_damage(20)
+                .apply_condition(Opponent, COND_POISONED);
+        },
+    )?]);
+
+    "52" stage1("Drapion", Darkness, 140).cats(&[ActiveAttackDamage, ApplySpecialCondition])
+        .verified("Stage 1 Darkness from Skorupi, 140 HP, Fighting weakness, retreat 3. Two Darkness deal 60. Three Darkness deal 100, inflict 70 recoil on the attacker, and leave the opposing Active Paralyzed and Poisoned. Equivalent printing: https://limitlesstcg.com/cards/POR/97."),
+        reprints [("POR", "97")]
+    => creature(Fighting, 3).evolves("Skorupi").attacks(vec![
+        plain_attack(EnergyCost::single(Darkness, 2, 0), 60)?,
+        attack(EnergyCost::single(Darkness, 3, 0), 100, |b| {
+            b.deal_active_damage(100)
+                .self_attack_damage(70)
+                .apply_condition(Opponent, COND_PARALYZED | COND_POISONED);
+        })?,
+    ]);
+
+    "54" basic("Chien-Pao", Darkness, 120).cats(&[ActiveAttackDamage, SwitchActive])
+        .verified("Basic Darkness, 120 HP, Grass weakness, retreat 1. One Darkness deals 20 with an optional switch to a friendly Benched creature. Two Darkness plus Colorless deal 80, or 160 against an opposing Rule Box (ex) Active.")
+    => creature(Grass, 1).attacks(vec![
+        attack(one_dark, 20, |b| {
+            b.deal_active_damage(20);
+            b.when(Condition::HasBenchCreature(Actor), |b| {
+                let stay = b.declare_label();
+                let swap = b.declare_label();
+                let done = b.declare_label();
+                b.choose_mode_to(&[stay, swap])
+                    .bind_label(stay)
+                    .jump_to(done)
+                    .bind_label(swap)
+                    .switch_active(Actor)
+                    .bind_label(done);
+            });
+        })?,
+        attack(EnergyCost::single(Darkness, 2, 1), 80, |b| {
+            b.if_else(
+                Condition::OppActiveHasRuleBox,
+                |b| {
+                    b.deal_active_damage(160);
+                },
+                |b| {
+                    b.deal_active_damage(80);
+                },
+            );
+        })?,
+    ]);
+
     "55" basic("Mega Skarmory ex", Metal, 260).mega_ex().cats(&[BenchSnipeDamage])
         .verified("Basic Mega ex Metal 260 HP (3 prizes). Two Metal plus one Colorless attack: shuffle every Energy on the attacker into its owner's deck, then hit any one opposing creature for 220 (Weakness/Resistance only if that target is Active). Weak Lightning, resists Fighting, free retreat. Reprint https://limitlesstcg.com/cards/POR/106 shares this text."),
         reprints [("POR", "106")]
@@ -292,9 +655,45 @@ define_set! {
             })?,
         ]);
 
+    "59" basic("Klefki", Metal, 70).cats(&[ActiveAttackDamage, PlayRestrictionLock])
+        .verified("Basic Metal, 70 HP, Fire weakness, Grass resistance, retreat 1. One Metal deals 30 and prevents the opposing Active from using one chosen attack during the opponent's next turn.")
+    => creature(Fire, 1)
+        .resist(Grass)
+        .attacks(vec![attack(EnergyCost::single(Metal, 1, 0), 30, |b| {
+            b.deal_active_damage(30).lock_chosen_opp_attack_slot();
+        })?]);
+
+    "60" basic("Rattata", Colorless, 40).cats(&[ActiveAttackDamage])
+        .verified("Basic Colorless, 40 HP, Fighting weakness, retreat 1. One Colorless deals 30 and inflicts 10 recoil on the attacker.")
+    => creature(Fighting, 1).attacks(vec![attack(cost_c(1), 30, |b| {
+        b.deal_active_damage(30).self_attack_damage(10);
+    })?]);
+
+    "61" stage1("Raticate", Colorless, 90).cats(&[ActiveAttackDamage])
+        .verified("Stage 1 Colorless from Rattata, 90 HP, Fighting weakness, retreat 1. One Colorless discards the opposing Active's attached Tool(s) before dealing 20. One Colorless deals 40 for each damage counter across all friendly Benched Rattata. Equivalent printing: https://limitlesstcg.com/cards/POR/99."),
+        reprints [("POR", "99")]
+    => creature(Fighting, 1).evolves("Rattata").attacks(vec![
+        attack(cost_c(1), 20, |b| {
+            b.slot_op(SlotTarget::OppActive, SlotAction::DiscardTool)
+                .deal_active_damage(20);
+        })?,
+        attack(cost_c(1), 0, |b| {
+            b.deal_scaled_damage(
+                0,
+                40,
+                DamageScale::BoardDamageCounters(
+                    Actor,
+                    BoardFilter::BenchHasSpecies(registry_species("Rattata")),
+                ),
+                false,
+            );
+        })?,
+    ]);
+
     "62" basic("Meowth ex", Colorless, 170).ex()
         .cats(&[ReactiveTrigger, DeckSearchAndShuffle, ActiveAttackDamage, SelfBounceOrShuffle])
-        .draft("On-bench named-group-limited Supporter search + self-bounce attack")
+        .draft("On-bench named-group-limited Supporter search + self-bounce attack"),
+        reprints [("POR", "107"), ("POR", "121")]
     => creature(Fighting, 1)
         .trigger(trigger(TriggerKind::OnBenchFromHand, true, Some(1), |b| {
             pick(
@@ -312,9 +711,57 @@ define_set! {
             b.deal_active_damage(60).bounce_or_shuffle_host(false);
         })?]);
 
+    "64" basic("Bunnelby", Colorless, 70).cats(&[ActiveAttackDamage])
+        .verified("Basic Colorless, 70 HP, weak Fighting, retreat 1. One Colorless deals 10 damage.")
+    => creature(Fighting, 1).attacks(vec![plain_attack(cost_c(1), 10)?]);
+
+    "65" stage1("Diggersby", Colorless, 150).cats(&[ActiveAttackDamage, BenchSnipeDamage])
+        .verified("Stage 1 Colorless from Bunnelby, 150 HP, weak Fighting, retreat 4. One Colorless deals 140 to the opposing Active and 30 attack damage to each friendly Benched creature (no Weakness or Resistance on the Bench). Three Colorless deal 100.")
+    => creature(Fighting, 4).evolves("Bunnelby").attacks(vec![
+        attack(cost_c(1), 140, |b| {
+            b.deal_active_damage(140).targeted_hits(TargetedHits {
+                seat: Actor,
+                filter: BoardFilter::BenchOnly,
+                picks: 1,
+                distinct: true,
+                all_matching: true,
+                per_slot_coin: false,
+                base: 30,
+                per_unit: 0,
+                scale: DamageScale::None,
+                kind: HitKind::Damage {
+                    apply_wr: false,
+                    ignore_effects: false,
+                },
+            });
+        })?,
+        plain_attack(cost_c(3), 100)?,
+    ]);
+
+    "67" basic("Furfrou", Colorless, 90).cats(&[OpponentHandRevealDiscard, ActiveAttackDamage])
+        .verified("Basic Colorless, 90 HP, weak Fighting, retreat 1. One Colorless randomly discards cards from the opposing hand until at most five remain (no-op at five or fewer). One Colorless deals 30 damage.")
+    => creature(Fighting, 1).attacks(vec![
+        attack(cost_c(1), 0, |b| {
+            // Binary decomposition of the excess above 5 covers 0..=63 (a seat holds at most 60 cards).
+            for chunk in [32u8, 16, 8, 4, 2, 1] {
+                b.when(
+                    Condition::HandSize {
+                        seat: Opponent,
+                        cmp: Comparison::Gt,
+                        n: POR_67_HAND_TRIM_TARGET + (chunk - 1),
+                    },
+                    |b| {
+                        b.discard_random_hand(Opponent, chunk);
+                    },
+                );
+            }
+        })?,
+        plain_attack(cost_c(1), 30)?,
+    ]);
+
     "71" item("Crushing Hammer").cats(&[CoinFlipChance, EnergyRemoval])
         .draft("Flip coin; on heads discard 1 Energy from 1 opponent Pokemon"),
-        reprints [("SVI", "168")]
+        reprints [("SVI", "168"), ("PBL", "105")]
     => trainer(|b| {
         b.precondition(Condition::HasBoardMatching {
             seat: Opponent,
@@ -344,6 +791,36 @@ define_set! {
         b.shuffle_deck(Actor);
     })?;
 
+    "73" item("Energy Swatter").cats(&[OpponentHandRevealDiscard])
+        .verified("Item: requires a non-empty opposing hand. Reveals that hand and moves one chosen Energy card found there to the bottom of the opponent's deck (none moved if no Energy is present).")
+    => trainer(|b| {
+        b.precondition(Condition::HandNonEmpty(Opponent))
+            .with_revealed_opp_hand(|b| {
+                b.pick_from_zone(
+                    Opponent,
+                    PickZone::Hand,
+                    CardFilter::AnyEnergy,
+                    1,
+                    1,
+                    false,
+                    PickDest::ZoneOwnerDeckBottom,
+                    false,
+                );
+            });
+    })?;
+
+    "74" item("Hole-Digging Shovel")
+        .verified("Item: requires a non-empty deck. Discards the top two cards of the owner's deck (or the single remaining card if only one is left).")
+    => trainer(|b| {
+        b.precondition(Condition::DeckNonEmpty(Actor))
+            .discard_top_deck(Actor, 2);
+    })?;
+
+    "75" supporter("Jacinthe")
+        .verified("Supporter: requires a damaged friendly Psychic creature. Heals 150 damage from one chosen damaged friendly Psychic creature. Equivalent printings: https://limitlesstcg.com/cards/POR/110, https://limitlesstcg.com/cards/POR/122."),
+        reprints [("POR", "110"), ("POR", "122")]
+    => predicate_draft(por_75_jacinthe_draft);
+
     "76" supporter("Judge").cats(&[HandShuffleDraw])
         .draft("Reset both hands to four; either player's remaining hand or deck can enable play."),
         reprints [("DRI", "167"), ("DRI", "222"), ("PAF", "228"), ("SVI", "176")]
@@ -361,7 +838,8 @@ define_set! {
     })?;
 
     "77" stadium("Lumiose City").cats(&[DeckSearchAndShuffle])
-        .verified("Either player may use their turn's Stadium action to recruit a Basic into an open Bench slot. The search shuffles and ends the turn even on a miss.")
+        .verified("Either player may use their turn's Stadium action to recruit a Basic into an open Bench slot. The search shuffles and ends the turn even on a miss."),
+        reprints [("POR", "111")]
     => stadium_draft(|b| {
         b.preconditions([
             Condition::HasBenchSpace(Actor),
@@ -414,8 +892,27 @@ define_set! {
         b.draw_until_hand_size(NAVEEN_HAND_SIZE);
     })?;
 
+    "80" item("Poké Ball").cats(&[CoinFlipChance, DeckSearchAndShuffle])
+        .verified("Item: requires a non-empty deck. Flip a coin; heads searches the deck for up to one creature, reveals it to hand, and shuffles the deck. Tails does nothing and does not shuffle.")
+    => trainer(|b| {
+        b.precondition(Condition::DeckNonEmpty(Actor))
+            .on_heads(|b| {
+                pick(
+                    b,
+                    PickZone::Deck,
+                    CardFilter::AnyCreature,
+                    0,
+                    1,
+                    PickDest::ActorHand,
+                    true,
+                );
+                b.shuffle_deck(Actor);
+            });
+    })?;
+
     "81" item("Poké Pad").cats(&[DeckSearchAndShuffle])
-        .verified("Item fetching one creature without a Rule Box from the deck, shown to the opponent, then the deck is randomized; ex creatures never qualify.")
+        .verified("Item fetching one creature without a Rule Box from the deck, shown to the opponent, then the deck is randomized; ex creatures never qualify."),
+        reprints [("30C", "126"), ("POR", "113"), ("ASC", "198")]
     => trainer(|b| {
         b.precondition(Condition::DeckNonEmpty(Actor));
         pick(
@@ -440,8 +937,20 @@ define_set! {
             });
     })?;
 
+    "83" item("Potion")
+        .verified("Item: requires a damaged friendly creature. Heals 30 damage from one chosen damaged friendly creature.")
+    => trainer(|b| {
+        b.precondition(Condition::HasBoardMatching {
+            seat: Actor,
+            filter: BoardFilter::Damaged,
+        })
+        .choose_board_slot(Actor, BoardFilter::Damaged)
+        .slot_op(SlotTarget::Selected, SlotAction::Heal(30));
+    })?;
+
     "84" supporter("Rosa's Encouragement").cats(&[DiscardRecovery])
-        .draft("Playable only if more prizes than opp; attach up to 2 Basic Energy from discard to 1 Stage 2")
+        .draft("Playable only if more prizes than opp; attach up to 2 Basic Energy from discard to 1 Stage 2"),
+        reprints [("POR", "114"), ("POR", "123")]
     => trainer(|b| {
         b.preconditions([
             Condition::MorePrizesThanOpp,
@@ -469,7 +978,8 @@ define_set! {
     })?;
 
     "85" supporter("Tarragon").cats(&[DiscardRecovery])
-        .verified("Recover one to four cards from the public discard pile, combining Fighting creatures of any stage with basic Fighting Energy in any proportion.")
+        .verified("Recover one to four cards from the public discard pile, combining Fighting creatures of any stage with basic Fighting Energy in any proportion."),
+        reprints [("POR", "116")]
     => trainer(|b| {
         let filter = CardFilter::CreatureOrBasicEnergyOfElement(Fighting);
         b.precondition(Condition::HasZoneMatching {
@@ -521,8 +1031,6 @@ define_set! {
         });
     })?);
 }
-
-
 /// Single forced discards Naveen unrolls so its draw cannot come up empty. A hand never
 /// exceeds one seat's card count (`MAX_CARDS / 2`), so at most that many minus
 /// `NAVEEN_HAND_SIZE - 1` discards are ever needed to fall below the draw target.
@@ -552,4 +1060,62 @@ fn add_weaponized_swords(
         );
     })?);
     Ok(draft)
+}
+
+
+#[allow(dead_code)]
+const POR_45_MAX_DECK_MILL: u8 = (prizeline_core::MAX_CARDS / 2) as u8;
+
+fn por_46_hawlucha_attacks(
+    mut draft: CardDraft,
+    predicates: &mut Predicates,
+) -> Result<CardDraft, BuildError> {
+    let damaged_bench = predicates
+        .slot(SlotPred {
+            position: Position::Bench,
+            damaged: Some(true),
+            ..Default::default()
+        })
+        .map_err(VerifyError::InvalidPredicate)?;
+    draft.attacks.push(attack(cost_f(1), 30, |b| {
+        b.if_else(
+            Condition::HasBoardMatching {
+                seat: RelSeat::Actor,
+                filter: damaged_bench,
+            },
+            |b| {
+                b.deal_active_damage(90);
+            },
+            |b| {
+                b.deal_active_damage(30);
+            },
+        );
+    })?);
+    Ok(draft)
+}
+
+const POR_67_HAND_TRIM_TARGET: u8 = 5;
+
+const _: () = assert!(prizeline_core::MAX_CARDS / 2 <= 63 + POR_67_HAND_TRIM_TARGET as usize);
+
+fn por_75_jacinthe_draft(
+    draft: CardDraft,
+    preds: &mut Predicates,
+) -> Result<CardDraft, BuildError> {
+    let damaged_psychic = slot_pred(
+        preds,
+        SlotPred {
+            element: Some(Element::Psychic),
+            damaged: Some(true),
+            ..Default::default()
+        },
+    )?;
+    predicated_trainer(draft, preds, |b| {
+        b.precondition(Condition::HasBoardMatching {
+            seat: RelSeat::Actor,
+            filter: damaged_psychic,
+        })
+        .choose_board_slot(RelSeat::Actor, damaged_psychic)
+        .slot_op(SlotTarget::Selected, SlotAction::Heal(150));
+    })
 }

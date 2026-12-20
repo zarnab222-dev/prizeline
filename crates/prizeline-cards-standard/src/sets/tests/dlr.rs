@@ -2,14 +2,6 @@
 
 use crate::test_harness::*;
 
-
-// --- DLR_01_1_26 ---
-
-// Focused tests for slice DLR_01_1_26.
-// Uses crate::test_harness::*. All test names are prefixed with `dlr_<num>_`.
-// NOTE: `dlr_7_vespiquen_*` requires DLR/6 Combee (blocked on needs_engine_primitives) before
-// DLR/7 Vespiquen can compile into 2026-dlr.rs.
-
 #[test]
 fn dlr_1_heracross_spike_draw_and_high_horsepower_recoil() {
     let mut board = empty_board();
@@ -40,6 +32,22 @@ fn dlr_2_surskit_multiply_searches_same_species_and_respects_empty_deck() {
 
     g.act(ATTACK_0);
     assert!(g.choices().contains(&pid("DLR", "2")));
+
+    // With two eligible copies and two free Bench slots, declining all is legal.
+    let mut take_zero = g.fork();
+    take_zero.act(Action::Done);
+    take_zero.settle();
+    assert_eq!(take_zero.slot_def(OWN_BENCH), None);
+
+    // Stopping after taking one is also legal.
+    let mut take_one = g.fork();
+    take_one.act(choose_def(pid("DLR", "2")));
+    take_one.act(Action::Done);
+    take_one.settle();
+    assert_eq!(take_one.slot_def(OWN_BENCH), Some(pid("DLR", "2")));
+    assert_eq!(take_one.slot_def(OWN_BENCH + 1), None);
+
+    // Taking both copies benches both and shuffles.
     g.act(choose_def(pid("DLR", "2")));
     g.act(choose_def(pid("DLR", "2")));
     g.settle();
@@ -59,8 +67,6 @@ fn dlr_2_surskit_multiply_searches_same_species_and_respects_empty_deck() {
     eg.act(ATTACK_0);
     assert_eq!(eg.settle(), 0);
 }
-
-// dlr_7_vespiquen deferred until DLR/6 Combee lands.
 
 #[test]
 fn dlr_8_shaymin_overrun_hits_active_and_bench_without_wr() {
@@ -364,10 +370,6 @@ fn dlr_26_kyogre_brutal_whirlpool_requires_legendary_stadium() {
     assert_eq!(sg.damage(OPP_BENCH + 1), 50);
 }
 
-// --- DLR_02_27_50 ---
-
-// Focused tests for slice DLR_02_27_50 (use inside sets/tests/* with `use crate::test_harness::*;`).
-
 #[test]
 fn dlr_27_frillish_hook_deals_10_and_is_distinct_from_wht_44() {
     let mut g = Position::vs(pmon("DLR 27", &["Water Energy"]), mon("Dragapult ex", &[]).under(&["Dreepy"])).game();
@@ -656,8 +658,6 @@ fn dlr_50_sandslash_counterattack_quills_even_on_ko_and_digging_claw_mills() {
     ko_g.act_p1(ATTACK_0);
     assert_eq!(ko_g.damage(OPP), 30);
 }
-
-// --- DLR_03_51_73 ---
 
 // Focused behavior tests for slice DLR_03_51_73 (uses `crate::test_harness::*`).
 
@@ -980,10 +980,6 @@ fn dlr_73_jangmo_o_hard_head_reduces_damage_next_turn() {
     g.act_p1(ATTACK_1); // Liepard Slash 90
     assert_eq!(g.damage(0), 60); // 90 - 30 from Hard Head
 }
-
-// --- DLR_04_74_134 ---
-
-// Tests for slice DLR_04_74_134 (use inside a module with `use crate::test_harness::*;`).
 
 #[test]
 fn dlr_74_double_smash_flips_two_coins() {

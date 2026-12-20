@@ -512,7 +512,8 @@ define_set! {
     => passive(PassiveEffect::AllowSameTurnEvolution { element: Grass });
 
     "119" supporter("Lillie's Determination").cats(&[HandShuffleDraw])
-        .draft("Shuffle hand into deck; draw 6 (or 8 if exactly 6 prizes remain)")
+        .draft("Shuffle hand into deck; draw 6 (or 8 if exactly 6 prizes remain)"),
+        reprints [("ASC", "192")]
     => trainer(|b| {
         b.shuffle_hand_into_deck(Actor).if_else(
             Condition::OwnPrizesEqual(6),
@@ -544,7 +545,7 @@ define_set! {
 
     "122" stadium("Mystery Garden").cats(&[DrawCards])
         .verified("Stadium usable once during each player's own turn: discard one Energy card from hand in order to draw until your hand holds as many cards as you have Psychic creatures in play. Unusable unless your deck is nonempty and you would draw at least one card after the discard."),
-        reprints [("MEG", "172")]
+        reprints [("MEG", "172"), ("ASC", "194")]
     => stadium_draft(|b| {
         b.preconditions([
             Condition::DeckNonEmpty(Actor),
@@ -620,7 +621,8 @@ define_set! {
     })?;
 
     "129" stadium("Surfing Beach").cats(&[SwitchActive])
-        .verified("On their own turn, either player can use the Stadium once to exchange a Water Active with a Water reserve.")
+        .verified("On their own turn, either player can use the Stadium once to exchange a Water Active with a Water reserve."),
+        reprints [("CRI", "114")]
     => stadium_draft(|b| {
         let reserve = BoardFilter::BenchOfElement(Water);
         b.preconditions([
@@ -681,8 +683,6 @@ define_set! {
         .heal_slot_and_return_attached_energy(Actor, BoardFilter::DamagedWithTrait(TRAIT_MEGA));
     })?;
 }
-
-
 /// Once-per-turn named group shared by every copy of the draw-3 discard ability.
 pub(super) const LUNAR_GROUP_BIT: u8 = 9;
 

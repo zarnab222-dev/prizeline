@@ -5,6 +5,7 @@ use crate::author::{AbilityDraft, CardDraft, prog};
 use crate::traits::{TRAIT_MEGA, TRAIT_TERA};
 use crate::{CardProvenance, CardVerificationStatus, StandardCardEntry, card_ref, verified};
 use prizeline_core::RelSeat::{Actor, Opponent};
+use prizeline_core::bytecode::{SlotAction, SlotTarget};
 use prizeline_core::predicates::{Predicates, SlotPred};
 use prizeline_core::spec::EnergyProvision;
 use prizeline_core::{
@@ -352,4 +353,65 @@ pub(super) fn slot_pred(preds: &mut Predicates, pred: SlotPred) -> Result<BoardF
     preds
         .slot(pred)
         .map_err(|e| BuildError::Verify(VerifyError::InvalidPredicate(e)))
+}
+
+/// Flip one coin and deal `heads` damage on heads or `tails` damage on tails (skipping 0-damage hits).
+pub(super) fn flip_damage(b: &mut ProgramBuilder, heads: u16, tails: u16) {
+    b.coin_flip(
+        |b| {
+            if heads > 0 {
+                b.deal_active_damage(heads);
+            }
+        },
+        |b| {
+            if tails > 0 {
+                b.deal_active_damage(tails);
+            }
+        },
+    );
+}
+
+/// Flip `coins` coins (always flipping every coin) and deal `per_head * heads` as a single hit
+/// (skipping the hit on zero heads).
+pub(super) fn damage_per_heads(b: &mut ProgramBuilder, coins: u8, per_head: u16) {
+    fn step(b: &mut ProgramBuilder, left: u8, heads: u16, per_head: u16) {
+        if left == 0 {
+            if heads > 0 {
+                b.deal_active_damage(heads * per_head);
+            }
+            return;
+        }
+        b.coin_flip(
+            |b| step(b, left - 1, heads + 1, per_head),
+            |b| step(b, left - 1, heads, per_head),
+        );
+    }
+    step(b, coins, 0, per_head);
+}
+
+/// Flip `coins` coins (always flipping every coin) and deal `all_heads` if every flip is heads,
+/// or `otherwise` on any tails (skipping 0-damage hits).
+pub(super) fn all_heads_damage(b: &mut ProgramBuilder, coins: u8, all_heads: u16, otherwise: u16) {
+    fn step(b: &mut ProgramBuilder, left: u8, ok: bool, all_heads: u16, otherwise: u16) {
+        if left == 0 {
+            let dmg = if ok { all_heads } else { otherwise };
+            if dmg > 0 {
+                b.deal_active_damage(dmg);
+            }
+            return;
+        }
+        b.coin_flip(
+            |b| step(b, left - 1, ok, all_heads, otherwise),
+            |b| step(b, left - 1, false, all_heads, otherwise),
+        );
+    }
+    step(b, coins, true, all_heads, otherwise);
+}
+
+/// Discard one Energy card (or Special Energy only) specifically from the opponent's Active slot.
+pub(super) fn discard_opp_active_energy(b: &mut ProgramBuilder, special_only: bool) {
+    b.slot_op(
+        SlotTarget::OppActive,
+        SlotAction::DiscardEnergy { special_only },
+    );
 }

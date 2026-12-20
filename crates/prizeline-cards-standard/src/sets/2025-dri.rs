@@ -372,14 +372,16 @@ define_set! {
     )?]);
 
     "102" basic("Cynthia's Gible", Fighting, 70).traits(TRAIT_CYNTHIA).cats(&[ActiveAttackDamage])
-        .verified("Its 20-damage attack keeps the Weakness multiplier and bypasses Resistance.")
+        .verified("Its 20-damage attack keeps the Weakness multiplier and bypasses Resistance."),
+        reprints [("ASC", "109")]
     => creature(Grass, 1).attacks(vec![attack(EnergyCost::single(Fighting, 1, 0), 20, |b| {
         b.deal_active_damage_opts(20, true, false, false);
     })?]);
 
     "103" stage1("Cynthia's Gabite", Fighting, 100).traits(TRAIT_CYNTHIA)
         .cats(&[DeckSearchAndShuffle, ActiveAttackDamage])
-        .verified("Each copy can fetch one Cynthia-trait creature per turn. Show the selection, move it to hand, and shuffle. Its attack hits for 40.")
+        .verified("Each copy can fetch one Cynthia-trait creature per turn. Show the selection, move it to hand, and shuffle. Its attack hits for 40."),
+        reprints [("ASC", "110")]
     => creature(Grass, 1)
         .evolves("Cynthia's Gible")
         .ability(search_ability(CardFilter::CreatureWithTrait(
@@ -389,7 +391,8 @@ define_set! {
 
     "104" stage2("Cynthia's Garchomp ex", Fighting, 330).ex().traits(TRAIT_CYNTHIA)
         .cats(&[ActiveAttackDamage, DrawCards, EnergyRemoval])
-        .verified("After the 100-damage hit, the attacker can refill its hand to six. The 260-damage hit sends every Energy on the attacker to discard.")
+        .verified("After the 100-damage hit, the attacker can refill its hand to six. The 260-damage hit sends every Energy on the attacker to discard."),
+        reprints [("ASC", "111")]
     => creature(Grass, 0).evolves("Cynthia's Gabite").attacks(vec![
         attack(EnergyCost::single(Fighting, 1, 0), 100, |b| {
             b.deal_active_damage(100);
@@ -441,7 +444,8 @@ define_set! {
 
     "129" basic("Cynthia's Spiritomb", Darkness, 70).traits(TRAIT_CYNTHIA)
         .cats(&[ActiveAttackDamage])
-        .verified("Each counter on a friendly Benched Cynthia-trait creature contributes 10 damage. Skip Weakness and apply Resistance normally.")
+        .verified("Each counter on a friendly Benched Cynthia-trait creature contributes 10 damage. Skip Weakness and apply Resistance normally."),
+        reprints [("ASC", "133"), ("ASC", "244")]
     => creature(Grass, 1).attacks(vec![attack(EnergyCost::colorless(1), 0, |b| {
         b.deal_scaled_damage_opts(
             0,
@@ -562,10 +566,9 @@ define_set! {
         b.shuffle_deck(Actor);
     })?;
 
-    // 1..=5 per the 2026-01 erratum: the player may stop after any pick
-    // from 1 up to min(5, matching cards in discard).
     "168" item("Sacred Ash").cats(&[DiscardRecovery])
-        .draft_src("limitless:DRI/168; official-errata-2026-01", "Shuffle 1 to 5 Pokemon of the player's choice from discard pile into deck (2026-01 erratum)")
+        .draft_src("limitless:DRI/168; official-errata-2026-01", "Shuffle 1 to 5 Pokemon of the player's choice from discard pile into deck (2026-01 erratum)"),
+        reprints [("POR", "115")]
     => trainer(|b| {
         b.precondition(Condition::HasZoneMatching {
             seat: Actor,
@@ -618,8 +621,6 @@ define_set! {
             .draw(Opponent, 3);
     })?;
 
-    // Playable only when it draws: deck non-empty and the applicable target exceeds
-    // the hand (the base target implies the larger one).
     "171" supporter("Team Rocket's Ariana").traits(TRAIT_TEAM_ROCKET).cats(&[DrawCards])
         .verified("Refills the hand to five cards, or to eight when every friendly creature in play is a Team Rocket creature. Unplayable with an empty deck or when it would draw nothing."),
         reprints [("ASC", "202"), ("DRI", "224"), ("DRI", "237")]
@@ -654,8 +655,6 @@ define_set! {
         .draw(Actor, 2);
     })?;
 
-    // Own-seat switches are never effect-shielded, so the preconditions guarantee the
-    // first swap; the opposing switch is skipped only when that Bench is empty.
     "174" supporter("Team Rocket's Giovanni").traits(TRAIT_TEAM_ROCKET).cats(&[SwitchActive])
         .verified("Needs a Team Rocket Active and a Team Rocket on the Bench; the user swaps them, then picks which opposing Benched creature becomes the opposing Active (skipped if that Bench is empty)."),
         reprints [("ASC", "204"), ("DRI", "225"), ("DRI", "238")]
@@ -710,7 +709,8 @@ define_set! {
     };
 
     "178" item("Team Rocket's Transceiver").traits(TRAIT_TEAM_ROCKET).cats(&[DeckSearchAndShuffle])
-        .verified("Search the deck for up to one Team Rocket Supporter, reveal it to hand, then shuffle.")
+        .verified("Search the deck for up to one Team Rocket Supporter, reveal it to hand, then shuffle."),
+        reprints [("ASC", "209"), ("ASC", "263")]
     => trainer(|b| {
         b.precondition(Condition::DeckNonEmpty(Actor));
         pick(
@@ -736,15 +736,14 @@ define_set! {
 
     "182" special_energy("Team Rocket's Energy").traits(TRAIT_TEAM_ROCKET)
         .cats(&[ContinuousStatModifier])
-        .verified("Only a Rocket host can keep this attachment. Its two units can pay Psychic, Darkness, or a mix of both.")
+        .verified("Only a Rocket host can keep this attachment. Its two units can pay Psychic, Darkness, or a mix of both."),
+        reprints [("ASC", "217")]
     => energy(EnergyProvision::TraitRestrictedDual {
         trait_mask: TRAIT_TEAM_ROCKET,
         elem_a: Psychic,
         elem_b: Darkness,
     });
 }
-
-
 /// Ariana's default and all-Team-Rocket hand-size targets.
 const ARIANA_BASE: u8 = 5;
 

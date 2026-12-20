@@ -211,14 +211,14 @@ fn teal_dance_attaches_to_its_own_host_per_copy_and_myriad_leaf_shower_counts_bo
 #[test]
 fn hide_n_sneak_blocks_opposing_attack_effects_but_not_damage() {
     // Furtive Drop's counter is an attack effect: blocked on Shuppet only.
-    for (defender, expected) in [("Shuppet", 0), ("Passimian", 10)] {
-        let mut g = Position::vs(pmon("PBL 5", &["Fighting Energy"]), mon(defender, &[])).game();
+    for (defender, expected) in [(pmon("PBL 33", &[]), 0), (mon("Passimian", &[]), 10)] {
+        let mut g = Position::vs(pmon("PBL 5", &["Fighting Energy"]), defender).game();
         g.act(ATTACK_0);
         assert_eq!(g.view().active_seat, Seat::P1);
         assert_eq!(g.damage(OPP), expected);
     }
     // Damage is not an effect: Hang Down still hits a Hide 'n' Sneak defender.
-    let mut g = Position::vs(mon("Shuppet", &["Psychic Energy"]), pmon("PBL 5", &[])).game();
+    let mut g = Position::vs(pmon("PBL 33", &["Psychic Energy"]), pmon("PBL 5", &[])).game();
     g.act(ATTACK_0);
     assert_eq!(g.view().active_seat, Seat::P1);
     assert_eq!(g.damage(OPP), 10);
@@ -226,7 +226,7 @@ fn hide_n_sneak_blocks_opposing_attack_effects_but_not_damage() {
 
 #[test]
 fn matcha_spin_needs_six_hide_n_sneak_in_discard_and_skips_shielded_targets() {
-    let (polt, shuppet) = (printed("PBL 5"), card("Shuppet"));
+    let (polt, shuppet) = (printed("PBL 5"), printed("PBL 33"));
     let six = [
         shuppet,
         shuppet,

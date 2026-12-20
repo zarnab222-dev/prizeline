@@ -5,15 +5,14 @@ use crate::author::{CardDraft, ability, attack, cost_c, cost_p, pick, plain_atta
 use crate::traits::{TRAIT_LEGENDARY, TRAIT_MEGA};
 use prizeline_core::RelSeat::Opponent;
 use prizeline_core::bytecode::{
-    AttackerAction, DamageScale, HitKind, HostLockKind, SlotAction, SlotTarget, TargetedHits,
-    TopDeckRest,
+    AttackerAction, DamageScale, HitKind, HostLockKind, TargetedHits, TopDeckRest,
 };
 use prizeline_core::predicates::{Position, Predicates, SlotPred};
 use prizeline_core::{
     BoardFilter, COND_ASLEEP, COND_BURNED, COND_CONFUSED, COND_PARALYZED, CardFilter, Condition,
     Element, EnergyCost, PassiveEffect, PickDest, PickZone, RelSeat, TriggerKind,
 };
-use prizeline_dsl::{BuildError, ProgramBuilder, VerifyError};
+use prizeline_dsl::{BuildError, VerifyError};
 
 define_set! {
     "DLR";
@@ -51,14 +50,7 @@ define_set! {
     "4" basic("Cacnea", Grass, 70).cats(&[CoinFlipChance, ActiveAttackDamage])
         .verified("One Colorless deals a single hit of 20 on heads or 10 on tails.")
     => creature(Fire, 2).attacks(vec![attack(cost_c(1), 10, |b| {
-        b.coin_flip(
-            |b| {
-                b.deal_active_damage(20);
-            },
-            |b| {
-                b.deal_active_damage(10);
-            },
-        );
+        flip_damage(b, 20, 10);
     })?]);
 
     "5" stage1("Cacturne", Grass, 130).cats(&[ActiveAttackDamage, BenchSnipeDamage])
@@ -129,14 +121,7 @@ define_set! {
         EnergyCost::single(Grass, 1, 0),
         10,
         |b| {
-            b.coin_flip(
-                |b| {
-                    b.deal_active_damage(30);
-                },
-                |b| {
-                    b.deal_active_damage(10);
-                },
-            );
+            flip_damage(b, 30, 10);
         },
     )?]);
 
@@ -289,12 +274,7 @@ define_set! {
         30,
         |b| {
             b.deal_active_damage(30).on_heads(|b| {
-                b.slot_op(
-                    SlotTarget::OppActive,
-                    SlotAction::DiscardEnergy {
-                        special_only: false,
-                    },
-                );
+                discard_opp_active_energy(b, false);
             });
         },
     )?]);
@@ -460,14 +440,7 @@ define_set! {
         EnergyCost::single(Lightning, 1, 0),
         10,
         |b| {
-            b.coin_flip(
-                |b| {
-                    b.deal_active_damage(30);
-                },
-                |b| {
-                    b.deal_active_damage(10);
-                },
-            );
+            flip_damage(b, 30, 10);
         },
     )?]);
 
@@ -677,14 +650,7 @@ define_set! {
         EnergyCost::single(Element::Darkness, 1, 1),
         20,
         |b| {
-            b.coin_flip(
-                |b| {
-                    b.deal_active_damage(40);
-                },
-                |b| {
-                    b.deal_active_damage(20);
-                },
-            );
+            flip_damage(b, 40, 20);
         },
     )?]);
 
@@ -697,12 +663,7 @@ define_set! {
             60,
             |b| {
                 b.deal_active_damage(60).on_heads(|b| {
-                    b.slot_op(
-                        SlotTarget::OppActive,
-                        SlotAction::DiscardEnergy {
-                            special_only: false,
-                        },
-                    );
+                    discard_opp_active_energy(b, false);
                 });
             },
         )?]);
@@ -812,28 +773,7 @@ define_set! {
     => creature(Grass, 2).attacks(vec![
         plain_attack(EnergyCost::single(Element::Darkness, 1, 0), 20)?,
         attack(EnergyCost::single(Element::Darkness, 1, 1), 50, |b| {
-            b.coin_flip(
-                |b| {
-                    b.coin_flip(
-                        |b| {
-                            b.deal_active_damage(200);
-                        },
-                        |b| {
-                            b.deal_active_damage(50);
-                        },
-                    );
-                },
-                |b| {
-                    b.coin_flip(
-                        |b| {
-                            b.deal_active_damage(50);
-                        },
-                        |b| {
-                            b.deal_active_damage(50);
-                        },
-                    );
-                },
-            );
+            all_heads_damage(b, 2, 200, 50);
         })?,
     ]);
 
@@ -864,7 +804,7 @@ define_set! {
     => no_weakness(2)
         .evolves("Jangmo-o")
         .attacks(vec![attack(EnergyCost::dual(Lightning, 1, Fighting, 1, 0), 70, |b| {
-            dlr_74_double_smash(b, 2, 0);
+            damage_per_heads(b, 2, 70);
         })?]);
 
     "76" basic("Cyclizar", Dragon, 120).cats(&[ActiveAttackDamage, BenchSnipeDamage])
@@ -1216,17 +1156,4 @@ fn dlr_52_steelix_gate(
     )?;
     draft.passive_when = Some(Condition::HostMatches(full_hp));
     Ok(draft)
-}
-
-fn dlr_74_double_smash(b: &mut ProgramBuilder, coins_left: u8, heads: u16) {
-    if coins_left == 0 {
-        if heads > 0 {
-            b.deal_active_damage(heads * 70);
-        }
-        return;
-    }
-    b.coin_flip(
-        |b| dlr_74_double_smash(b, coins_left - 1, heads + 1),
-        |b| dlr_74_double_smash(b, coins_left - 1, heads),
-    );
 }
