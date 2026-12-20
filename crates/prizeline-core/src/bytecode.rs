@@ -64,6 +64,19 @@ pub enum PickDest {
     /// keeping the slot's incarnation, attachments, damage, conditions, turn entered, and
     /// lasting effects; the old root goes to its owner's discard. Requires `max <= 1`.
     SwapSelectedSlotRoot = 16,
+    /// Reveal the chosen cards together without moving them. LastCount is the number
+    /// of distinct elements in this group, regardless of the number of copies.
+    RevealInHandCountElements = 17,
+}
+
+impl PickDest {
+    pub const fn is_hand_reveal(self) -> bool {
+        matches!(self, Self::RevealInHand | Self::RevealInHandCountElements)
+    }
+
+    pub(crate) const fn is_group_selection(self) -> bool {
+        self.is_hand_reveal() || matches!(self, Self::AttachAllToOneChosenSlot(_))
+    }
 }
 
 /// Predicate over in-play board slots.
@@ -448,6 +461,14 @@ pub enum Instr {
         element: Option<Element>,
         to_deck: bool,
     },
+    /// Declare the host's Energy cards, resolve a single hit with their modifiers
+    /// still in effect, then discard the declared cards (Compendium ruling 2002).
+    HitWithEnergyDiscard {
+        damage: u16,
+        units: u8,
+        element: Option<Element>,
+        choose_target: bool,
+    },
     MoveHostEnergyUnitsToChosenBench {
         units: u8,
     },
@@ -718,6 +739,9 @@ pub enum Instr {
         seat: RelSeat,
         count: u8,
     },
+    /// Publicly discard the top `count` cards of the actor's deck, then return one
+    /// of those cards to hand if possible. Writes the recovered count to `last_count`.
+    DiscardTopAndRecover { count: u8 },
     /// Discard up to `count` random cards from `seat`'s hand (one exact uniform Chance node per card);
     /// writes discarded count to `last_count`.
     DiscardRandomHand {
@@ -767,7 +791,7 @@ pub enum Instr {
 
 impl Instr {
     /// Number of distinct opcodes; every `opcode_id()` is `< OPCODE_COUNT`.
-    pub const OPCODE_COUNT: u8 = 101;
+    pub const OPCODE_COUNT: u8 = 103;
 
     /// Dense opcode index (`0..OPCODE_COUNT`) for op-saturation tracking.
     pub const fn opcode_id(&self) -> u8 {
@@ -873,6 +897,8 @@ impl Instr {
             Self::ClearHostConditions => 81,
             Self::SearchAttachToChosenBoard { .. } => 82,
             Self::DiscardAllAttachments { .. } => 100,
+            Self::HitWithEnergyDiscard { .. } => 101,
+            Self::DiscardTopAndRecover { .. } => 102,
         }
     }
 
@@ -900,7 +926,7 @@ impl Instr {
             Self::TargetedHits(TargetedHits { scale: DamageScale::ZoneCount(_, PickZone::Deck | PickZone::Hand, _), .. }) |
             Self::DealScaledDamageOpts { scale: DamageScale::ZoneCount(_, PickZone::Deck | PickZone::Hand, _), .. } |
             Self::DealScaledDamage { scale: DamageScale::ZoneCount(_, PickZone::Deck | PickZone::Hand, _), .. } => Visibility::Hidden,
-            Self::PickFromZone { dest: PickDest::RevealInHand | PickDest::AttachAllToOneChosenSlot(_), .. } => Visibility::Hidden,
+            Self::PickFromZone { dest, .. } if dest.is_group_selection() => Visibility::Hidden,
             Self::PickFromZone {
                 src: PickZone::Deck,
                 reveal_public: false,

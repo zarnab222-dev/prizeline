@@ -243,12 +243,14 @@ impl MatchState {
                 NONE_U8,
             ]),
             Instr::SearchDeckPairToHand { .. } | Instr::SearchDeckTripleToHand { .. } => Some([frame.stage, NONE_U8, NONE_U8]),
-            ins @ (Instr::DiscardHostEnergyByUnits { .. } | Instr::MoveHostEnergyUnitsToChosenBench { .. }) => {
+            ins @ (Instr::DiscardHostEnergyByUnits { .. }
+                | Instr::HitWithEnergyDiscard { .. }
+                | Instr::MoveHostEnergyUnitsToChosenBench { .. }) => {
                 let src = self.resolve_host_slot(frame).map_or(NONE_U8, |s| s as u8);
-                let dst = if frame.stage == 2 && matches!(ins, Instr::MoveHostEnergyUnitsToChosenBench { .. }) {
-                    frame.flags[5]
-                } else {
-                    NONE_U8
+                let dst = match (frame.stage, ins) {
+                    (2, Instr::MoveHostEnergyUnitsToChosenBench { .. }) => frame.flags[5],
+                    (2, Instr::HitWithEnergyDiscard { .. }) => frame.regs[0] as u8,
+                    _ => NONE_U8,
                 };
                 Some([frame.stage, src, dst])
             }
@@ -276,6 +278,7 @@ impl MatchState {
             return None;
         }
         match spec.program(ProgramId(frame.program_id)).instrs.get(frame.pc as usize)? {
+            Instr::HitWithEnergyDiscard { .. } if frame.stage == 2 => Some(frame.flags[6]),
             Instr::DiscardHostEnergyByUnits { .. } | Instr::MoveHostEnergyUnitsToChosenBench { .. } => Some(frame.flags[6]),
             _ => None,
         }

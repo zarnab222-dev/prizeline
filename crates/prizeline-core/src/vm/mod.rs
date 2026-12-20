@@ -24,6 +24,7 @@ use crate::{CardId, MAX_CARDS, Seat};
 mod triggers;
 mod filters;
 mod visibility;
+mod energy_hit;
 mod exec;
 mod legal;
 mod prompts;

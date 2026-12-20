@@ -65,25 +65,45 @@ impl MatchState {
                     }
                 }
                 ResumeTag::PrivateSelection
+                | ResumeTag::AttackPayment
                 | ResumeTag::EndTriggerSet
                 | ResumeTag::EndDiscardSet => {
                     if (self.header.card_count..MAX_CARDS as u8).any(|id| f.is_pending(CardId(id)))
                     {
                         return Err(InvariantError::CapacityOutOfBounds("pending card set"));
                     }
-                    if f.resume_tag == ResumeTag::PrivateSelection as u8 {
+                    let payment = f.resume_tag == ResumeTag::AttackPayment as u8;
+                    if payment || f.resume_tag == ResumeTag::PrivateSelection as u8 {
                         let Some(vm) = frames.get(i + 1).filter(|vm| {
                             vm.resume_tag == ResumeTag::VmExec as u8
                                 && vm.actor_seat == f.actor_seat
                         }) else {
-                            return Err(InvariantError::CapacityOutOfBounds(
-                                "unbound private selection",
-                            ));
+                            return Err(InvariantError::CapacityOutOfBounds("unbound selection"));
                         };
                         let marked = (0..self.header.card_count)
-                            .filter(|&id| f.is_pending(CardId(id)))
-                            .count();
-                        if marked != usize::from(vm.flags[4])
+                            .filter(|&id| f.is_pending(CardId(id)));
+                        if payment {
+                            let host = self.resolve_host_slot(vm);
+                            let mut selected = 0;
+                            for id in marked {
+                                let row = self.cards[usize::from(id)];
+                                if row.zone != Zone::AttachedEnergy as u8
+                                    || Some(usize::from(row.host)) != host
+                                {
+                                    return Err(InvariantError::CapacityOutOfBounds(
+                                        "attack payment host",
+                                    ));
+                                }
+                                selected += 1;
+                            }
+                            if selected + usize::from(vm.flags[4]) != usize::from(vm.flags[5])
+                                || vm.flags[6] > vm.flags[4]
+                            {
+                                return Err(InvariantError::CapacityOutOfBounds(
+                                    "attack payment progress",
+                                ));
+                            }
+                        } else if marked.count() != usize::from(vm.flags[4])
                             || vm.flags[4] > vm.flags[5]
                             || vm.flags[5] > vm.flags[6]
                         {

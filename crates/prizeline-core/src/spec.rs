@@ -1696,10 +1696,10 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                 if max == 0 || min > max {
                     return Err("invalid pick bounds");
                 }
-                if matches!(dest, PickDest::RevealInHand) && (zone_owner != RelSeat::Actor || src != PickZone::Hand)
+                if dest.is_hand_reveal() && (zone_owner != RelSeat::Actor || src != PickZone::Hand)
                     || matches!(dest, PickDest::AttachAllToOneChosenSlot(_)) && (zone_owner != RelSeat::Actor || src != PickZone::Deck)
                 { return Err("invalid source for joint selection"); }
-                if matches!(dest, PickDest::RevealInHand) && min > 0 && filter != CardFilter::Any {
+                if dest.is_hand_reveal() && min > 0 && filter != CardFilter::Any {
                     if pc != 0 || (distinct_elements && min > 1) {
                         return Err("mandatory filtered hand reveal must run at pc 0 without distinct-element multi-picks");
                     }
@@ -1721,7 +1721,7 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                         matches!(
                             i,
                             Instr::PickFromZone {
-                                dest: PickDest::RevealInHand,
+                                dest: PickDest::RevealInHand | PickDest::RevealInHandCountElements,
                                 min: m,
                                 filter: f,
                                 ..
@@ -1940,6 +1940,8 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
             | Instr::HealBoard { amount: 0, .. }
             | Instr::HealBoardFiltered { amount: 0, .. }
             | Instr::DiscardHostEnergyByUnits { min_units: 0, .. }
+            | Instr::HitWithEnergyDiscard { units: 0, .. }
+            | Instr::HitWithEnergyDiscard { damage: 0, .. }
             | Instr::MoveHostEnergyUnitsToChosenBench { units: 0 }
             | Instr::PlaceCountersOnEachOppSlot { counters: 0 }
             | Instr::SelfAttackDamage { damage: 0 }
@@ -1947,6 +1949,7 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
             | Instr::DiscardOwnBoardEnergy { max: 0, .. }
             | Instr::MoveOppDamageCounters { max_counters: 0 }
             | Instr::DiscardTopDeck { count: 0, .. }
+            | Instr::DiscardTopAndRecover { count: 0 }
             | Instr::DiscardTopDeckCountMatching { count: 0, .. }
             | Instr::MoveEnergyBetween { max: 0, .. }
             | Instr::BounceSlots { count: 0, .. }

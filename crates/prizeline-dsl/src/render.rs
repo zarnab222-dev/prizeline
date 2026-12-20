@@ -581,6 +581,12 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
         Instr::DiscardOwnBoardEnergyFiltered { filter, board_filter, min, max } => format!(
             "Discard {min} to {max} {} attached to your {}.", render_card_filter(filter), render_board_filter(board_filter)
         ),
+        Instr::HitWithEnergyDiscard { damage, units, element, choose_target } => {
+            let kind = element.map_or_else(String::new, |e| format!("{} ", render_element(e)));
+            let target = if choose_target { "one opposing creature" } else { "the opposing Active" };
+            let unit = if units == 1 { "unit" } else { "units" };
+            format!("Select {units} {kind}Energy {unit} on this creature. Deal {damage} damage to {target}, then discard the selected cards.")
+        }
         Instr::DiscardHostEnergyByUnits {
             min_units,
             element,
@@ -911,6 +917,9 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
                 extra
             )
         }
+        Instr::DiscardTopAndRecover { count } => format!(
+            "Move {count} cards from the top of your deck to the discard pile, then recover one from that group."
+        ),
         Instr::DiscardTopDeck { seat, count } => format!(
             "Discard the top {count} {} of {} deck.",
             plural(count as usize, "card", "cards"),
@@ -993,6 +1002,9 @@ fn render_pick_from_zone(
         }
         PickDest::ActorTopDeckOrdered => format!("and put {pronoun} on top of your deck in any order"),
         PickDest::RevealInHand => format!("and reveal {pronoun} in your hand"),
+        PickDest::RevealInHandCountElements => {
+            format!("and reveal {pronoun} together, counting each distinct element once")
+        }
         PickDest::AttachAllToOneChosenSlot(_) => format!("and attach {pronoun} to one matching host"),
         PickDest::ActorBenchAnyStage => format!("and put {pronoun} onto your Bench at its printed stage"),
         PickDest::ZoneOwnerBench => format!("and put {pronoun} onto its owner's Bench"),

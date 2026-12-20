@@ -861,6 +861,10 @@ impl ProgramBuilder {
         self.emit(Instr::DiscardTopDeck { seat, count })
     }
 
+    pub fn discard_top_and_recover(&mut self, count: u8) -> &mut Self {
+        self.emit(Instr::DiscardTopAndRecover { count })
+    }
+
     pub fn discard_random_hand(&mut self, seat: RelSeat, count: u8) -> &mut Self {
         self.emit(Instr::DiscardRandomHand { seat, count })
     }
@@ -1107,6 +1111,19 @@ impl ProgramBuilder {
             true,
         )
     }
+    /// Allow repeated elements and count each element once after the entire group is revealed.
+    pub fn reveal_in_hand_count_elements(&mut self, filter: CardFilter, max: u8) -> &mut Self {
+        self.pick_from_zone(
+            RelSeat::Actor,
+            PickZone::Hand,
+            filter,
+            0,
+            max,
+            false,
+            PickDest::RevealInHandCountElements,
+            true,
+        )
+    }
     pub fn attach_all_to_one_chosen_slot(
         &mut self,
         card: CardFilter,
@@ -1161,6 +1178,22 @@ impl ProgramBuilder {
             board_filter,
             min,
             max,
+        })
+    }
+
+    /// Choose the host's Energy before damage, discarding it after the hit resolves.
+    pub fn hit_with_energy_discard(
+        &mut self,
+        damage: u16,
+        units: u8,
+        element: Option<Element>,
+        choose_target: bool,
+    ) -> &mut Self {
+        self.emit(Instr::HitWithEnergyDiscard {
+            damage,
+            units,
+            element,
+            choose_target,
         })
     }
 

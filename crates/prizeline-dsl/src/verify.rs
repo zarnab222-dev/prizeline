@@ -458,6 +458,13 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
             }
             Instr::HealBoardFiltered { amount: 0, .. } => return Err(VerifyError::NonPositiveCount { pc, op: "HealBoardFiltered" }),
             Instr::DiscardHostEnergyByUnits { min_units: 0, .. } => return Err(VerifyError::NonPositiveCount { pc, op: "DiscardHostEnergyByUnits" }),
+            Instr::DiscardTopAndRecover { count: 0 } => {
+                return Err(VerifyError::NonPositiveCount { pc, op: "DiscardTopAndRecover" });
+            }
+            Instr::HitWithEnergyDiscard { units: 0, .. }
+            | Instr::HitWithEnergyDiscard { damage: 0, .. } => {
+                return Err(VerifyError::NonPositiveCount { pc, op: "HitWithEnergyDiscard" });
+            }
             Instr::MoveHostEnergyUnitsToChosenBench { units: 0 } => return Err(VerifyError::NonPositiveCount { pc, op: "MoveHostEnergyUnitsToChosenBench" }),
             Instr::MoveHostEnergy {
                 min,
@@ -624,10 +631,10 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                 if max == 0 || min > max {
                     return Err(VerifyError::InvalidPickBounds { pc, min, max });
                 }
-                if matches!(dest, PickDest::RevealInHand) && (zone_owner != RelSeat::Actor || src != PickZone::Hand)
+                if dest.is_hand_reveal() && (zone_owner != RelSeat::Actor || src != PickZone::Hand)
                     || matches!(dest, PickDest::AttachAllToOneChosenSlot(_)) && (zone_owner != RelSeat::Actor || src != PickZone::Deck)
                 { return Err(VerifyError::IncompatibleFilterForDest { pc, filter, dest }); }
-                if matches!(dest, PickDest::RevealInHand) && min > 0 && filter != CardFilter::Any {
+                if dest.is_hand_reveal() && min > 0 && filter != CardFilter::Any {
                     let guarded = prog.preconditions.iter().any(|&c| {
                         matches!(
                             c,
@@ -643,7 +650,7 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                         matches!(
                             i,
                             Instr::PickFromZone {
-                                dest: PickDest::RevealInHand,
+                                dest: PickDest::RevealInHand | PickDest::RevealInHandCountElements,
                                 min: m,
                                 filter: f,
                                 ..
@@ -869,7 +876,7 @@ fn filter_fits_dest(filter: CardFilter, dest: PickDest) -> bool {
                     | CardFilter::BasicEnergyOfEitherElement(..)
             )
         }
-        PickDest::RevealInHand | PickDest::ActorHand
+        PickDest::RevealInHand | PickDest::RevealInHandCountElements | PickDest::ActorHand
         | PickDest::ActorDeck
         | PickDest::ActorDiscard
         | PickDest::ZoneOwnerDeckBottom

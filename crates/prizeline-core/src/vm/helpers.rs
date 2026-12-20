@@ -3,6 +3,47 @@
 use super::*;
 
 impl MatchState {
+    /// Return (total discarded, matching cards) after moving the cards publicly.
+    pub(super) fn discard_deck_top(
+        &mut self,
+        spec: &MatchSpec,
+        owner: Seat,
+        count: u8,
+        filter: Option<CardFilter>,
+    ) -> (u8, u8) {
+        let mut discarded = 0;
+        let mut matched = 0;
+        for _ in 0..count {
+            let Some(card) = self.pop_pile_front(deck_pile(owner)) else {
+                break;
+            };
+            self.on_public_deck_pop_positional(spec, owner, card);
+            self.push_discard(owner, card);
+            discarded += 1;
+            if filter.is_none_or(|f| {
+                spec.def_of(card).matches_in(spec, f, self.vm_source_species(spec))
+            }) {
+                matched += 1;
+            }
+        }
+        (discarded, matched)
+    }
+
+    /// No other effect runs between the discard and this prompt. Its suffix
+    /// includes only the cards just moved, even when the deck ran short.
+    pub(super) fn recent_discards(&self, actor: Seat, count: u8) -> impl Iterator<Item = CardId> + '_ {
+        let mut next = self.piles[discard_pile(actor)].tail;
+        std::iter::from_fn(move || {
+            if next == NONE_U8 {
+                return None;
+            }
+            let card = CardId(next);
+            next = self.cards[usize::from(next)].prev;
+            Some(card)
+        })
+        .take(usize::from(count))
+    }
+
     pub(crate) fn conceal_public_in_pile(&mut self, pile_idx: usize) {
         let mut cur = self.piles[pile_idx].head;
         while cur != NONE_U8 {
@@ -623,26 +664,37 @@ impl MatchState {
     }
 
     pub(super) fn begin_group_selection(&mut self, actor: Seat, rounds: u8) {
-        let mut vm = self.pop_frame().unwrap();
-        vm.flags[4..7].copy_from_slice(&[0, 0, rounds]);
+        self.push_selection(actor, ResumeTag::PrivateSelection);
+        self.top_frame_mut().unwrap().flags[4..7].copy_from_slice(&[0, 0, rounds]);
+        self.prompt_vm(actor, PromptKind::VmChooseCardDef, 1);
+    }
+
+    pub(super) fn push_selection(&mut self, actor: Seat, tag: ResumeTag) {
+        let vm = self.pop_frame().unwrap();
         self.push_frame(Frame32 {
-            resume_tag: ResumeTag::PrivateSelection as u8,
+            resume_tag: tag as u8,
             actor_seat: actor as u8,
             ..Frame32::default()
         });
         self.push_frame(vm);
-        self.prompt_vm(actor, PromptKind::VmChooseCardDef, 1);
     }
 
     pub(super) fn group_selection(&self) -> Option<&Frame32> {
-        let index = usize::from(self.header.frame_len).checked_sub(2)?;
+        // A prevention or survival flip temporarily sits above the VM.
+        let depth = 2 + usize::from(self.pending_damage());
+        let index = usize::from(self.header.frame_len).checked_sub(depth)?;
         let frame = &self.frames[index];
-        (frame.resume_tag == ResumeTag::PrivateSelection as u8).then_some(frame)
+        matches!(
+            ResumeTag::from_u8(frame.resume_tag),
+            ResumeTag::PrivateSelection | ResumeTag::AttackPayment
+        ).then_some(frame)
     }
 
     pub(crate) fn group_cards(&self, viewer: Seat) -> impl Iterator<Item = CardId> + '_ {
         let group = self.group_selection().filter(|g| {
-            g.actor_seat == viewer as u8 || self.prompt_kind() == PromptKind::VmChooseSlot
+            g.resume_tag == ResumeTag::AttackPayment as u8
+                || g.actor_seat == viewer as u8
+                || self.prompt_kind() == PromptKind::VmChooseSlot
         });
         (0..if group.is_some() {
             self.header.card_count
@@ -656,7 +708,7 @@ impl MatchState {
     pub(crate) fn is_private_group_pick(&self) -> bool {
         self.phase() == Phase::AwaitPrompt
             && self.prompt_kind() == PromptKind::VmChooseCardDef
-            && self.group_selection().is_some()
+            && self.group_selection().is_some_and(|g| g.resume_tag == ResumeTag::PrivateSelection as u8)
     }
 
     pub(super) fn group_has_host(
@@ -729,7 +781,10 @@ impl MatchState {
     pub(super) fn take_group_selection(&mut self) -> Frame32 {
         let vm = self.pop_frame().unwrap();
         let held = self.pop_frame().unwrap();
-        debug_assert_eq!(held.resume_tag, ResumeTag::PrivateSelection as u8);
+        debug_assert!(matches!(
+            ResumeTag::from_u8(held.resume_tag),
+            ResumeTag::PrivateSelection | ResumeTag::AttackPayment
+        ));
         self.push_frame(vm);
         held
     }
@@ -742,13 +797,21 @@ impl MatchState {
         dest: PickDest,
     ) {
         let count = self.top_frame().unwrap().flags[4];
-        self.top_frame_mut().unwrap().flags[2] = count;
         let held = *self.group_selection().unwrap();
         let mut chosen: Vec<_> = (0..self.header.card_count)
             .map(CardId)
             .filter(|&c| held.is_pending(c))
             .collect();
         chosen.sort_by_key(|&c| spec.def_id_of(c));
+        // Only the committed group contributes. Cards revealed by earlier effects stay out.
+        self.top_frame_mut().unwrap().flags[2] = if dest == PickDest::RevealInHandCountElements {
+            let mask = chosen.iter().fold(0u16, |elements, &card| {
+                elements | (1 << spec.def_of(card).element as u8)
+            });
+            mask.count_ones() as u8
+        } else {
+            count
+        };
         for card in chosen {
             if src == PickZone::Deck {
                 self.remove_from_pile(deck_pile(actor), card);

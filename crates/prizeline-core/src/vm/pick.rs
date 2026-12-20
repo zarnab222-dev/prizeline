@@ -85,7 +85,9 @@ impl MatchState {
                 };
                 let visible = reveal_bit_for(actor) | pub_bit;
                 match dest {
-                    PickDest::RevealInHand | PickDest::AttachAllToOneChosenSlot(_) => unreachable!("joint selection"),
+                    PickDest::RevealInHand
+                    | PickDest::RevealInHandCountElements
+                    | PickDest::AttachAllToOneChosenSlot(_) => unreachable!("joint selection"),
                     PickDest::ActorHand => {
                         self.push_pile_back(hand_pile(actor), cid, Zone::Hand, visible);
                     }
@@ -268,7 +270,7 @@ impl MatchState {
         dest: PickDest,
     ) -> u8 {
         match dest {
-            PickDest::RevealInHand | PickDest::ActorHand
+            PickDest::RevealInHand | PickDest::RevealInHandCountElements | PickDest::ActorHand
             | PickDest::ActorDeck
             | PickDest::ActorDiscard
             | PickDest::ZoneOwnerDiscard

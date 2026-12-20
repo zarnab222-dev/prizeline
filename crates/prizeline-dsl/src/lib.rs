@@ -1215,8 +1215,42 @@ mod tests {
     }
 
     #[test]
-    fn verifier_rejects_zero_counts_on_all_seven_ops() {
-        let zero_cases: [(&'static str, Instr); 7] = [
+    fn public_discard_instructions_have_distinct_opcode_bits() {
+        let mut b = ProgramBuilder::new();
+        b.hit_with_energy_discard(30, 1, None, false)
+            .discard_top_and_recover(3);
+        let program = b.build().unwrap();
+        assert_eq!(program.instrs[0].opcode_id(), 101);
+        assert_eq!(program.instrs[1].opcode_id(), 102);
+        let expected = (1u128 << 101) | (1u128 << 102) | (1u128 << Instr::Halt.opcode_id());
+        assert_eq!(program.op_mask, expected);
+        let rendered = render_program_text(&program);
+        assert!(rendered.contains("30"));
+        assert!(rendered.contains("recover one"));
+    }
+
+    #[test]
+    fn verifier_rejects_zero_counts() {
+        let zero_cases = [
+            ("DiscardTopAndRecover", Instr::DiscardTopAndRecover { count: 0 }),
+            (
+                "HitWithEnergyDiscard",
+                Instr::HitWithEnergyDiscard {
+                    damage: 0,
+                    units: 1,
+                    element: None,
+                    choose_target: false,
+                },
+            ),
+            (
+                "HitWithEnergyDiscard",
+                Instr::HitWithEnergyDiscard {
+                    damage: 10,
+                    units: 0,
+                    element: None,
+                    choose_target: true,
+                },
+            ),
             (
                 "Draw",
                 Instr::Draw {

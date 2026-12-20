@@ -187,6 +187,132 @@ fn damage(st: &MatchState, spec: &MatchSpec, slot: usize) -> u16 {
         .map_or(0, |b| b.damage)
 }
 
+fn scripted_attack(mut program: prizeline_dsl::ProgramBuilder, deck: &[CardDefId]) -> MatchSpec {
+    use prizeline_core::bytecode::ProgramId;
+    use prizeline_core::{AttackDef, AttackEffect, EnergyCost};
+
+    let mut defs = tier_0a_card_defs();
+    defs[SPARKLING.0 as usize].attacks[0] = Some(AttackDef {
+        usable_turn_one_going_first: false,
+        cost: EnergyCost::colorless(0),
+        base_damage: 0,
+        effect: AttackEffect::None,
+        program: Some(ProgramId(0)),
+    });
+    MatchSpec::with_programs(
+        FormatConfig::TIER_0A_MICRO,
+        defs,
+        vec![program.build().unwrap()],
+        deck,
+        deck,
+    )
+    .unwrap()
+}
+
+/// Synthetic attack using MICRO_RULES_REF. Both copies become public together,
+/// but the selected counting rule determines the size of the hit.
+#[test]
+fn joint_reveals_can_count_cards_or_elements_without_leaking_the_first_pick() {
+    use prizeline_core::CardFilter;
+    use prizeline_core::bytecode::DamageScale;
+    use prizeline_dsl::ProgramBuilder;
+
+    for (distinct, expected_damage) in [(false, 20), (true, 10)] {
+        let mut b = ProgramBuilder::new();
+        if distinct {
+            b.reveal_in_hand_count_elements(CardFilter::AnyCreature, 2);
+        } else {
+            b.reveal_in_hand(CardFilter::AnyCreature, 0, 2);
+        }
+        b.deal_scaled_damage(0, 10, DamageScale::LastCount, false);
+        let spec = scripted_attack(b, &[SPARKLING; 12]);
+        let mut s = Script::deal(&spec, 19).unwrap();
+        s.setup(SPARKLING, &[]).unwrap();
+        s.setup(SPARKLING, &[]).unwrap();
+        s.end_turn().unwrap();
+        let hand = s.hand(P1);
+        s.act(Action::Attack { attack_idx: 0 }).unwrap();
+        let mut skipped = s.st.snapshot();
+        skipped.apply_action(&spec, Action::Done).unwrap();
+        let pick = Action::ChooseCardDef { def_id: SPARKLING };
+        s.act(pick).unwrap();
+        assert_eq!(s.st.player_view(&spec, P0), skipped.player_view(&spec, P0));
+        s.act(pick).unwrap();
+        assert_eq!(s.st.player_view(&spec, P0).opp_revealed_hand, [SPARKLING; 2]);
+        assert_eq!(s.hand(P1), hand);
+        assert_eq!(damage(&s.st, &spec, active_slot(P0)), expected_damage);
+    }
+}
+
+/// Synthetic attack using MICRO_RULES_REF. The discard is visible even before
+/// the recovery, and resampling cannot change the choices or hide the result.
+#[test]
+fn discard_then_recover_keeps_the_public_group_across_resampling() {
+    let mut program = prizeline_dsl::ProgramBuilder::new();
+    program.discard_top_and_recover(3);
+    let deck = [[SPARKLING; 6], [VOLT_ENERGY; 6]].concat();
+    let spec = scripted_attack(program, &deck);
+    let mut s = Script::deal(&spec, 19).unwrap();
+    s.setup(SPARKLING, &[]).unwrap();
+    s.setup(SPARKLING, &[]).unwrap();
+    s.end_turn().unwrap();
+    s.act(Action::Attack { attack_idx: 0 }).unwrap();
+    let group = s.view(P0).opp_discard;
+    assert_eq!(group.len(), 3);
+    assert_eq!(group, s.view(P1).own_discard);
+    let actions = s.st.legal_actions(&spec);
+    for viewer in [P0, P1] {
+        for &seed in PERM_SEEDS {
+            let mut sampled = s.st.clone_with_permuted_hidden(&spec, viewer, seed);
+            assert_eq!(sampled.player_view(&spec, viewer), s.view(viewer));
+            assert_eq!(sampled.legal_actions(&spec).as_slice(), actions.as_slice());
+            sampled.apply_action(&spec, Action::ChooseCardDef { def_id: group[0] }).unwrap();
+            sampled.verify_invariants().unwrap();
+            let view = sampled.player_view(&spec, P0);
+            assert_eq!(view.opp_discard.len(), 2);
+            assert_eq!(view.opp_revealed_hand, [group[0]]);
+        }
+    }
+}
+
+/// Compendium 2002. Public declarations must survive a hidden-zone resample.
+#[test]
+fn declared_energy_stays_attached_and_public_until_the_hit() {
+    let mut program = prizeline_dsl::ProgramBuilder::new();
+    program.hit_with_energy_discard(20, 2, None, false);
+    let deck = [[SPARKLING; 6], [VOLT_ENERGY; 6]].concat();
+    let spec = scripted_attack(program, &deck);
+    let mut s = Script::deal(&spec, 19).unwrap();
+    s.setup(SPARKLING, &[]).unwrap();
+    s.setup(SPARKLING, &[]).unwrap();
+    let attach = Action::AttachEnergy { def_id: VOLT_ENERGY, slot: A0 };
+    s.act(attach).unwrap();
+    s.end_turn().unwrap();
+    s.end_turn().unwrap();
+    s.act(attach).unwrap();
+    s.act(Action::Attack { attack_idx: 0 }).unwrap();
+    let pick = Action::ChooseCardDef { def_id: VOLT_ENERGY };
+    s.act(pick).unwrap();
+    for viewer in [P0, P1] {
+        let view = s.view(viewer);
+        assert_eq!(view.group_selection, [VOLT_ENERGY]);
+        assert_eq!(view.group_rounds_left, None);
+        assert_eq!(view.remaining_energy_units, Some(1));
+        assert_eq!(view.board[active_slot(P0)].as_ref().unwrap().attached_energy, [VOLT_ENERGY; 2]);
+        assert_eq!(view.board[active_slot(P1)].as_ref().unwrap().damage, 0);
+        for &seed in PERM_SEEDS {
+            let mut sampled = s.st.clone_with_permuted_hidden(&spec, viewer, seed);
+            assert_eq!(sampled.player_view(&spec, viewer), view);
+            sampled.apply_action(&spec, pick).unwrap();
+            sampled.verify_invariants().unwrap();
+            assert_eq!(damage(&sampled, &spec, active_slot(P1)), 20);
+            let after = sampled.player_view(&spec, P0);
+            assert!(after.group_selection.is_empty());
+            assert_eq!(after.own_discard, [VOLT_ENERGY; 2]);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Harness: adjudication
 // ---------------------------------------------------------------------------

@@ -81,7 +81,7 @@ impl MatchState {
         let inc = frame.actor_incarnation;
         if inc == 0 {
             let s = frame.flags[0] as usize;
-            return self.board[s].is_occupied().then_some(s);
+            return self.board.get(s)?.is_occupied().then_some(s);
         }
         (0..self.board.len())
             .find(|&s| self.board[s].is_occupied() && self.board[s].incarnation == inc)
@@ -295,7 +295,7 @@ impl MatchState {
                 } => {
                     let src_seat = resolve_seat(actor, zone_owner);
                     let src_pile = pick_zone_pile(src_seat, src);
-                    if matches!(dest, PickDest::RevealInHand | PickDest::AttachAllToOneChosenSlot(_)) {
+                    if dest.is_group_selection() {
                         let rounds = max.min(self.piles[src_pile].len);
                         if src == PickZone::Deck { self.mark_deck_multiset_known(actor); }
                         if rounds == 0 || self.pick_dest_capacity(spec, actor, selected_slot, dest) == 0 {
@@ -1104,6 +1104,11 @@ impl MatchState {
                     }
                     self.advance_vm_pc();
                 }
+                Instr::HitWithEnergyDiscard { .. } => {
+                    if self.advance_energy_hit(spec, ins, None) {
+                        return;
+                    }
+                }
                 Instr::DiscardHostEnergyByUnits { min_units: units, .. }
                 | Instr::MoveHostEnergyUnitsToChosenBench { units } => {
                     let elem = match ins {
@@ -1412,24 +1417,28 @@ impl MatchState {
                     }
                     self.advance_vm_pc();
                 }
-                Instr::DiscardTopDeck { seat, count } | Instr::DiscardTopDeckCountMatching { seat, count, .. } => {
-                    let target = resolve_seat(actor, seat);
-                    let mut discarded = 0u8;
-                    for _ in 0..count {
-                        let Some(cid) = self.pop_pile_front(deck_pile(target)) else {
-                            break;
-                        };
-                        self.on_public_deck_pop_positional(spec, target, cid);
-                        self.push_discard(target, cid);
-                        self.top_frame_mut().unwrap().flags[3] |= VM_RECENT_DISCARD | if target != actor {VM_DISCARD_OPP} else {0};
-                        let matched = match ins {
-                            Instr::DiscardTopDeckCountMatching { filter, .. } =>
-                                spec.def_of(cid).matches_in(spec, filter, self.vm_source_species(spec)),
-                            _ => true,
-                        };
-                        discarded += u8::from(matched);
+                Instr::DiscardTopAndRecover { count } => {
+                    let (discarded, _) = self.discard_deck_top(spec, actor, count, None);
+                    self.top_frame_mut().unwrap().flags[2] = discarded;
+                    if discarded > 0 {
+                        self.prompt_vm(actor, PromptKind::VmChooseCardDef, 1);
+                        return;
                     }
-                    self.top_frame_mut().expect("vm frame").flags[2] = discarded;
+                    self.advance_vm_pc();
+                }
+                Instr::DiscardTopDeck { seat, count }
+                | Instr::DiscardTopDeckCountMatching { seat, count, .. } => {
+                    let target = resolve_seat(actor, seat);
+                    let filter = match ins {
+                        Instr::DiscardTopDeckCountMatching { filter, .. } => Some(filter),
+                        _ => None,
+                    };
+                    let (discarded, matched) = self.discard_deck_top(spec, target, count, filter);
+                    if discarded > 0 {
+                        self.top_frame_mut().unwrap().flags[3] |= VM_RECENT_DISCARD
+                            | if target != actor { VM_DISCARD_OPP } else { 0 };
+                    }
+                    self.top_frame_mut().unwrap().flags[2] = matched;
                     self.advance_vm_pc();
                 }
                 Instr::DiscardRandomHand { seat, count } => {

@@ -195,7 +195,10 @@ impl MatchState {
                     }
                 }
                 match hit.stage {
-                    1 => { self.advance_vm_pc(); self.run_vm_loop(spec); }
+                    1 => {
+                        self.finish_vm_hit(spec);
+                        self.run_vm_loop(spec);
+                    }
                     2 => self.resume_allocated_hits(spec),
                     _ => self.finish_legacy_hit(spec, seat, source, hit.flags[3], hit.flags[4]),
                 }

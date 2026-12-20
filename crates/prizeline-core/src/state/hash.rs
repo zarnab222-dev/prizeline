@@ -1,6 +1,7 @@
 //! Canonical state hashing (`MatchState::canonical_hash`) and its FNV hasher.
 
 use super::*;
+use crate::engine::ResumeTag;
 
 impl MatchState {
     /// Canonical 64-bit full-state hash over live logical fields only (never struct
@@ -141,7 +142,13 @@ impl MatchState {
             h.write_u16(f.pc);
             h.write_u16(f.actor_incarnation);
             h.write_u16(f.fuel);
-            let set=matches!(crate::engine::ResumeTag::from_u8(f.resume_tag),crate::engine::ResumeTag::EndTriggerSet|crate::engine::ResumeTag::EndDiscardSet|crate::engine::ResumeTag::PrivateSelection);
+            let set = matches!(
+                ResumeTag::from_u8(f.resume_tag),
+                ResumeTag::EndTriggerSet
+                    | ResumeTag::EndDiscardSet
+                    | ResumeTag::PrivateSelection
+                    | ResumeTag::AttackPayment
+            );
             if set {
                 let mut selected:Vec<_>=(0..self.header.card_count).map(CardId).filter(|&id|f.is_pending(id)).map(|c|{
                     let row=self.cards[usize::from(c.0)];

@@ -348,7 +348,7 @@ fn m7a_admission_opcodes_53_to_59_and_validation() {
     ids.sort_unstable();
     ids.dedup();
     assert_eq!(ids, (53..60).collect::<Vec<u8>>());
-    assert_eq!(Instr::OPCODE_COUNT, 101);
+    assert_eq!(Instr::OPCODE_COUNT, 103);
     assert!(try_expansion_spec(new_ops.to_vec()).is_ok());
 
     for bad in [
@@ -394,6 +394,9 @@ fn m7a_admission_opcodes_53_to_59_and_validation() {
             heal_amount: 0,
         },
         Instr::DiscardTopDeck { seat: RelSeat::Actor, count: 0 },
+        Instr::DiscardTopAndRecover { count: 0 },
+        Instr::HitWithEnergyDiscard { damage: 0, units: 1, element: None, choose_target: true },
+        Instr::HitWithEnergyDiscard { damage: 10, units: 0, element: None, choose_target: false },
         Instr::DiscardRandomHand { seat: RelSeat::Opponent, count: 0 },
         Instr::MultiplyOppCounters { min_targets: 0, max_targets: 0, multiplier: 2 },
         Instr::MultiplyOppCounters { min_targets: 0, max_targets: 2, multiplier: 1 },

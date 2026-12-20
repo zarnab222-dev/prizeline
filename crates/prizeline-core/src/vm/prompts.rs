@@ -47,6 +47,17 @@ impl MatchState {
         debug_assert_eq!(self.chooser(), chooser);
 
         match (prompt, ins) {
+            (PromptKind::VmChooseCardDef, Instr::DiscardTopAndRecover { .. }) => {
+                let Action::ChooseCardDef { def_id } = action else { unreachable!() };
+                let card = self.recent_discards(actor, frame_copy.flags[2])
+                    .find(|&c| spec.def_id_of(c) == def_id)
+                    .expect("legal selection from the public discard");
+                self.remove_from_pile(discard_pile(actor), card);
+                self.push_pile_back(hand_pile(actor), card, Zone::Hand, REVEAL_PUBLIC | reveal_bit_for(actor));
+                self.record_public_event(PUB_EVENT_SEARCH_REVEAL, actor, def_id);
+                self.top_frame_mut().unwrap().flags[2] = 1;
+                self.run_next_vm_instruction(spec);
+            }
             (PromptKind::VmChooseCardDef, Instr::RevealTopToBench {seat,max,..}) => {
                 let owner=resolve_seat(actor,seat);
                 if let Action::ChooseCardDef {def_id}=action {
@@ -59,7 +70,7 @@ impl MatchState {
                 }
                 self.finish_revealed_bench(owner);
             }
-            (PromptKind::VmChooseCardDef, Instr::PickFromZone { src, dest: dest @ (PickDest::RevealInHand | PickDest::AttachAllToOneChosenSlot(_)), .. }) => {
+            (PromptKind::VmChooseCardDef, Instr::PickFromZone { src, dest, .. }) if dest.is_group_selection() => {
                 self.commit_group_pick(spec, actor, src, action);
                 if self.top_frame().unwrap().flags[5] == frame_copy.flags[6] {
                     self.finish_group_selection(spec, actor, src, dest);
@@ -304,6 +315,11 @@ impl MatchState {
                 let Action::ChooseSlot { slot } = action else { unreachable!() };
                 self.top_frame_mut().expect("vm frame").flags[5] = slot;
                 self.prompt_vm(actor, PromptKind::VmChooseCardDef, 2);
+            }
+            (PromptKind::VmChooseCardDef | PromptKind::VmChooseSlot, Instr::HitWithEnergyDiscard { .. }) => {
+                if !self.advance_energy_hit(spec, ins, Some(action)) {
+                    self.run_vm_loop(spec);
+                }
             }
             (PromptKind::VmChooseCardDef, Instr::DiscardHostEnergyByUnits { .. } | Instr::MoveHostEnergyUnitsToChosenBench { .. }) => {
                 let (elem, to_deck) = match ins {

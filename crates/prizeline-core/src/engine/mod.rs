@@ -79,6 +79,7 @@ pub(crate) enum ResumeTag {
     AfterEndEffect = 24,
     PrivateSelection = 25,
     TriggerOrder = 26,
+    AttackPayment = 27,
 }
 
 impl ResumeTag {
@@ -110,6 +111,7 @@ impl ResumeTag {
             24 => Self::AfterEndEffect,
             25 => Self::PrivateSelection,
             26 => Self::TriggerOrder,
+            27 => Self::AttackPayment,
             _ => Self::None,
         }
     }

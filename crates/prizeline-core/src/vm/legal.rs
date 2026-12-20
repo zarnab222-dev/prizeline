@@ -29,6 +29,14 @@ impl MatchState {
         debug_assert_eq!(self.chooser(), chooser);
 
         match (prompt, ins) {
+            (PromptKind::VmChooseCardDef, Instr::DiscardTopAndRecover { .. }) => {
+                for card in self.recent_discards(actor, frame.flags[2]) {
+                    let action = Action::ChooseCardDef { def_id: spec.def_id_of(card) };
+                    if !list.as_slice().contains(&action) {
+                        list.push(action);
+                    }
+                }
+            }
             (PromptKind::VmChooseCardDef, Instr::RevealTopToBench { seat, filter, .. }) => {
                 let owner = resolve_seat(actor, seat);
                 self.collect_pile_choices(spec, reveal_pile(owner), list, |def| {
@@ -38,7 +46,7 @@ impl MatchState {
                 });
                 list.push(Action::Done);
             }
-            (PromptKind::VmChooseCardDef, Instr::PickFromZone { src, filter, min, distinct_elements, dest: dest @ (PickDest::RevealInHand | PickDest::AttachAllToOneChosenSlot(_)), .. }) => {
+            (PromptKind::VmChooseCardDef, Instr::PickFromZone { src, filter, min, distinct_elements, dest, .. }) if dest.is_group_selection() => {
                 self.group_selection_actions(spec, src, filter, min, distinct_elements, dest, list);
             }
             (PromptKind::VmChooseSlot, Instr::PickFromZone {dest: PickDest::AttachAllToOneChosenSlot(filter), ..}) => {
@@ -183,6 +191,9 @@ impl MatchState {
                         list.push(Action::ChooseSlot { slot: s as u8 });
                     }
                 }
+            }
+            (PromptKind::VmChooseCardDef, Instr::HitWithEnergyDiscard { element, .. }) => {
+                self.payment_actions(spec, element, list);
             }
             (PromptKind::VmChooseCardDef, Instr::DiscardHostEnergyByUnits { .. } | Instr::MoveHostEnergyUnitsToChosenBench { .. }) => {
                 let elem = match ins {
@@ -382,7 +393,9 @@ impl MatchState {
             }
             (
                 PromptKind::VmChooseSlot,
-                Instr::BenchSnipeDamage { .. } | Instr::PlaceCountersOnChosenOppSlot { .. },
+                Instr::BenchSnipeDamage { .. }
+                | Instr::HitWithEnergyDiscard { choose_target: true, .. }
+                | Instr::PlaceCountersOnChosenOppSlot { .. },
             ) => {
                 let opp = actor.opponent();
                 for s in seat_slot_range(opp) {

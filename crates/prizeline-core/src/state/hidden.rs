@@ -308,7 +308,7 @@ impl MatchState {
             crate::Instr::PickFromZone {
                 zone_owner: crate::RelSeat::Actor,
                 src: crate::PickZone::Hand,
-                dest: crate::PickDest::RevealInHand,
+                dest: crate::PickDest::RevealInHand | crate::PickDest::RevealInHandCountElements,
                 ..
             } => min,
             crate::Instr::PickFromZone {
