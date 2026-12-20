@@ -1,7 +1,7 @@
 //! Authoring helpers used by more than one set module: registry entry constructors for
 //! `define_set!` declarations, `CardDraft` starting points, and shared effect pieces.
 
-use crate::author::{AbilityDraft, CardDraft, prog};
+use crate::author::{AbilityDraft, AttackDraft, CardDraft, attack, prog};
 use crate::traits::{TRAIT_MEGA, TRAIT_TERA};
 use crate::{CardProvenance, CardVerificationStatus, StandardCardEntry, card_ref, verified};
 use prizeline_core::RelSeat::{Actor, Opponent};
@@ -311,9 +311,40 @@ pub(super) const BASIC_LIGHTNING: CardFilter = CardFilter::BasicEnergyOfElement(
 /// ends after the next opposing turn.
 pub(super) const DURING_OPP_NEXT_TURN: u8 = 2;
 
-/// Opposing Active ex filter. Every Rule Box creature in the 2026-02 Standard pool is an ex
-/// (enforced by `every_rule_box_creature_in_the_pool_is_an_ex`), so `RuleBox` is exact.
+/// Every Rule Box creature in this pool is an ex, and conversely.
+/// Enforced by `every_rule_box_creature_in_the_pool_is_an_ex_and_none_is_a_v`.
 pub(super) const EX: BoardFilter = BoardFilter::RuleBox;
+
+pub(super) fn ex_bonus_attack(
+    cost: EnergyCost,
+    base: u16,
+    bonus: u16,
+) -> Result<AttackDraft, BuildError> {
+    attack(cost, base, |b| {
+        b.if_else(
+            Condition::ActiveMatches { seat: Opponent, filter: EX },
+            |b| {
+                b.deal_active_damage(base + bonus);
+            },
+            |b| {
+                b.deal_active_damage(base);
+            },
+        );
+    })
+}
+
+/// A fixed hit with a mandatory discard. The Energy choices precede any
+/// damage-prevention flip, but the cards stay attached through damage (Compendium 2002).
+pub(super) fn energy_discard_attack(
+    cost: EnergyCost,
+    damage: u16,
+    units: u8,
+    element: Option<Element>,
+) -> Result<AttackDraft, BuildError> {
+    attack(cost, damage, |b| {
+        b.hit_with_energy_discard(damage, units, element, false);
+    })
+}
 
 /// "During your next turn": expires at the start of the actor's turn after next.
 pub(super) const UNTIL_END_OF_NEXT_OWN_TURN: u8 = 3;

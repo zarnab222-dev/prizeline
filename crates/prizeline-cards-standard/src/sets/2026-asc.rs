@@ -80,7 +80,7 @@ define_set! {
         })?]);
 
     "16" basic("Budew", Grass, 30).cats(&[ActiveAttackDamage, PlayRestrictionLock])
-        .draft("Zero-energy attack applying next-turn opponent Item lock"),
+        .verified("The free attack deals 10 and blocks opposing Item plays from hand for the next turn."),
         reprints [("PRE", "4"), ("ASC", "221")]
     => creature(Fire, 0).attacks(vec![attack(EnergyCost::FREE, 10, |b| {
         b.deal_active_damage(10)
@@ -108,13 +108,12 @@ define_set! {
 
     "22" stage2("Mega Charizard Y ex", Fire, 360).mega_ex()
         .cats(&[ActiveAttackDamage, BenchSnipeDamage, EnergyRemoval])
-        .verified("Mega Evolution ex (three Prizes). Two Fire plus one more: pay three Energy units off the attacker, then hit any single opposing creature for 280; Weakness and Resistance only count against the Active."),
+        .verified_src("limitless:ASC/22; https://compendium.pokegym.net/ruling/2002/", "Hit one opposing creature for 280, applying Weakness and Resistance only to the Active. Three Energy units leave the attacker after damage."),
         reprints [("ASC", "294")]
     => creature(Element::Water, 1)
         .evolves("Charmeleon")
-        .attacks(vec![attack(EnergyCost::single(Fire, 2, 1), 280, |b| {
-            b.bench_snipe_filtered(280, BoardFilter::Any, false, 1)
-                .discard_host_energy_by_units(3);
+        .attacks(vec![attack(EnergyCost::single(Fire, 2, 1), 0, |b| {
+            b.hit_with_energy_discard(280, 3, None, true);
         })?]);
 
     "23" basic("Ethan's Slugma", Fire, 80).traits(TRAIT_ETHAN).cats(&[ActiveAttackDamage])
@@ -179,9 +178,7 @@ define_set! {
 
     "34" basic("Salandit", Fire, 70).cats(&[ActiveAttackDamage, EnergyRemoval])
         .verified("Basic Fire, 70 HP, weak Water, retreat 1. One Fire deals 30 and discards one Energy unit from the attacker.")
-    => creature(Water, 1).attacks(vec![attack(EnergyCost::single(Fire, 1, 0), 30, |b| {
-        b.deal_active_damage(30).discard_host_energy_by_units(1);
-    })?]);
+    => creature(Water, 1).attacks(vec![energy_discard_attack(EnergyCost::single(Fire, 1, 0), 30, 1, None)?]);
 
     "36" basic("Scorbunny", Fire, 70).cats(&[CoinFlipChance, ActiveAttackDamage])
         .verified("Basic Fire, 70 HP, weak Water, retreat 1. One Colorless deals 10 to the opposing Active, or 20 on heads. Equivalent printing: https://limitlesstcg.com/cards/ASC/225."),
@@ -205,7 +202,7 @@ define_set! {
             b.deal_active_damage(280)
                 .apply_host_lock(HostLockKind::CantUseAttackSlot, UNTIL_END_OF_NEXT_OWN_TURN);
         })?,
-        attack(EnergyCost::triple(Fire, 1, Fighting, 1, Darkness, 1, 0), 180, |b| {
+        attack(EnergyCost::triple(Fire, 1, Fighting, 1, Darkness, 1, 0), 0, |b| {
             b.bench_snipe_damage(180);
         })?,
     ]);
@@ -438,10 +435,7 @@ define_set! {
         attack(EnergyCost::single(Lightning, 1, 0), 20, |b| {
             flip_damage(b, 70, 20);
         })?,
-        attack(EnergyCost::single(Lightning, 2, 1), 150, |b| {
-            b.deal_active_damage(150)
-                .discard_host_element_energy_by_units(1, Lightning);
-        })?,
+        energy_discard_attack(EnergyCost::single(Lightning, 2, 1), 150, 1, Some(Lightning))?,
     ]);
 
     "58" basic("Voltorb ex", Lightning, 170).ex()
@@ -609,17 +603,7 @@ define_set! {
         .verified("Basic Lightning Tera ex (two Prizes), 220 HP, Fighting weakness, retreat 1; Tera shields it from attack damage while Benched. One Lightning deals 40. Two Lightning plus Colorless deal 120, or 240 when the opposing Active is a Rule Box creature (Pokémon ex).")
     => creature(Fighting, 1).attacks(vec![
         plain_attack(EnergyCost::single(Lightning, 1, 0), 40)?,
-        attack(EnergyCost::single(Lightning, 2, 1), 120, |b| {
-            b.if_else(
-                Condition::OppActiveHasRuleBox,
-                |b| {
-                    b.deal_active_damage(240);
-                },
-                |b| {
-                    b.deal_active_damage(120);
-                },
-            );
-        })?,
+        ex_bonus_attack(EnergyCost::single(Lightning, 2, 1), 120, 120)?,
     ]);
 
     "74" basic("Clefairy", Psychic, 60).cats(&[ActiveAttackDamage])
@@ -1013,7 +997,7 @@ define_set! {
     => creature(Grass, 4)
         .evolves("Carkol")
         .attacks(vec![
-            attack(EnergyCost::single(Fighting, 1, 0), 140, |b| {
+            attack(EnergyCost::single(Fighting, 1, 0), 0, |b| {
                 b.when(
                     discarded(CardFilter::BasicEnergyOfElement(Fighting), 10),
                     |b| {
@@ -1021,9 +1005,7 @@ define_set! {
                     },
                 );
             })?,
-            attack(EnergyCost::single(Fighting, 1, 3), 220, |b| {
-                b.deal_active_damage(220).discard_host_energy_by_units(3);
-            })?,
+            energy_discard_attack(EnergyCost::single(Fighting, 1, 3), 220, 3, None)?,
         ]);
 
     "121" basic("Koraidon ex", Fighting, 230).ex().tera()
@@ -1119,10 +1101,7 @@ define_set! {
         attack(EnergyCost::single(Darkness, 1, 1), 0, |b| {
             b.deal_scaled_damage(0, 70, DamageScale::OppActiveDamageCounters, false);
         })?,
-        attack(EnergyCost::single(Darkness, 1, 2), 160, |b| {
-            b.deal_active_damage(160)
-                .move_host_energy(1, 1, CardFilter::AnyEnergy, false, false);
-        })?,
+        energy_discard_attack(EnergyCost::single(Darkness, 1, 2), 160, 1, None)?,
     ]);
 
     "134" basic("Scraggy", Darkness, 80)
@@ -1134,7 +1113,7 @@ define_set! {
 
     "135" stage1("Mega Scrafty ex", Darkness, 330).mega_ex()
         .cats(&[ReactiveTrigger, PlaceDamageCounters, ActiveAttackDamage])
-        .verified("Stage 1 Darkness Mega Evolution ex from Scraggy (3 Prizes, Rule Box, Mega trait), 330 HP, weak Grass, retreat 2. Ability: whenever this creature is Active and takes damage from an opposing attack (even if Knocked Out), place 5 damage counters on the attacking creature. Two Darkness plus Colorless deal 160, discard a random card from the opponent's hand, and discard the top card of the opponent's deck. Equivalent printings: https://limitlesstcg.com/cards/ASC/270, https://limitlesstcg.com/cards/ASC/285."),
+        .verified("Stage 1 Darkness Mega Evolution ex from Scraggy (3 Prizes, Rule Box, Mega trait), 330 HP, weak Grass, retreat 2. When an opposing attack damages this Active, the attacker receives five counters, including on a lethal hit. Two Darkness plus Colorless deal 160. The opponent loses one random hand card and then the first card of their deck. Equivalent printings: https://limitlesstcg.com/cards/ASC/270, https://limitlesstcg.com/cards/ASC/285."),
         reprints [("ASC", "270"), ("ASC", "285")]
     => creature(Grass, 2)
         .evolves("Scraggy")
@@ -1161,7 +1140,7 @@ define_set! {
         .resist(Fighting)
         .evolves("Vullaby")
         .attacks(vec![
-            attack(cost_c(2), 50, |b| {
+            attack(cost_c(2), 0, |b| {
                 b.bench_snipe_damage(50);
             })?,
             attack(EnergyCost::single(Darkness, 1, 2), 160, |b| {
@@ -1183,14 +1162,14 @@ define_set! {
     ]);
 
     "142" basic("Fezandipiti ex", Darkness, 210).ex().cats(&[DrawCards, BenchSnipeDamage])
-        .draft("Last-turn-KO gated named-group draw 3 + 100 snipe to any opp slot"),
+        .verified("After a friendly Knock Out during the preceding opposing turn, one copy may draw three cards. The attack hits one opposing creature for 100, applying Weakness and Resistance only to the Active."),
         reprints [("SFA", "38"), ("ASC", "288")]
     => creature(Fighting, 1)
         .ability(ability(Some(0), true, |b| {
             b.precondition(Condition::DeckNonEmpty(Actor))
                 .draw(Actor, 3);
         })?)
-        .attacks(vec![attack(cost_c(3), 100, |b| {
+        .attacks(vec![attack(cost_c(3), 0, |b| {
             b.bench_snipe_damage(100);
         })?]);
 
@@ -1289,17 +1268,11 @@ define_set! {
             b.precondition(Condition::HasBenchCreature(Actor))
                 .switch_active(Actor);
         })?)
-        .attacks(vec![attack(
-            EnergyCost::dual(Water, 1, Lightning, 2, 0),
-            330,
-            |b| {
-                b.deal_active_damage(330).discard_host_energy_by_units(2);
-            },
-        )?]);
+        .attacks(vec![energy_discard_attack(EnergyCost::dual(Water, 1, Lightning, 2, 0), 330, 2, None)?]);
 
     "153" basic("Rayquaza", Dragon, 120)
         .cats(&[ActiveAttackDamage])
-        .verified("Basic Dragon, 120 HP, no Weakness or Resistance, retreat 1. Lightning plus Colorless deals 20, or 110 if this creature moved from its owner's Bench to the Active Spot this turn. Fire plus Lightning plus Colorless deals 130.")
+        .verified("Basic Dragon, 120 HP, no Weakness or Resistance, retreat 1. Lightning plus Colorless deals 20, rising to 110 if this attacker became Active from the Bench during the current turn. Fire plus Lightning plus Colorless deals 130.")
     => no_weakness(1).attacks(vec![
         attack(EnergyCost::single(Lightning, 1, 1), 20, |b| {
             b.if_else(

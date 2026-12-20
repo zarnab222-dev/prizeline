@@ -21,7 +21,9 @@ fn c30_2_alolan_exeggutor_scale_up_and_mega_drain() {
 
     let six_grass = ["Grass Energy"; 6];
     let mut g6 = Position::vs(
-        pmon("30C 2", &six_grass).under_card(printed("30C 1")).dmg(80),
+        pmon("30C 2", &six_grass)
+            .under_card(printed("30C 1"))
+            .dmg(80),
         mon("Mew ex", &[]),
     )
     .game();
@@ -34,21 +36,14 @@ fn c30_2_alolan_exeggutor_scale_up_and_mega_drain() {
 
 #[test]
 fn c30_3_volbeat_luring_glow_and_bug_buzz() {
-    let mut pos = Position::vs(
-        pmon("30C 3", &["Grass Energy"; 3]),
-        mon("Mew ex", &[]),
-    );
+    let mut pos = Position::vs(pmon("30C 3", &["Grass Energy"; 3]), mon("Mew ex", &[]));
     pos.board[OPP_BENCH] = pmon("30C 1", &[]);
     let mut g = pos.game();
     g.act(ATTACK_0);
     g.act(target(OPP_BENCH));
     assert_eq!(g.slot_def(OPP), Some(pid("30C", "1")));
 
-    let mut g2 = Position::vs(
-        pmon("30C 3", &["Grass Energy"; 3]),
-        mon("Mew ex", &[]),
-    )
-    .game();
+    let mut g2 = Position::vs(pmon("30C 3", &["Grass Energy"; 3]), mon("Mew ex", &[])).game();
     g2.act(ATTACK_1);
     assert_eq!(g2.damage(OPP), 90);
 }
@@ -237,7 +232,10 @@ fn c30_14_reshiram_laser_flame_bonus_with_lightning() {
     assert_eq!(g_base.damage(OPP), 80);
 
     let mut g_boost = Position::vs(
-        pmon("30C 14", &["Fire Energy", "Fire Energy", "Lightning Energy"]),
+        pmon(
+            "30C 14",
+            &["Fire Energy", "Fire Energy", "Lightning Energy"],
+        ),
         pmon("30C 64", &[]),
     )
     .game();
@@ -269,11 +267,7 @@ fn c30_17_lapras_ferry_across_and_ice_beam() {
     assert!(g.hand().contains(&id("Boss's Orders")));
     assert!(g.revealed().contains(&id("Boss's Orders")));
 
-    let mut g2 = Position::vs(
-        pmon("30C 17", &["Water Energy"; 3]),
-        mon("Mew ex", &[]),
-    )
-    .game();
+    let mut g2 = Position::vs(pmon("30C 17", &["Water Energy"; 3]), mon("Mew ex", &[])).game();
     g2.act(ATTACK_1);
     g2.flip(true);
     assert_eq!(g2.damage(OPP), 80);
@@ -309,7 +303,12 @@ fn c30_19_kyogre_hydro_pump_scales_with_water_energy() {
     let mut g = Position::vs(
         pmon(
             "30C 19",
-            &["Water Energy", "Water Energy", "Psychic Energy", "Psychic Energy"],
+            &[
+                "Water Energy",
+                "Water Energy",
+                "Psychic Energy",
+                "Psychic Energy",
+            ],
         ),
         mon("Mew ex", &[]),
     )
@@ -320,10 +319,7 @@ fn c30_19_kyogre_hydro_pump_scales_with_water_energy() {
 
 #[test]
 fn c30_20_palkia_wormhole_switches_self_then_opp_chooses() {
-    let mut pos = Position::vs(
-        pmon("30C 20", &["Water Energy"; 3]),
-        mon("Mew ex", &[]),
-    );
+    let mut pos = Position::vs(pmon("30C 20", &["Water Energy"; 3]), mon("Mew ex", &[]));
     pos.board[OWN_BENCH] = pmon("30C 1", &[]);
     pos.board[OPP_BENCH] = pmon("30C 3", &[]);
     pos.board[OPP_BENCH + 1] = pmon("30C 5", &[]);
@@ -358,7 +354,10 @@ fn c30_23_thunder_shock_paralyzes_only_on_heads() {
 #[test]
 fn c30_24_volt_tackle_deals_80_and_30_self_recoil() {
     let mut g = Position::vs(
-        pmon("30C 24", &["Lightning Energy", "Psychic Energy", "Psychic Energy"]),
+        pmon(
+            "30C 24",
+            &["Lightning Energy", "Psychic Energy", "Psychic Energy"],
+        ),
         mon("Iron Leaves ex", &[]),
     )
     .game();
@@ -432,11 +431,19 @@ fn c30_29_find_a_friend_searches_reveals_and_shuffles() {
 
 #[test]
 fn c30_30_31_35_41_plain_attacks_match_printed_damage() {
-    let mut g30 = Position::vs(pmon("30C 30", &["Lightning Energy"]), mon("Iron Leaves ex", &[])).game();
+    let mut g30 = Position::vs(
+        pmon("30C 30", &["Lightning Energy"]),
+        mon("Iron Leaves ex", &[]),
+    )
+    .game();
     g30.act(ATTACK_0);
     assert_eq!(g30.damage(OPP), 30);
 
-    let mut g31 = Position::vs(pmon("30C 31", &["Psychic Energy"]), mon("Iron Leaves ex", &[])).game();
+    let mut g31 = Position::vs(
+        pmon("30C 31", &["Psychic Energy"]),
+        mon("Iron Leaves ex", &[]),
+    )
+    .game();
     g31.act(ATTACK_0);
     assert_eq!(g31.damage(OPP), 10);
 
@@ -449,7 +456,10 @@ fn c30_30_31_35_41_plain_attacks_match_printed_damage() {
     assert_eq!(g35.damage(OPP), 30);
 
     let mut g41 = Position::vs(
-        pmon("30C 41", &["Lightning Energy", "Psychic Energy", "Psychic Energy"]),
+        pmon(
+            "30C 41",
+            &["Lightning Energy", "Psychic Energy", "Psychic Energy"],
+        ),
         mon("Iron Leaves ex", &[]),
     )
     .game();
@@ -508,7 +518,10 @@ fn c30_33_keep_hidden_blocks_bench_attack_damage_and_active_attack_works() {
 #[test]
 fn c30_34_pika_chain_scales_with_own_pikachu_in_play() {
     let mut pos = Position::vs(
-        pmon("30C 34", &["Lightning Energy", "Lightning Energy", "Lightning Energy"]),
+        pmon(
+            "30C 34",
+            &["Lightning Energy", "Lightning Energy", "Lightning Energy"],
+        ),
         mon("Iron Leaves ex", &[]),
     );
     pos.board[OWN_BENCH] = pmon("30C 30", &[]);
@@ -556,10 +569,7 @@ fn c30_37_energized_tail_and_pika_punch() {
 
 #[test]
 fn c30_38_targeted_spark_applies_wr_only_on_active() {
-    let mut pos = Position::vs(
-        pmon("30C 38", &["Lightning Energy"]),
-        mon("Froakie", &[]),
-    );
+    let mut pos = Position::vs(pmon("30C 38", &["Lightning Energy"]), mon("Froakie", &[]));
     pos.board[OPP_BENCH] = mon("Froakie", &[]);
     let mut g = pos.game();
     let mut active_hit = g.fork();
@@ -661,11 +671,7 @@ fn c30_46_pikachu_clears_special_conditions() {
 
 #[test]
 fn c30_47_pikachu_play_rough_coin_flip() {
-    let mut heads = Position::vs(
-        pmon("30C 47", &["Lightning Energy"]),
-        pmon("30C 50", &[]),
-    )
-    .game();
+    let mut heads = Position::vs(pmon("30C 47", &["Lightning Energy"]), pmon("30C 50", &[])).game();
     let mut tails = heads.fork();
     heads.act(ATTACK_0);
     heads.flip(true);
@@ -678,10 +684,7 @@ fn c30_47_pikachu_play_rough_coin_flip() {
 
 #[test]
 fn c30_48_pikachu_store_up_recovers_up_to_two_basic_energy() {
-    let mut pos = Position::vs(
-        pmon("30C 48", &["Lightning Energy"]),
-        pmon("30C 50", &[]),
-    );
+    let mut pos = Position::vs(pmon("30C 48", &["Lightning Energy"]), pmon("30C 50", &[]));
     pos.discard[0] = cards(&["Lightning Energy", "Water Energy", "Psychic Energy"]);
     let mut g = pos.game();
     g.act(ATTACK_0);
@@ -691,11 +694,7 @@ fn c30_48_pikachu_store_up_recovers_up_to_two_basic_energy() {
     assert_eq!(g.discard(), [id("Psychic Energy")]);
 
     // Empty discard does nothing cleanly.
-    let mut empty = Position::vs(
-        pmon("30C 48", &["Lightning Energy"]),
-        pmon("30C 50", &[]),
-    )
-    .game();
+    let mut empty = Position::vs(pmon("30C 48", &["Lightning Energy"]), pmon("30C 50", &[])).game();
     empty.act(ATTACK_0);
     assert!(empty.hand().is_empty());
     assert_eq!(empty.view().active_seat, Seat::P1);
@@ -704,7 +703,10 @@ fn c30_48_pikachu_store_up_recovers_up_to_two_basic_energy() {
 #[test]
 fn c30_49_pikachu_fighting_lightning_bonus_only_vs_ex() {
     let mut vs_basic = Position::vs(
-        pmon("30C 49", &["Lightning Energy", "Water Energy", "Water Energy"]),
+        pmon(
+            "30C 49",
+            &["Lightning Energy", "Water Energy", "Water Energy"],
+        ),
         pmon("30C 50", &[]),
     )
     .game();
@@ -712,7 +714,10 @@ fn c30_49_pikachu_fighting_lightning_bonus_only_vs_ex() {
     assert_eq!(vs_basic.damage(OPP), 20);
 
     let mut vs_ex = Position::vs(
-        pmon("30C 49", &["Lightning Energy", "Water Energy", "Water Energy"]),
+        pmon(
+            "30C 49",
+            &["Lightning Energy", "Water Energy", "Water Energy"],
+        ),
         pmon("30C 53", &[]),
     )
     .game();
@@ -722,25 +727,25 @@ fn c30_49_pikachu_fighting_lightning_bonus_only_vs_ex() {
 
 #[test]
 fn c30_51_pikachu_lightning_crash_discards_only_lightning_providers_and_snipes() {
-    let energy = [
+    // PBL/84 still modifies damage when it will be discarded (Compendium 2002).
+    // Both defenders are weak to Lightning. Only the Active gets the bonus and Weakness.
+    let providers = [
         "Lightning Energy",
-        "Lightning Energy",
+        "Voltaic Lightning Energy",
         "Legacy Energy",
-        "Water Energy",
     ];
-    let mut pos = Position::vs(pmon("30C 51", &energy), pmon("30C 50", &[]));
-    pos.board[OPP_BENCH] = pmon("DRI 51", &[]); // 120 HP Water, weak Lightning
-    let mut g = pos.game();
-    g.act(ATTACK_0);
-    assert_eq!(g.energy(0), [id("Water Energy")]);
-    assert_eq!(
-        sorted(g.discard()),
-        ids(&["Lightning Energy", "Lightning Energy", "Legacy Energy"])
-    );
-    // Benched Lightning-weak Team Rocket's Articuno takes flat 90 (no Weakness on Bench).
-    g.act(target(OPP_BENCH));
-    assert_eq!(g.damage(OPP_BENCH), 90);
-    assert_eq!(g.damage(OPP), 0);
+    let energy = [providers.as_slice(), &["Water Energy"]].concat();
+    let mut pos = Position::vs(pmon("30C 51", &energy), pmon("DLR 84", &[]));
+    pos.board[OPP_BENCH] = pmon("DRI 51", &[]);
+    for (slot, active, bench) in [(OPP, 220, 0), (OPP_BENCH, 0, 90)] {
+        let mut g = pos.game();
+        g.act(ATTACK_0);
+        assert_eq!(g.energy(0).len(), 4);
+        g.act(target(slot));
+        assert_eq!((g.damage(OPP), g.damage(OPP_BENCH)), (active, bench));
+        assert_eq!(g.energy(0), [id("Water Energy")]);
+        assert_eq!(sorted(g.discard()), ids(&providers));
+    }
 }
 
 #[test]
@@ -756,10 +761,7 @@ fn c30_52_pikachu_angry_bolt_scales_with_self_counters() {
 
 #[test]
 fn c30_53_pikachu_ex_parade_and_thunderbolt() {
-    let mut pos = Position::vs(
-        pmon("30C 53", &["Lightning Energy"]),
-        pmon("30C 50", &[]),
-    );
+    let mut pos = Position::vs(pmon("30C 53", &["Lightning Energy"]), pmon("30C 50", &[]));
     pos.deck[0] = cards(&["Passimian", "Passimian", "Water Energy"]);
     let mut g = pos.game();
     g.act(ATTACK_0);
@@ -771,10 +773,7 @@ fn c30_53_pikachu_ex_parade_and_thunderbolt() {
     assert_eq!(g.slot_def(OWN_BENCH + 1), Some(id("Passimian")));
 
     // Full bench skips search and shuffle.
-    let mut full = Position::vs(
-        pmon("30C 53", &["Lightning Energy"]),
-        pmon("30C 50", &[]),
-    );
+    let mut full = Position::vs(pmon("30C 53", &["Lightning Energy"]), pmon("30C 50", &[]));
     full.board[1] = mon("Passimian", &[]);
     full.board[2] = mon("Moltres", &[]);
     full.board[3] = mon("Shaymin", &[]);
@@ -801,10 +800,7 @@ fn c30_53_pikachu_ex_parade_and_thunderbolt() {
 
 #[test]
 fn c30_54_pikachu_ex_zip_zap_and_thunder_recoil() {
-    let mut pos = Position::vs(
-        pmon("30C 54", &["Lightning Energy"]),
-        pmon("30C 64", &[]),
-    );
+    let mut pos = Position::vs(pmon("30C 54", &["Lightning Energy"]), pmon("30C 64", &[]));
     pos.board[OWN_BENCH] = pmon("30C 45", &[]);
     pos.hand[0] = cards(&["Lightning Energy", "Water Energy", "Legacy Energy"]);
     let mut g = pos.game();
@@ -896,12 +892,12 @@ fn c30_57_zeraora_rapid_draw_and_electrobullet() {
 #[test]
 fn c30_59_60_toxtricity_evolves_from_toxel_and_cant_attack_next_turn() {
     assert_eq!(
-        c30_45_68_def_of_printing("30C", "59").evolves_from_species,
-        Some(c30_45_68_def_of_printing("30C", "58").species_id)
+        def_of_printing("30C", "59").evolves_from_species,
+        Some(def_of_printing("30C", "58").species_id)
     );
     assert_eq!(
-        c30_45_68_def_of_printing("30C", "60").evolves_from_species,
-        Some(c30_45_68_def_of_printing("30C", "58").species_id)
+        def_of_printing("30C", "60").evolves_from_species,
+        Some(def_of_printing("30C", "58").species_id)
     );
 
     let mut g = Position::vs(
@@ -922,14 +918,17 @@ fn c30_59_60_toxtricity_evolves_from_toxel_and_cant_attack_next_turn() {
 }
 
 #[test]
-fn c30_61_morpeko_select_a_snack_discards_rest_and_reveals_pick() {
-    let mut pos = Position::vs(
-        pmon("30C 61", &["Water Energy"]),
-        pmon("30C 50", &[]),
-    );
+fn c30_61_morpeko_discards_publicly_then_recovers_only_from_that_group() {
+    let mut pos = Position::vs(pmon("30C 61", &["Water Energy"]), pmon("30C 50", &[]));
     pos.deck[0] = cards(&["Fire Energy", "Water Energy", "Metal Energy"]);
+    pos.discard[0] = cards(&["Grass Energy"]);
     let mut g = pos.game();
     g.act(ATTACK_0);
+    assert_eq!(
+        sorted(g.opp_view().opp_discard),
+        ids(&["Grass Energy", "Fire Energy", "Metal Energy", "Water Energy"])
+    );
+    assert!(!g.legal(Action::Done));
     assert_eq!(
         g.choices(),
         ids(&["Fire Energy", "Metal Energy", "Water Energy"])
@@ -937,7 +936,10 @@ fn c30_61_morpeko_select_a_snack_discards_rest_and_reveals_pick() {
     g.act(choose("Metal Energy"));
     assert_eq!(g.hand(), [id("Metal Energy")]);
     assert_eq!(g.revealed(), [id("Metal Energy")]);
-    assert_eq!(sorted(g.discard()), ids(&["Fire Energy", "Water Energy"]));
+    assert_eq!(
+        sorted(g.discard()),
+        ids(&["Grass Energy", "Fire Energy", "Water Energy"])
+    );
 }
 
 #[test]
@@ -959,10 +961,7 @@ fn c30_62_miraidon_electro_drift_discards_two_lightning_units() {
 
 #[test]
 fn c30_63_mewtwo_empower_attaches_to_one_chosen_slot_and_psydrive_discards_one() {
-    let mut pos = Position::vs(
-        pmon("30C 63", &["Psychic Energy"]),
-        pmon("30C 64", &[]),
-    );
+    let mut pos = Position::vs(pmon("30C 63", &["Psychic Energy"]), pmon("30C 64", &[]));
     pos.board[OWN_BENCH] = pmon("30C 65", &[]);
     pos.discard[0] = cards(&["Psychic Energy", "Fire Energy", "Water Energy"]);
     let mut g = pos.game();
@@ -970,10 +969,7 @@ fn c30_63_mewtwo_empower_attaches_to_one_chosen_slot_and_psydrive_discards_one()
     g.act(target(OWN_BENCH));
     g.act(choose("Fire Energy"));
     g.act(choose("Water Energy"));
-    assert_eq!(
-        g.energy(OWN_BENCH),
-        ids(&["Fire Energy", "Water Energy"])
-    );
+    assert_eq!(g.energy(OWN_BENCH), ids(&["Fire Energy", "Water Energy"]));
     assert_eq!(g.discard(), [id("Psychic Energy")]);
 
     let mut pd = Position::vs(
@@ -993,7 +989,10 @@ fn c30_63_mewtwo_empower_attaches_to_one_chosen_slot_and_psydrive_discards_one()
 #[test]
 fn c30_64_mewtwo_ex_photon_bullets_hits_each_opp_ex_with_wr_on_active_only() {
     let mut pos = Position::vs(
-        pmon("30C 64", &["Psychic Energy", "Psychic Energy", "Psychic Energy"]),
+        pmon(
+            "30C 64",
+            &["Psychic Energy", "Psychic Energy", "Psychic Energy"],
+        ),
         pmon("ASC 121", &[]), // Psychic-weak Tera ex Active -> 100
     );
     pos.board[OPP_BENCH] = pmon("30C 53", &[]); // non-Tera ex Bench -> 50
@@ -1012,10 +1011,12 @@ fn c30_64_mewtwo_ex_photon_bullets_hits_each_opp_ex_with_wr_on_active_only() {
     );
 
     // Psychic Powers locks out attacks during owner's next turn.
-    let mut gengar = pmon("PFL 56", &[]); // 350 HP Mega Gengar ex (not weak Psychic)
-    gengar.under_evolutions = Box::leak(Box::new([printed("POR 48"), printed("POR 49")]));
+    let gengar = pmon("PFL 56", &[]).under_printings(["POR 49", "POR 48"]); // 350 HP Mega Gengar ex (not weak Psychic)
     let mut pp = Position::vs(
-        pmon("30C 64", &["Psychic Energy", "Psychic Energy", "Psychic Energy"]),
+        pmon(
+            "30C 64",
+            &["Psychic Energy", "Psychic Energy", "Psychic Energy"],
+        ),
         gengar,
     )
     .game();
@@ -1061,10 +1062,6 @@ fn c30_68_azumarill_body_slam_paralyzes_on_heads() {
     tails.flip(false);
     assert_eq!(tails.damage(OPP), 90);
     assert_eq!(tails.conditions(OPP), 0);
-}
-
-fn c30_45_68_def_of_printing(set: &str, number: &str) -> prizeline_core::CardDef {
-    crate::compile_standard_card_pool().unwrap().card_defs[pid(set, number).0 as usize]
 }
 
 #[test]
@@ -1346,14 +1343,16 @@ fn c30_91_umbreon_retaliate_bonus_only_on_attack_ko_last_turn() {
 #[test]
 fn c30_92_umbreon_ex_lunatic_claw_bonus_if_defender_damaged() {
     let mut clean = empty_board();
-    clean[0] = pmon("30C 92", &["Darkness Energy", "Psychic Energy"]).under_card(printed("30C 116"));
+    clean[0] =
+        pmon("30C 92", &["Darkness Energy", "Psychic Energy"]).under_card(printed("30C 116"));
     clean[OPP] = pmon("30C 82", &[]);
     let mut g_clean = Position::on(clean).game();
     g_clean.act(ATTACK_0);
     assert_eq!(g_clean.damage(OPP), 100);
 
     let mut damaged = empty_board();
-    damaged[0] = pmon("30C 92", &["Darkness Energy", "Psychic Energy"]).under_card(printed("30C 116"));
+    damaged[0] =
+        pmon("30C 92", &["Darkness Energy", "Psychic Energy"]).under_card(printed("30C 116"));
     damaged[OPP] = pmon("DLR 84", &[]).dmg(10); // Mega Rayquaza ex: 280 HP, no Darkness weakness -> 10 + 240 = 250.
     let mut g_dmg = Position::on(damaged).game();
     g_dmg.act(ATTACK_0);
@@ -1388,7 +1387,13 @@ fn c30_93_murkrow_heads_locks_retreat_tails_does_not() {
 #[test]
 fn c30_94_scraggy_nitpick_shuffles_opp_hand_and_draws_four() {
     let mut pos = Position::vs(pmon("30C 94", &["Darkness Energy"]), pmon("30C 102", &[]));
-    pos.hand[1] = cards(&["Fire Energy", "Water Energy", "Metal Energy", "Grass Energy", "Lightning Energy"]);
+    pos.hand[1] = cards(&[
+        "Fire Energy",
+        "Water Energy",
+        "Metal Energy",
+        "Grass Energy",
+        "Lightning Energy",
+    ]);
     pos.deck[1] = cards(&["Darkness Energy", "Fighting Energy"]);
     let mut g = pos.game();
     let opp_deck_before = g.opp_view().own_deck_len;
@@ -1419,8 +1424,7 @@ fn c30_97_98_deino_and_zweilous_distinct_from_ssp() {
 
 #[test]
 fn c30_99_hydreigon_flips_three_before_discarding_energy() {
-    let mut hydreigon = pmon("30C 99", &["Darkness Energy"]);
-    hydreigon.under_evolutions = Box::leak(Box::new([printed("30C 97"), printed("30C 98")]));
+    let hydreigon = pmon("30C 99", &["Darkness Energy"]).under_printings(["30C 98", "30C 97"]);
     let mut g = Position::vs(
         hydreigon,
         pmon("30C 102", &["Fire Energy", "Water Energy", "Metal Energy"]),
@@ -1440,11 +1444,7 @@ fn c30_99_hydreigon_flips_three_before_discarding_energy() {
     assert_eq!(g.slot(OPP).attached_energy, ids(&["Metal Energy"]));
 
     // T, T, T => discards nothing.
-    let mut g0 = Position::vs(
-        hydreigon,
-        pmon("30C 102", &["Fire Energy"]),
-    )
-    .game();
+    let mut g0 = Position::vs(hydreigon, pmon("30C 102", &["Fire Energy"])).game();
     g0.act(ATTACK_0);
     g0.flip(false);
     g0.flip(false);
@@ -1470,7 +1470,12 @@ fn c30_101_galarian_meowth_pay_day_and_treasure_rush() {
 #[test]
 fn c30_103_dialga_reversed_clock_recovers_and_shuffles_only_if_moved() {
     let mut pos = Position::vs(pmon("30C 103", &["Metal Energy"]), pmon("30C 102", &[]));
-    pos.discard[0] = cards(&["Darkness Energy", "Ultra Ball", "Raging Bolt", "Mist Energy"]);
+    pos.discard[0] = cards(&[
+        "Darkness Energy",
+        "Ultra Ball",
+        "Raging Bolt",
+        "Mist Energy",
+    ]);
     let mut g = pos.game();
     let deck_before = g.deck_len();
     g.act(ATTACK_0);
@@ -1520,8 +1525,16 @@ fn c30_105_solgaleo_sunrise_on_bench_and_sunsteel_discards_all_energy() {
 
     // Sunsteel Strike discards both basic and special energy.
     let mut g_atk = Position::vs(
-        pmon("30C 105", &["Metal Energy", "Metal Energy", "Spiky Energy", "Fire Energy"])
-            .under(&["Cosmog", "Cosmoem"]),
+        pmon(
+            "30C 105",
+            &[
+                "Metal Energy",
+                "Metal Energy",
+                "Spiky Energy",
+                "Fire Energy",
+            ],
+        )
+        .under(&["Cosmog", "Cosmoem"]),
         pmon("30C 64", &[]),
     )
     .game();
@@ -1532,11 +1545,7 @@ fn c30_105_solgaleo_sunrise_on_bench_and_sunsteel_discards_all_energy() {
 
 #[test]
 fn c30_106_zacian_tool_bonus_and_attack_lock() {
-    let mut g_no = Position::vs(
-        pmon("30C 106", &["Metal Energy"]),
-        pmon("30C 64", &[]),
-    )
-    .game();
+    let mut g_no = Position::vs(pmon("30C 106", &["Metal Energy"]), pmon("30C 64", &[])).game();
     g_no.act(ATTACK_0);
     assert_eq!(g_no.damage(OPP), 20);
 
@@ -1570,7 +1579,10 @@ fn c30_107_zamazenta_fend_off_discards_tool_before_damage_and_shield_press() {
     .game();
     g.act(ATTACK_0);
     assert!(g.discard().is_empty());
-    assert_eq!(sorted(g.opp_view().own_discard), ids(&["Hero's Cape", "Snover"]));
+    assert_eq!(
+        sorted(g.opp_view().own_discard),
+        ids(&["Hero's Cape", "Snover"])
+    );
 
     // Shield Press reduces next opposing attack damage by 50 after W/R.
     let mut gs = Position::vs(
@@ -1619,15 +1631,11 @@ fn c30_113_meowth_pay_day_and_c30_114_kangaskhan_rage() {
     assert_eq!(gk.damage(OPP), 60);
 }
 
-
 #[test]
 fn c30_116_eevee_fetch_and_hide_bottom_decks_item_and_tackle() {
     let mut g = Position {
         hand: [vec![], vec![card("Switch"), card("Psychic Energy")]],
-        ..Position::vs(
-            pmon("30C 116", &["Psychic Energy"]),
-            pmon("30C 122", &[]),
-        )
+        ..Position::vs(pmon("30C 116", &["Psychic Energy"]), pmon("30C 122", &[]))
     }
     .game();
     let opp_deck_before = g.opp_view().own_deck_len;
@@ -1635,26 +1643,21 @@ fn c30_116_eevee_fetch_and_hide_bottom_decks_item_and_tackle() {
     assert_eq!(g.choices(), vec![id("Switch")]);
     g.act(choose("Switch"));
     // Switch went to bottom of P1 deck (+1), then P1 drew 1 Psychic Energy on turn start (-1).
-    assert_eq!(g.opp_view().own_hand, ids(&["Psychic Energy", "Psychic Energy"]));
+    assert_eq!(
+        g.opp_view().own_hand,
+        ids(&["Psychic Energy", "Psychic Energy"])
+    );
     assert_eq!(g.opp_view().own_deck_len, opp_deck_before + 1 - 1);
 
     // Tackle deals 10.
-    let mut g2 = Position::vs(
-        pmon("30C 116", &["Psychic Energy"]),
-        pmon("30C 122", &[]),
-    )
-    .game();
+    let mut g2 = Position::vs(pmon("30C 116", &["Psychic Energy"]), pmon("30C 122", &[])).game();
     g2.act(ATTACK_1);
     assert_eq!(g2.damage(OPP), 10);
 }
 
 #[test]
 fn c30_116_eevee_fetch_and_hide_skips_when_opp_hand_empty() {
-    let mut g = Position::vs(
-        pmon("30C 116", &["Psychic Energy"]),
-        pmon("30C 122", &[]),
-    )
-    .game();
+    let mut g = Position::vs(pmon("30C 116", &["Psychic Energy"]), pmon("30C 122", &[])).game();
     g.act(ATTACK_0);
     assert_eq!(g.state.phase(), Phase::Main);
     assert_eq!(g.state.chooser(), Seat::P1);
@@ -1683,11 +1686,7 @@ fn c30_117_eevee_quick_attack_coin_flip_and_alias() {
 #[test]
 fn c30_122_hisuian_zorua_scratch_and_alias() {
     assert_eq!(pid("30C", "122"), pid("30C", "145"));
-    let mut g = Position::vs(
-        pmon("30C 122", &["Psychic Energy"]),
-        pmon("30C 116", &[]),
-    )
-    .game();
+    let mut g = Position::vs(pmon("30C 122", &["Psychic Energy"]), pmon("30C 116", &[])).game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 20);
 }
@@ -1703,6 +1702,7 @@ fn c30_124_minior_shoot_meteors_discards_all_energy_and_snipes_bench() {
     board[OPP_BENCH] = pmon("30C 114", &[]); // 130 HP, weak Fighting, no W/R on bench
     let mut g = Position::on(board).game();
     g.act(ATTACK_0);
+    assert_eq!(g.energy(0).len(), 3);
     assert_eq!(g.slot_choices(), vec![OPP, OPP_BENCH]);
     g.act(target(OPP_BENCH));
     assert!(g.energy(0).is_empty());
@@ -1774,7 +1774,10 @@ fn c30_cc4_erikas_jigglypuff_group_therapy_and_pulled_punch() {
 #[test]
 fn c30_cc27_raikou_amazing_shot_hits_active_and_one_benched_without_bench_wr() {
     let mut pos = Position::vs(
-        pmon("30C CC27", &["Grass Energy", "Lightning Energy", "Metal Energy"]),
+        pmon(
+            "30C CC27",
+            &["Grass Energy", "Lightning Energy", "Metal Energy"],
+        ),
         pmon("30C 56", &[]),
     );
     // Two Benched targets; verify Bench-only targeting and exact 120 snipe damage.
@@ -1795,7 +1798,10 @@ fn c30_cc27_raikou_amazing_shot_hits_active_and_one_benched_without_bench_wr() {
 #[test]
 fn c30_cc27_raikou_amazing_shot_hits_active_even_with_empty_opp_bench() {
     let pos = Position::vs(
-        pmon("30C CC27", &["Grass Energy", "Lightning Energy", "Metal Energy"]),
+        pmon(
+            "30C CC27",
+            &["Grass Energy", "Lightning Energy", "Metal Energy"],
+        ),
         pmon("30C 56", &[]),
     );
     let mut g = pos.game();
@@ -1821,10 +1827,7 @@ fn c30_cc30_magikarp_expert_splasher_flips_two_coins_and_adds_20_only_on_double_
         ([TAILS, TAILS], 10),
     ];
     for (coins, expected) in cases {
-        let pos = Position::vs(
-            pmon("30C CC30", &["Water Energy"]),
-            pmon("30C 56", &[]),
-        );
+        let pos = Position::vs(pmon("30C CC30", &["Water Energy"]), pmon("30C 56", &[]));
         let mut g = pos.game();
         g.act(ATTACK_0);
         // `resolve` asserts every coin outcome in `coins` is consumed, proving both coins flip.

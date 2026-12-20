@@ -550,7 +550,7 @@ define_set! {
     })?;
 
     "165" supporter("Ethan's Adventure").cats(&[DeckSearchAndShuffle])
-        .verified_src("https://limitlesstcg.com/cards/DRI/165; official-rulebook-2026-02", "Supporter: search deck for up to 3 in any combination of Ethan's creatures and Basic Fire Energy, reveal to hand, then shuffle"),
+        .verified_src("https://limitlesstcg.com/cards/DRI/165; official-rulebook-2026-02", "This Supporter finds at most three cards in the deck. Each may be a Basic Fire Energy or one of Ethan's creatures. Show the selections, add them to hand and shuffle."),
         reprints [("DRI", "221"), ("DRI", "236")]
     => trainer(|b| {
         b.precondition(Condition::DeckNonEmpty(Actor));
@@ -567,7 +567,7 @@ define_set! {
     })?;
 
     "168" item("Sacred Ash").cats(&[DiscardRecovery])
-        .draft_src("limitless:DRI/168; official-errata-2026-01", "Shuffle 1 to 5 Pokemon of the player's choice from discard pile into deck (2026-01 erratum)"),
+        .verified_src("limitless:DRI/168; official-errata-2026-01", "The January 2026 correction permits a partial return. Choose one to five creatures in your discard pile and shuffle them into your deck."),
         reprints [("POR", "115")]
     => trainer(|b| {
         b.precondition(Condition::HasZoneMatching {

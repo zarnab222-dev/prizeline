@@ -512,7 +512,7 @@ define_set! {
     => passive(PassiveEffect::AllowSameTurnEvolution { element: Grass });
 
     "119" supporter("Lillie's Determination").cats(&[HandShuffleDraw])
-        .draft("Shuffle hand into deck; draw 6 (or 8 if exactly 6 prizes remain)"),
+        .verified_src("limitless:MEG/119; https://compendium.pokegym.net/ruling/2420/", "Shuffle even an empty hand into the deck. Draw eight with exactly six Prizes left, otherwise draw six."),
         reprints [("ASC", "192")]
     => trainer(|b| {
         b.shuffle_hand_into_deck(Actor).if_else(

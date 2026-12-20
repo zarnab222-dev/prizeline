@@ -1209,14 +1209,16 @@ fn dragonite_discards_two_units_after_damage_including_a_single_double_energy() 
         pos.run_seed = 23;
         let mut g = pos.game();
         g.act(ATTACK_0);
-        assert_eq!(g.damage(OPP), 330);
         for &name in discard {
+            assert_eq!(g.damage(OPP), 0);
+            assert_eq!(g.energy(0).len(), energy.len());
             assert!(!g.legal(Action::Done));
             g.act(choose(name));
         }
         if discard.len() == 1 {
             g.act(Action::Done);
         }
+        assert_eq!(g.damage(OPP), 330);
         assert_eq!(g.state.phase(), Phase::Main);
         assert_eq!(g.energy(0), [id("Water Energy")]);
         assert_eq!(g.discard().len(), discard.len());

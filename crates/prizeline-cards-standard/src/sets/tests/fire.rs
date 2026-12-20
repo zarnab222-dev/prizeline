@@ -244,6 +244,44 @@ fn explosion_y_pays_three_units_with_one_ignition_card_and_snipes_without_bench_
 }
 
 #[test]
+fn explosion_y_commits_energy_before_hawluchas_survival_flip() {
+    // ASC/22 vs ASC/116. Compendium 2002 separates declaration from removal.
+    use prizeline_core::SimulationVersion::{Legacy, V2};
+
+    let energy = ["Fire Energy", "Fire Energy", "Water Energy", "Metal Energy"];
+    let mut pos = Position::vs(
+        pmon(MEGA_Y, &energy).under(&["Charmander", "Charmeleon"]),
+        pmon("ASC 116", &[]),
+    );
+    pos.board[OPP_BENCH] = pmon("DLR 9", &[]);
+    for version in [Legacy, V2] {
+        let mut g = pos.game_with_version(version);
+        g.act(ATTACK_0);
+        g.act(target(OPP));
+        for name in &energy[..3] {
+            assert!(!g.legal(Action::Done));
+            g.act(choose(name));
+        }
+        assert_eq!(g.view().phase, Phase::AwaitChance);
+        assert_eq!(g.damage(OPP), 0);
+        assert_eq!(g.energy(0).len(), 4);
+        let payment = ids(&energy[..3]);
+        assert_eq!(g.view().group_selection, payment);
+        assert_eq!(g.opp_view().group_selection, payment);
+        let mut tails = g.fork();
+        g.chance(1);
+        tails.chance(0);
+        assert_eq!(g.damage(OPP), 240);
+        assert_eq!(tails.slot_def(OPP), None);
+        for result in [g, tails] {
+            assert_eq!(result.energy(0), [id("Metal Energy")]);
+            assert_eq!(sorted(result.discard()), payment);
+            assert!(result.view().group_selection.is_empty());
+        }
+    }
+}
+
+#[test]
 fn explosion_y_cannot_damage_a_benched_tera_creature() {
     let mut pos = vs_mega_y(pmon(MEGA_Y, &["Fire Energy"; 3]).under(&["Charmander", "Charmeleon"]));
     pos.board[OPP_BENCH] = mon("Ceruledge ex", &[]).under(&["Charcadet"]);

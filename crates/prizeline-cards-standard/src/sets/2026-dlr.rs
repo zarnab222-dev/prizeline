@@ -81,7 +81,7 @@ define_set! {
     ]);
 
     "10" basic("Wimpod", Grass, 70).cats(&[ContinuousStatModifier, ActiveAttackDamage])
-        .verified("Basic Grass, 70 HP, weak Fire, retreat 3. Ability waives this creature's Retreat Cost while the opponent has any Pokémon ex in play (clamping to zero over increases). One Grass deals 10.")
+        .verified("Basic Grass, 70 HP, weak Fire, retreat 3. An opposing ex anywhere on the board makes retreat free, overriding cost increases. One Grass deals 10.")
     => creature(Fire, 3)
         .gated_passive(
             Some(opp_has(EX)),
@@ -262,9 +262,7 @@ define_set! {
                 b.shuffle_deck(Actor);
             });
         })?,
-        attack(EnergyCost::single(Fire, 2, 1), 170, |b| {
-            b.deal_active_damage(170).discard_host_energy_by_units(2);
-        })?,
+        energy_discard_attack(EnergyCost::single(Fire, 2, 1), 170, 2, None)?,
     ]);
 
     "24" basic("Heatmor", Fire, 110).cats(&[ActiveAttackDamage, CoinFlipChance, EnergyRemoval])
@@ -523,14 +521,14 @@ define_set! {
         .attacks(vec![plain_attack(EnergyCost::single(Psychic, 2, 0), 50)?]);
 
     "49" basic("Sandshrew", Fighting, 60).cats(&[DeckSearchAndShuffle])
-        .verified("Basic Fighting, 60 HP, weak Grass, retreat 1. One Fighting searches the deck for a card that evolves from this creature, evolves it immediately, and shuffles (does nothing on an empty deck).")
+        .verified("Basic Fighting, 60 HP, weak Grass, retreat 1. For one Fighting, find this creature's next evolution in the deck and apply it immediately, then shuffle.")
     => creature(Grass, 1).attacks(vec![attack(cost_f(1), 0, |b| {
         b.search_and_evolve_host_from_deck();
     })?]);
 
     "50" stage1("Sandslash", Fighting, 110)
         .cats(&[ReactiveTrigger, PlaceDamageCounters, ActiveAttackDamage])
-        .verified("Stage 1 Fighting from Sandshrew, 110 HP, weak Grass, retreat 1. Ability: whenever this creature is Active and damaged by an opposing attack (even if Knocked Out), place 3 damage counters on the attacking creature. One Fighting deals 60 and discards the top card of the opponent's deck.")
+        .verified("Stage 1 Fighting from Sandshrew, 110 HP, weak Grass, retreat 1. An attacker that damages this Active receives three counters, even on a lethal hit. One Fighting deals 60 and moves the first card of the opposing deck to discard.")
     => creature(Grass, 1)
         .evolves("Sandshrew")
         .trigger(trigger(
@@ -803,7 +801,7 @@ define_set! {
         .verified("Stage 1 Dragon from Jangmo-o, 100 HP, no Weakness or Resistance, retreat 2. Lightning plus Fighting flips two coins and deals 70 per heads to the defending Active (no attack hit on double tails).")
     => no_weakness(2)
         .evolves("Jangmo-o")
-        .attacks(vec![attack(EnergyCost::dual(Lightning, 1, Fighting, 1, 0), 70, |b| {
+        .attacks(vec![attack(EnergyCost::dual(Lightning, 1, Fighting, 1, 0), 0, |b| {
             damage_per_heads(b, 2, 70);
         })?]);
 
@@ -896,20 +894,11 @@ define_set! {
         .attacks(vec![plain_attack(cost_c(3), 80)?]);
 
     "83" basic("Kecleon", Colorless, 90).cats(&[ActiveAttackDamage])
-        .verified("Basic Colorless, 90 HP, Fighting weakness, retreat 2. Two Colorless reveal any number of creatures of pairwise distinct types from the attacker's hand and deal 30 per revealed type. Equivalent printing: https://limitlesstcg.com/cards/DLR/117."),
+        .verified("Basic Colorless, 90 HP, Fighting weakness, retreat 2. Two Colorless let the attacker show any number of creatures in hand. Each different type shown contributes 30 damage. Equivalent printing: https://limitlesstcg.com/cards/DLR/117."),
         reprints [("DLR", "117")]
     => creature(Fighting, 2).attacks(vec![attack(cost_c(2), 0, |b| {
-        b.pick_from_zone(
-            Actor,
-            Hand,
-            CardFilter::AnyCreature,
-            0,
-            ANY_AMOUNT,
-            true,
-            PickDest::RevealInHand,
-            true,
-        )
-        .deal_scaled_damage(0, 30, DamageScale::LastCount, false);
+        b.reveal_in_hand_count_elements(CardFilter::AnyCreature, ANY_AMOUNT)
+            .deal_scaled_damage(0, 30, DamageScale::LastCount, false);
     })?]);
 
     "84" basic("Mega Rayquaza ex", Colorless, 280).mega_ex()
@@ -1044,7 +1033,7 @@ define_set! {
     });
 
     "92" supporter("Emcee's Hype").cats(&[DrawCards])
-        .verified("Supporter: requires a non-empty deck. Draws 2 cards, then draws 2 more if the opponent has 3 or fewer Prize cards left. Equivalent printing: https://limitlesstcg.com/cards/DLR/128."),
+        .verified("This Supporter needs a nonempty deck. Draw two cards, then repeat if the opposing Prize pile holds at most three cards. Equivalent printing: https://limitlesstcg.com/cards/DLR/128."),
         reprints [("DLR", "128")]
     => trainer(|b| {
         b.precondition(Condition::DeckNonEmpty(Actor))

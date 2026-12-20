@@ -450,9 +450,7 @@ define_set! {
         reprints [("POR", "96")]
     => creature(Grass, 3).evolves("Nosepass").attacks(vec![
         plain_attack(cost_f(2), 60)?,
-        attack(EnergyCost::single(Fighting, 3, 1), 260, |b| {
-            b.deal_active_damage(260).discard_host_energy_by_units(3);
-        })?,
+        energy_discard_attack(EnergyCost::single(Fighting, 3, 1), 260, 3, None)?,
     ]);
 
     "41" basic("Landorus", Fighting, 120).cats(&[ActiveAttackDamage])
@@ -598,17 +596,7 @@ define_set! {
                     .bind_label(done);
             });
         })?,
-        attack(EnergyCost::single(Darkness, 2, 1), 80, |b| {
-            b.if_else(
-                Condition::OppActiveHasRuleBox,
-                |b| {
-                    b.deal_active_damage(160);
-                },
-                |b| {
-                    b.deal_active_damage(80);
-                },
-            );
-        })?,
+        ex_bonus_attack(EnergyCost::single(Darkness, 2, 1), 80, 80)?,
     ]);
 
     "55" basic("Mega Skarmory ex", Metal, 260).mega_ex().cats(&[BenchSnipeDamage])
@@ -692,7 +680,7 @@ define_set! {
 
     "62" basic("Meowth ex", Colorless, 170).ex()
         .cats(&[ReactiveTrigger, DeckSearchAndShuffle, ActiveAttackDamage, SelfBounceOrShuffle])
-        .draft("On-bench named-group-limited Supporter search + self-bounce attack"),
+        .verified("Benching from hand offers a Supporter search with a public reveal and shuffle. Accepting consumes the shared Last-Ditch use for the turn. After hitting for 60, return this creature and its attachments to hand."),
         reprints [("POR", "107"), ("POR", "121")]
     => creature(Fighting, 1)
         .trigger(trigger(TriggerKind::OnBenchFromHand, true, Some(1), |b| {
@@ -760,7 +748,7 @@ define_set! {
     ]);
 
     "71" item("Crushing Hammer").cats(&[CoinFlipChance, EnergyRemoval])
-        .draft("Flip coin; on heads discard 1 Energy from 1 opponent Pokemon"),
+        .verified("Requires opposing attached Energy. Heads lets the player choose an opposing creature and discard one of its Energy cards. Tails leaves the attachments unchanged."),
         reprints [("SVI", "168"), ("PBL", "105")]
     => trainer(|b| {
         b.precondition(Condition::HasBoardMatching {
@@ -949,7 +937,7 @@ define_set! {
     })?;
 
     "84" supporter("Rosa's Encouragement").cats(&[DiscardRecovery])
-        .draft("Playable only if more prizes than opp; attach up to 2 Basic Energy from discard to 1 Stage 2"),
+        .verified("While behind on Prizes, recover one or two discarded Basic Energy and attach them to the same friendly Stage 2."),
         reprints [("POR", "114"), ("POR", "123")]
     => trainer(|b| {
         b.preconditions([

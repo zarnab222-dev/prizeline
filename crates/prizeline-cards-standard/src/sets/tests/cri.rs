@@ -166,9 +166,10 @@ fn cri_12_braixen_flamethrower_discards_one_energy() {
     )
     .game();
     g.act(ATTACK_0);
-    assert_eq!(g.damage(OPP), 80);
+    assert_eq!(g.damage(OPP), 0);
     assert_eq!(g.choices(), vec![id("Fire Energy")]);
     g.act(choose("Fire Energy"));
+    assert_eq!(g.damage(OPP), 80);
     assert_eq!(g.energy(0).len(), 1);
 }
 
@@ -178,12 +179,19 @@ fn cri_14_16_23_25_plain_attacks_match_printed_damage() {
         ("CRI 14", &["Psychic Energy"][..], 0, 10),
         ("CRI 16", &["Water Energy"][..], 0, 20),
         ("CRI 23", &["Water Energy"][..], 0, 10),
-        ("CRI 23", &["Water Energy", "Psychic Energy", "Psychic Energy"][..], 1, 50),
+        (
+            "CRI 23",
+            &["Water Energy", "Psychic Energy", "Psychic Energy"][..],
+            1,
+            50,
+        ),
         ("CRI 25", &["Water Energy"][..], 0, 10),
         ("CRI 25", &["Psychic Energy", "Psychic Energy"][..], 1, 20),
     ] {
         let mut g = Position::vs(pmon(mon_str, energies), mon("Latias ex", &[])).game();
-        g.act(Action::Attack { attack_idx: atk_idx });
+        g.act(Action::Attack {
+            attack_idx: atk_idx,
+        });
         assert_eq!(g.damage(OPP), expected);
     }
 }
@@ -253,7 +261,10 @@ fn cri_30_emolga_errand_running_and_sky_return() {
     g.act(ATTACK_0);
     g.act(choose("Lightning Energy"));
     g.act(choose("Fire Energy"));
-    assert_eq!(g.revealed(), vec![id("Lightning Energy"), id("Fire Energy")]);
+    assert_eq!(
+        g.revealed(),
+        vec![id("Lightning Energy"), id("Fire Energy")]
+    );
     g.shuffle();
     assert_eq!(sorted(g.hand()), ids(&["Lightning Energy", "Fire Energy"]));
 
@@ -281,22 +292,25 @@ fn cri_31_deoxys_genome_charge_and_psychic_scaling() {
     g.act(ATTACK_0);
     g.act(choose("Psychic Energy"));
     g.act(choose("Psychic Energy"));
-    assert_eq!(g.revealed(), vec![id("Psychic Energy"), id("Psychic Energy")]);
+    assert_eq!(
+        g.revealed(),
+        vec![id("Psychic Energy"), id("Psychic Energy")]
+    );
     g.shuffle();
     assert_eq!(g.energy(0), ids(&["Psychic Energy"; 3]));
 
     // Psychic deals 80 + 20 * 2 = 120 against opponent with 2 attached Energy units.
     let mut g2 = Position::vs(
-        pmon("CRI 31", &["Psychic Energy", "Psychic Energy", "Psychic Energy"]),
+        pmon(
+            "CRI 31",
+            &["Psychic Energy", "Psychic Energy", "Psychic Energy"],
+        ),
         mon("Latias ex", &["Fire Energy", "Water Energy"]),
     )
     .game();
     g2.act(ATTACK_1);
     assert_eq!(g2.damage(OPP), 120);
 }
-
-// Note: CRI 54 (Skuntank) and CRI 55 (Krookodile ex) evolve from Stunky and Krokorok,
-// which are not yet registered in the base pool; add those bases before compiling these tests.
 
 #[test]
 fn cri_56_trubbish_acid_spray_discards_active_energy_on_heads() {
@@ -309,7 +323,10 @@ fn cri_56_trubbish_acid_spray_discards_active_energy_on_heads() {
     g.act(ATTACK_0);
     g.flip(false);
     assert_eq!(g.damage(OPP), 10);
-    assert_eq!(g.opp_view().board[OPP].as_ref().unwrap().attached_energy, [id("Water Energy")]);
+    assert_eq!(
+        g.opp_view().board[OPP].as_ref().unwrap().attached_energy,
+        [id("Water Energy")]
+    );
 
     // Heads with 1 Energy: auto-discards it.
     let mut g = Position::vs(
@@ -320,7 +337,13 @@ fn cri_56_trubbish_acid_spray_discards_active_energy_on_heads() {
     g.act(ATTACK_0);
     g.flip(true);
     assert_eq!(g.damage(OPP), 10);
-    assert!(g.opp_view().board[OPP].as_ref().unwrap().attached_energy.is_empty());
+    assert!(
+        g.opp_view().board[OPP]
+            .as_ref()
+            .unwrap()
+            .attached_energy
+            .is_empty()
+    );
 
     // Heads with 2 distinct Energies: prompts chooser for which Energy to discard.
     let mut g = Position::vs(
@@ -332,7 +355,10 @@ fn cri_56_trubbish_acid_spray_discards_active_energy_on_heads() {
     g.flip(true);
     assert_eq!(g.choices(), ids(&["Fire Energy", "Water Energy"]));
     g.act(choose("Fire Energy"));
-    assert_eq!(g.opp_view().board[OPP].as_ref().unwrap().attached_energy, [id("Water Energy")]);
+    assert_eq!(
+        g.opp_view().board[OPP].as_ref().unwrap().attached_energy,
+        [id("Water Energy")]
+    );
 
     // Heads with Mist Energy (blocks attack effects): damage applies, Energy remains.
     let mut g = Position::vs(
@@ -343,7 +369,10 @@ fn cri_56_trubbish_acid_spray_discards_active_energy_on_heads() {
     g.act(ATTACK_0);
     g.flip(true);
     assert_eq!(g.damage(OPP), 10);
-    assert_eq!(g.opp_view().board[OPP].as_ref().unwrap().attached_energy, [id("Mist Energy")]);
+    assert_eq!(
+        g.opp_view().board[OPP].as_ref().unwrap().attached_energy,
+        [id("Mist Energy")]
+    );
 }
 
 #[test]
@@ -385,7 +414,11 @@ fn cri_60_metang_evolves_from_beldum_and_guard_press_reduces_damage() {
 
 #[test]
 fn cri_62_ferroseed_rolling_tackle() {
-    let g = Position::vs(pmon("CRI 62", &["Metal Energy", "Psychic Energy"]), mon("Weedle", &[])).game();
+    let g = Position::vs(
+        pmon("CRI 62", &["Metal Energy", "Psychic Energy"]),
+        mon("Weedle", &[]),
+    )
+    .game();
     assert!(!g.legal(ATTACK_0));
 
     let mut g = Position::vs(pmon("CRI 62", &["Metal Energy"; 2]), mon("Weedle", &[])).game();

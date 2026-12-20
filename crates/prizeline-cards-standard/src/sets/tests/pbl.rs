@@ -1,20 +1,9 @@
 //! `PBL` card behavior tests.
 use crate::test_harness::*;
 
-fn under_pair(mut s: SettledBoardSlot<'static>, cards: [Card; 2]) -> SettledBoardSlot<'static> {
-    s.under_evolutions = Box::leak(Box::new(cards));
-    s
-}
-
-// Note: tests assume all authored entries in `PBL_01_1_28_entries.rs` are merged into `2026-pbl.rs`
-// (and that `Sizzlipede` exists so `PBL 10 Centiskorch` resolves its `evolves_from` base).
-
 #[test]
 fn pbl_1_tropius_fruity_aroma_reveals_picked_pokemon_and_shuffles_rest() {
-    let mut pos = Position::vs(
-        pmon("PBL 1", &["Grass Energy"]),
-        mon("Iron Leaves ex", &[]),
-    );
+    let mut pos = Position::vs(pmon("PBL 1", &["Grass Energy"]), mon("Iron Leaves ex", &[]));
     pos.deck[0] = vec![
         card("Psychic Energy"),
         printed("PBL 2"),
@@ -38,10 +27,7 @@ fn pbl_1_tropius_fruity_aroma_reveals_picked_pokemon_and_shuffles_rest() {
 
 #[test]
 fn pbl_1_tropius_fruity_aroma_no_ops_on_empty_deck() {
-    let mut pos = Position::vs(
-        pmon("PBL 1", &["Grass Energy"]),
-        mon("Iron Leaves ex", &[]),
-    );
+    let mut pos = Position::vs(pmon("PBL 1", &["Grass Energy"]), mon("Iron Leaves ex", &[]));
     pos.pad = Pad::Discard;
     let mut g = pos.game();
     assert_eq!(g.deck_len(), 0);
@@ -53,11 +39,7 @@ fn pbl_1_tropius_fruity_aroma_no_ops_on_empty_deck() {
 #[test]
 fn pbl_2_grubbin_string_shot_paralyzes_only_on_heads() {
     for (heads, expected_cond) in [(false, 0), (true, COND_PARALYZED)] {
-        let mut g = Position::vs(
-            pmon("PBL 2", &["Grass Energy"]),
-            mon("Dunsparce", &[]),
-        )
-        .game();
+        let mut g = Position::vs(pmon("PBL 2", &["Grass Energy"]), mon("Dunsparce", &[])).game();
         g.act(ATTACK_0);
         g.flip(heads);
         assert_eq!(g.damage(OPP), 10);
@@ -68,11 +50,7 @@ fn pbl_2_grubbin_string_shot_paralyzes_only_on_heads() {
 
 #[test]
 fn pbl_3_fomantis_reckless_charge_deals_30_and_10_recoil() {
-    let mut g = Position::vs(
-        pmon("PBL 3", &["Grass Energy"]),
-        mon("Dunsparce", &[]),
-    )
-    .game();
+    let mut g = Position::vs(pmon("PBL 3", &["Grass Energy"]), mon("Dunsparce", &[])).game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 30);
     assert_eq!(g.damage(0), 10);
@@ -82,8 +60,11 @@ fn pbl_3_fomantis_reckless_charge_deals_30_and_10_recoil() {
 #[test]
 fn pbl_14_seaking_hydro_jet_scales_by_water_energy_and_respects_bench_wr() {
     let mut pos = Position::vs(
-        pmon("PBL 14", &["Water Energy", "Water Energy", "Psychic Energy"])
-            .under_card(printed("PBL 13")),
+        pmon(
+            "PBL 14",
+            &["Water Energy", "Water Energy", "Psychic Energy"],
+        )
+        .under_card(printed("PBL 13")),
         pmon("JTG 31", &[]),
     );
     // JTG 31 Volcanion ex is 220 HP, weak Water: takes 60 on Bench (no W/R), 120 on Active (x2).
@@ -129,7 +110,9 @@ fn pbl_16_wailord_ex_falling_down_puts_self_to_sleep_and_is_two_prizes() {
 #[test]
 fn pbl_20_primarina_enriching_melody_heals_all_and_aqua_return_shuffles_host() {
     let mut pos = Position::vs(
-        pmon("PBL 19", &["Water Energy", "Psychic Energy"]).under_card(printed("PBL 18")).dmg(40),
+        pmon("PBL 19", &["Water Energy", "Psychic Energy"])
+            .under_card(printed("PBL 18"))
+            .dmg(40),
         mon("Mega Kangaskhan ex", &[]),
     );
     pos.board[OWN_BENCH] = mon("Wailmer", &[]).dmg(100);
@@ -201,10 +184,7 @@ fn pbl_22_palafin_knuckle_justice_boosts_only_at_exactly_one_opp_prize() {
 fn pbl_26_vikavolt_quick_dive_and_giga_railgun_voltaic_gate() {
     // Without Voltaic Lightning Energy, Giga Railgun does nothing.
     let mut g_no_voltaic = Position::vs(
-        under_pair(
-            pmon("PBL 26", &["Lightning Energy"; 2]),
-            [printed("PBL 25"), printed("PBL 2")],
-        ),
+        pmon("PBL 26", &["Lightning Energy"; 2]).under_printings(["PBL 25", "PBL 2"]),
         mon("Mega Kangaskhan ex", &[]),
     )
     .game();
@@ -213,10 +193,8 @@ fn pbl_26_vikavolt_quick_dive_and_giga_railgun_voltaic_gate() {
 
     // With Voltaic Lightning Energy, Giga Railgun deals 260 + 20 = 280 (Voltaic bonus).
     let mut g_voltaic = Position::vs(
-        under_pair(
-            pmon("PBL 26", &["Lightning Energy", "Voltaic Lightning Energy"]),
-            [printed("PBL 25"), printed("PBL 2")],
-        ),
+        pmon("PBL 26", &["Lightning Energy", "Voltaic Lightning Energy"])
+            .under_printings(["PBL 25", "PBL 2"]),
         mon("Mega Kangaskhan ex", &[]),
     )
     .game();
@@ -225,10 +203,7 @@ fn pbl_26_vikavolt_quick_dive_and_giga_railgun_voltaic_gate() {
 
     // Quick Dive snipes 50 on bench (PBL 15 Wailmer is Lightning-weak; no W/R on bench).
     let mut pos = Position::vs(
-        under_pair(
-            pmon("PBL 26", &["Lightning Energy"]),
-            [printed("PBL 25"), printed("PBL 2")],
-        ),
+        pmon("PBL 26", &["Lightning Energy"]).under_printings(["PBL 25", "PBL 2"]),
         mon("Mega Kangaskhan ex", &[]),
     );
     pos.board[OPP_BENCH] = pmon("PBL 15", &[]);
@@ -242,7 +217,10 @@ fn pbl_26_vikavolt_quick_dive_and_giga_railgun_voltaic_gate() {
 #[test]
 fn pbl_27_mega_zeraora_ex_scales_and_switches_and_is_three_prizes() {
     let mut pos = Position::vs(
-        pmon("PBL 27", &["Lightning Energy", "Lightning Energy", "Psychic Energy"]),
+        pmon(
+            "PBL 27",
+            &["Lightning Energy", "Lightning Energy", "Psychic Energy"],
+        ),
         mon("Mega Kangaskhan ex", &[]),
     );
     pos.board[OWN_BENCH] = mon("Dunsparce", &[]);
@@ -314,7 +292,11 @@ fn pbl_30_slowbro_all_out_bonus_requires_empty_hand() {
 #[test]
 fn pbl_31_mega_slowbro_ex_retaliates_even_when_koed() {
     let mut board = empty_board();
-    board[0] = pmon("PBL 31", &["Psychic Energy", "Psychic Energy", "Psychic Energy"]).dmg(300);
+    board[0] = pmon(
+        "PBL 31",
+        &["Psychic Energy", "Psychic Energy", "Psychic Energy"],
+    )
+    .dmg(300);
     board[OWN_BENCH] = pmon("PBL 29", &[]);
     board[OPP] = pmon("PBL 48", &["Darkness Energy", "Darkness Energy"]); // Mega Darkrai ex, 280 HP, 110 -> 220 vs Psychic weak
     board[OPP_BENCH] = pmon("PBL 49", &[]);
@@ -341,7 +323,8 @@ fn pbl_40_marshadow_scales_with_opp_retreat_cost() {
 #[test]
 fn pbl_47_koraidon_battle_claw_and_gaia_impact() {
     // vs Basic -> 30
-    let mut g_basic = Position::vs(pmon("PBL 47", &["Fighting Energy"]), pmon("PBL 48", &[])).game();
+    let mut g_basic =
+        Position::vs(pmon("PBL 47", &["Fighting Energy"]), pmon("PBL 48", &[])).game();
     g_basic.act(ATTACK_0);
     assert_eq!(g_basic.damage(OPP), 30);
 
@@ -356,7 +339,10 @@ fn pbl_47_koraidon_battle_claw_and_gaia_impact() {
 
     // Gaia Impact -> 190 and discards all Energy from self
     let mut g_gaia = Position::vs(
-        pmon("PBL 47", &["Fighting Energy", "Fighting Energy", "Psychic Energy"]),
+        pmon(
+            "PBL 47",
+            &["Fighting Energy", "Fighting Energy", "Psychic Energy"],
+        ),
         pmon("PBL 48", &[]),
     )
     .game();
@@ -463,8 +449,11 @@ fn pbl_55_morpeko_ex_wheely_draw_and_hangry_blaster() {
 #[test]
 fn pbl_58_mabosstiff_plunging_headbutt_increases_damage_taken() {
     let mut g = Position::vs(
-        pmon("PBL 58", &["Darkness Energy", "Darkness Energy", "Darkness Energy"])
-            .under_card(printed("PBL 57")),
+        pmon(
+            "PBL 58",
+            &["Darkness Energy", "Darkness Energy", "Darkness Energy"],
+        )
+        .under_card(printed("PBL 57")),
         pmon("PBL 48", &["Darkness Energy", "Darkness Energy"]), // Mega Darkrai ex, 280 HP, 110 dmg
     )
     .game();
@@ -478,7 +467,12 @@ fn pbl_58_mabosstiff_plunging_headbutt_increases_damage_taken() {
 #[test]
 fn pbl_60_skarmory_steel_cutter_scales_with_discarded_metal() {
     let mut pos = Position::vs(pmon("PBL 60", &["Metal Energy"]), pmon("PBL 48", &[]));
-    pos.hand[0] = cards(&["Metal Energy", "Metal Energy", "Metal Energy", "Fire Energy"]);
+    pos.hand[0] = cards(&[
+        "Metal Energy",
+        "Metal Energy",
+        "Metal Energy",
+        "Fire Energy",
+    ]);
     let mut g = pos.game();
     g.act(ATTACK_0);
     assert_eq!(g.choices(), ids(&["Metal Energy"]));
@@ -556,13 +550,16 @@ fn pbl_68_toucannon_draws_once_per_copy_and_scales_with_both_benches() {
     // 60 + 20 * (2 own bench + 3 opp bench) = 160
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 160);
-    assert_eq!(resolve_printing(&PrintingId::new("PBL", "94")), resolve_printing(&PrintingId::new("PBL", "68")));
+    assert_eq!(
+        resolve_printing(&PrintingId::new("PBL", "94")),
+        resolve_printing(&PrintingId::new("PBL", "68"))
+    );
 }
 
 #[test]
 fn pbl_68_toucannon_aerial_draw_requires_nonempty_deck() {
     let mut pos = Position::vs(
-        under_pair(pmon("PBL 68", &[]), [printed("PBL 67"), printed("PBL 66")]),
+        pmon("PBL 68", &[]).under_printings(["PBL 67", "PBL 66"]),
         pmon("PBL 48", &[]),
     );
     pos.pad = Pad::Discard;
@@ -606,16 +603,23 @@ fn pbl_70_silvally_call_a_buddy_requires_empty_hand_and_air_slash_discards_energ
     assert!(!g.legal(ability(0)));
 
     g.act(ATTACK_0);
-    assert_eq!(g.damage(OPP), 130);
+    assert_eq!(g.damage(OPP), 0);
     g.act(choose("Fire Energy"));
+    assert_eq!(g.damage(OPP), 130);
     assert_eq!(g.energy(0), ids(&["Psychic Energy", "Water Energy"]));
-    assert_eq!(resolve_printing(&PrintingId::new("PBL", "95")), resolve_printing(&PrintingId::new("PBL", "70")));
+    assert_eq!(
+        resolve_printing(&PrintingId::new("PBL", "95")),
+        resolve_printing(&PrintingId::new("PBL", "70"))
+    );
 }
 
 #[test]
 fn pbl_71_bombirdier_challenging_delivery_benches_any_stage_on_double_heads() {
     let mut pos = Position::vs(
-        pmon("PBL 71", &["Psychic Energy", "Psychic Energy", "Psychic Energy"]),
+        pmon(
+            "PBL 71",
+            &["Psychic Energy", "Psychic Energy", "Psychic Energy"],
+        ),
         pmon("PBL 48", &[]),
     );
     pos.deck[0] = vec![printed("PBL 68"), card("Psychic Energy")];
@@ -652,10 +656,7 @@ fn pbl_79_jett_draws_per_opposing_mega_ex_only() {
 
     let mut no_mega = Position::vs(
         pmon("PBL 69", &[]),
-        under_pair(
-            mon("Dragapult ex", &[]),
-            [printed("TWM 129"), printed("TWM 128")],
-        ),
+        mon("Dragapult ex", &[]).under_printings(["TWM 129", "TWM 128"]),
     );
     no_mega.hand[0] = vec![printed("PBL 79")];
     assert!(!no_mega.game().legal(play_card(printed("PBL 79"))));
@@ -684,7 +685,10 @@ fn pbl_80_mistys_vitality_attaches_up_to_four_water_to_one_slot_and_ends_turn() 
     g.settle();
     assert_eq!(g.energy(OWN_BENCH), ids(&["Water Energy"; 3]));
     assert_eq!(g.state.active_seat(), Seat::P1);
-    assert_eq!(resolve_printing(&PrintingId::new("PBL", "111")), resolve_printing(&PrintingId::new("PBL", "80")));
+    assert_eq!(
+        resolve_printing(&PrintingId::new("PBL", "111")),
+        resolve_printing(&PrintingId::new("PBL", "80"))
+    );
 }
 
 #[test]
@@ -700,5 +704,8 @@ fn pbl_81_rust_syndicate_grunt_requires_ko_last_turn_and_discards_opp_energy() {
     assert_eq!(g.slot_choices(), vec![OPP]);
     g.act(target(OPP));
     assert!(g.energy(OPP).is_empty());
-    assert_eq!(resolve_printing(&PrintingId::new("PBL", "112")), resolve_printing(&PrintingId::new("PBL", "81")));
+    assert_eq!(
+        resolve_printing(&PrintingId::new("PBL", "112")),
+        resolve_printing(&PrintingId::new("PBL", "81"))
+    );
 }

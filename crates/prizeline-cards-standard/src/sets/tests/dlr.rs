@@ -116,8 +116,17 @@ fn dlr_10_wimpod_punk_out_free_retreat_only_vs_opp_ex() {
 #[test]
 fn dlr_11_mega_golisopod_ex_finishing_blow_and_quadruple_hold() {
     let mut board = empty_board();
-    board[0] = pmon("DLR 11", &["Grass Energy", "Psychic Energy", "Psychic Energy"]).under(&["Wimpod"]);
-    board[OPP] = pmon("DLR 11", &["Psychic Energy", "Psychic Energy", "Psychic Energy"]).under(&["Wimpod"]).dmg(10);
+    board[0] = pmon(
+        "DLR 11",
+        &["Grass Energy", "Psychic Energy", "Psychic Energy"],
+    )
+    .under(&["Wimpod"]);
+    board[OPP] = pmon(
+        "DLR 11",
+        &["Psychic Energy", "Psychic Energy", "Psychic Energy"],
+    )
+    .under(&["Wimpod"])
+    .dmg(10);
     board[OPP_BENCH] = pmon("DLR 9", &[]);
     let mut g = Position::on(board).game();
 
@@ -142,20 +151,23 @@ fn dlr_11_mega_golisopod_ex_finishing_blow_and_quadruple_hold() {
 }
 
 #[test]
-fn dlr_12_sprigatito_play_rough_coin_flip() {
-    let mut board = empty_board();
-    board[0] = pmon("DLR 12", &["Grass Energy"]);
-    board[OPP] = pmon("DLR 9", &[]);
-    let mut heads = Position::on(board).game();
-    let mut tails = heads.fork();
-
-    heads.act(ATTACK_0);
-    heads.flip(true);
-    assert_eq!(heads.damage(OPP), 30);
-
-    tails.act(ATTACK_0);
-    tails.flip(false);
-    assert_eq!(tails.damage(OPP), 10);
+fn dlr_12_37_61_coin_bonus_applies_only_on_heads() {
+    for (printing, energy, base) in [
+        ("DLR 12", &["Grass Energy"][..], 10),
+        ("DLR 37", &["Lightning Energy"], 10),
+        ("DLR 61", &["Darkness Energy", "Psychic Energy"], 20),
+    ] {
+        let pos = Position::vs(
+            pmon(printing, energy),
+            pmon("DLR 11", &[]).under(&["Wimpod"]),
+        );
+        for (heads, bonus) in [(false, 0), (true, 20)] {
+            let mut g = pos.game();
+            g.act(ATTACK_0);
+            g.flip(heads);
+            assert_eq!(g.damage(OPP), base + bonus, "{printing}, heads={heads}");
+        }
+    }
 }
 
 #[test]
@@ -186,7 +198,9 @@ fn dlr_17_arboliva_evolves_from_dolliv_ability_and_mega_drain() {
         Some(def_of("Dolliv").species_id)
     );
     let mut board = empty_board();
-    board[0] = pmon("DLR 17", &["Grass Energy", "Psychic Energy"]).under(&["Smoliv"]).dmg(50);
+    board[0] = pmon("DLR 17", &["Grass Energy", "Psychic Energy"])
+        .under(&["Smoliv"])
+        .dmg(50);
     board[OPP] = pmon("DLR 9", &[]);
     board[OPP_BENCH] = pmon("DLR 11", &[]).under(&["Wimpod"]); // 340 HP
     let mut g = Position::on(board).game();
@@ -221,7 +235,12 @@ fn dlr_19_arcanine_fervent_fang_and_heat_tackle() {
     let mut board = empty_board();
     board[0] = pmon(
         "DLR 19",
-        &["Fire Energy", "Fire Energy", "Psychic Energy", "Psychic Energy"],
+        &[
+            "Fire Energy",
+            "Fire Energy",
+            "Psychic Energy",
+            "Psychic Energy",
+        ],
     )
     .under(&["Growlithe"]);
     board[OPP] = pmon("DLR 84", &[]); // Mega Rayquaza ex (280 HP, neutral to Fire)
@@ -235,7 +254,11 @@ fn dlr_19_arcanine_fervent_fang_and_heat_tackle() {
 
     let mut high_prizes = Position::on({
         let mut b = empty_board();
-        b[0] = pmon("DLR 19", &["Fire Energy", "Psychic Energy", "Psychic Energy"]).under(&["Growlithe"]);
+        b[0] = pmon(
+            "DLR 19",
+            &["Fire Energy", "Psychic Energy", "Psychic Energy"],
+        )
+        .under(&["Growlithe"]);
         b[OPP] = pmon("DLR 84", &[]);
         b
     });
@@ -303,24 +326,35 @@ fn dlr_23_heat_rotom_ex_rewarm_and_strong_flare() {
 }
 
 #[test]
-fn dlr_24_heatmor_destructive_flame_discards_only_opp_active_energy() {
-    let mut board = empty_board();
-    board[0] = pmon("DLR 24", &["Fire Energy"]);
-    board[OPP] = pmon("DLR 84", &["Psychic Energy"]); // 280 HP, neutral to Fire
-    board[OPP_BENCH] = pmon("DLR 9", &["Water Energy"]);
-    let mut heads = Position::on(board).game();
-    let mut tails = heads.fork();
-
-    heads.act(ATTACK_0);
-    heads.flip(true);
-    assert_eq!(heads.damage(OPP), 30);
-    assert!(heads.energy(OPP).is_empty());
-    assert_eq!(heads.energy(OPP_BENCH).len(), 1);
-
-    tails.act(ATTACK_0);
-    tails.flip(false);
-    assert_eq!(tails.damage(OPP), 30);
-    assert_eq!(tails.energy(OPP).len(), 1);
+fn dlr_24_62_discard_only_from_the_defending_active_on_heads() {
+    for (printing, attacker, damage) in [
+        ("DLR 24", pmon("DLR 24", &["Fire Energy"]), 30),
+        (
+            "DLR 62",
+            pmon("DLR 62", &["Darkness Energy", "Psychic Energy"]).under(&["Carvanha"]),
+            60,
+        ),
+    ] {
+        let mut pos = Position::vs(attacker, pmon("DLR 84", &["Psychic Energy"]));
+        pos.board[OPP_BENCH] = pmon("DLR 9", &["Water Energy"]);
+        for heads in [false, true] {
+            let mut g = pos.game();
+            g.act(ATTACK_0);
+            g.flip(heads);
+            let remaining = if heads {
+                vec![]
+            } else {
+                ids(&["Psychic Energy"])
+            };
+            assert_eq!(g.damage(OPP), damage, "{printing}, heads={heads}");
+            assert_eq!(g.energy(OPP), remaining, "{printing}, heads={heads}");
+            assert_eq!(
+                g.energy(OPP_BENCH),
+                ids(&["Water Energy"]),
+                "{printing}, heads={heads}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -347,7 +381,10 @@ fn dlr_25_mantine_make_waves_and_bubble_drain() {
 #[test]
 fn dlr_26_kyogre_brutal_whirlpool_requires_legendary_stadium() {
     let mut board = empty_board();
-    board[0] = pmon("DLR 26", &["Water Energy", "Water Energy", "Psychic Energy"]);
+    board[0] = pmon(
+        "DLR 26",
+        &["Water Energy", "Water Energy", "Psychic Energy"],
+    );
     board[OPP] = pmon("DLR 11", &[]).under(&["Wimpod"]);
     board[OPP_BENCH] = pmon("DLR 9", &[]);
     board[OPP_BENCH + 1] = pmon("DLR 15", &[]);
@@ -372,14 +409,15 @@ fn dlr_26_kyogre_brutal_whirlpool_requires_legendary_stadium() {
 
 #[test]
 fn dlr_27_frillish_hook_deals_10_and_is_distinct_from_wht_44() {
-    let mut g = Position::vs(pmon("DLR 27", &["Water Energy"]), mon("Dragapult ex", &[]).under(&["Dreepy"])).game();
+    let mut g = Position::vs(
+        pmon("DLR 27", &["Water Energy"]),
+        mon("Dragapult ex", &[]).under(&["Dreepy"]),
+    )
+    .game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 10);
     assert_ne!(pid("DLR", "27"), pid("WHT", "44"));
-    assert_eq!(
-        g.spec.def(pid("DLR", "27")).element,
-        Element::Water
-    );
+    assert_eq!(g.spec.def(pid("DLR", "27")).element, Element::Water);
 }
 
 #[test]
@@ -400,7 +438,11 @@ fn dlr_29_wishiwashi_ex_oceanic_gain_heals_only_active_damaged_and_hydro_splash(
     assert_eq!(g.spec.def(pid("DLR", "29")).prize_value, 2);
     assert_eq!(pid("DLR", "29"), pid("DLR", "120"));
 
-    let clean = Position::vs(pmon("DLR 29", &[]), mon("Dragapult ex", &[]).under(&["Dreepy"])).game();
+    let clean = Position::vs(
+        pmon("DLR 29", &[]),
+        mon("Dragapult ex", &[]).under(&["Dreepy"]),
+    )
+    .game();
     assert!(!clean.legal(ability(0)));
 }
 
@@ -415,7 +457,16 @@ fn dlr_32_jolteon_tackle_and_thunderbolt_discards_all_energy() {
     assert_eq!(g.damage(OPP), 30);
 
     let mut g2 = Position::vs(
-        pmon("DLR 32", &["Lightning Energy", "Lightning Energy", "Lightning Energy", "Psychic Energy"]).under(&["Eevee"]),
+        pmon(
+            "DLR 32",
+            &[
+                "Lightning Energy",
+                "Lightning Energy",
+                "Lightning Energy",
+                "Psychic Energy",
+            ],
+        )
+        .under(&["Eevee"]),
         mon("Dragapult ex", &[]).under(&["Dreepy"]),
     )
     .game();
@@ -427,7 +478,10 @@ fn dlr_32_jolteon_tackle_and_thunderbolt_discards_all_energy() {
 
 #[test]
 fn dlr_33_raikou_ex_thunder_clad_turn_one_first_and_power_rush_tails_lock() {
-    let mut pos = Position::vs(pmon("DLR 33", &["Lightning Energy"]), mon("Dragapult ex", &[]).under(&["Dreepy"]));
+    let mut pos = Position::vs(
+        pmon("DLR 33", &["Lightning Energy"]),
+        mon("Dragapult ex", &[]).under(&["Dreepy"]),
+    );
     pos.turn = 1;
     pos.first_seat = Seat::P0;
     pos.deck[0] = cards(&["Lightning Energy", "Psychic Energy"]);
@@ -441,7 +495,10 @@ fn dlr_33_raikou_ex_thunder_clad_turn_one_first_and_power_rush_tails_lock() {
     assert_eq!(pid("DLR", "33"), pid("DLR", "136"));
 
     // Empty deck: attack resolves without shuffle.
-    let mut empty = Position::vs(pmon("DLR 33", &["Lightning Energy"]), mon("Dragapult ex", &[]).under(&["Dreepy"]));
+    let mut empty = Position::vs(
+        pmon("DLR 33", &["Lightning Energy"]),
+        mon("Dragapult ex", &[]).under(&["Dreepy"]),
+    );
     empty.turn = 1;
     empty.first_seat = Seat::P0;
     empty.pad = Pad::Discard;
@@ -504,25 +561,18 @@ fn dlr_36_pincurchin_energy_crush_scales_across_all_opp_pokemon() {
 }
 
 #[test]
-fn dlr_37_pawmi_quick_attack_coin_flip_and_dlr_38_pawmo_electro_ball() {
-    let base = Position::vs(pmon("DLR 37", &["Lightning Energy"]), mon("Dragapult ex", &[]).under(&["Dreepy"])).game();
-    let mut heads = base.fork();
-    heads.act(ATTACK_0);
-    heads.flip(true);
-    assert_eq!(heads.damage(OPP), 30);
-
-    let mut tails = base.fork();
-    tails.act(ATTACK_0);
-    tails.flip(false);
-    assert_eq!(tails.damage(OPP), 10);
-
-    let mut pawmo = Position::vs(pmon("DLR 38", &["Lightning Energy"]).under(&["Pawmi"]), mon("Dragapult ex", &[]).under(&["Dreepy"])).game();
-    pawmo.act(ATTACK_0);
-    assert_eq!(pawmo.damage(OPP), 40);
+fn dlr_38_pawmo_evolves_from_pawmi_and_deals_40() {
+    let mut g = Position::vs(
+        pmon("DLR 38", &["Lightning Energy"]).under_card(printed("DLR 37")),
+        pmon("DLR 11", &[]).under(&["Wimpod"]),
+    )
+    .game();
     assert_eq!(
-        pawmo.spec.def(pid("DLR", "38")).evolves_from_species,
-        Some(pawmo.spec.def(pid("DLR", "37")).species_id)
+        g.spec.def(pid("DLR", "38")).evolves_from_species,
+        Some(g.spec.def(pid("DLR", "37")).species_id)
     );
+    g.act(ATTACK_0);
+    assert_eq!(g.damage(OPP), 40);
 }
 
 #[test]
@@ -590,7 +640,11 @@ fn dlr_42_miraidon_flashing_bolt_locks_only_slot_1() {
 
 #[test]
 fn dlr_43_drowzee_pound_and_dlr_44_hypno_mind_ruler_and_hypnoblast() {
-    let mut d = Position::vs(pmon("DLR 43", &["Psychic Energy"]), mon("Dragapult ex", &[]).under(&["Dreepy"])).game();
+    let mut d = Position::vs(
+        pmon("DLR 43", &["Psychic Energy"]),
+        mon("Dragapult ex", &[]).under(&["Dreepy"]),
+    )
+    .game();
     d.act(ATTACK_0);
     assert_eq!(d.damage(OPP), 20);
 
@@ -611,14 +665,21 @@ fn dlr_43_drowzee_pound_and_dlr_44_hypno_mind_ruler_and_hypnoblast() {
 
 #[test]
 fn dlr_46_golett_light_punch() {
-    let mut g = Position::vs(pmon("DLR 46", &["Psychic Energy"; 2]), mon("Dragapult ex", &[]).under(&["Dreepy"])).game();
+    let mut g = Position::vs(
+        pmon("DLR 46", &["Psychic Energy"; 2]),
+        mon("Dragapult ex", &[]).under(&["Dreepy"]),
+    )
+    .game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 50);
 }
 
 #[test]
 fn dlr_49_sandshrew_ascension_evolves_from_deck_and_shuffles() {
-    let mut pos = Position::vs(pmon("DLR 49", &["Fighting Energy"]), mon("Dragapult ex", &[]).under(&["Dreepy"]));
+    let mut pos = Position::vs(
+        pmon("DLR 49", &["Fighting Energy"]),
+        mon("Dragapult ex", &[]).under(&["Dreepy"]),
+    );
     pos.turn = 2;
     pos.first_seat = Seat::P1;
     pos.deck[0] = vec![printed("DLR 50"), card("Psychic Energy")];
@@ -649,7 +710,9 @@ fn dlr_50_sandslash_counterattack_quills_even_on_ko_and_digging_claw_mills() {
 
     // KO hit from Dragapult ex ATTACK_0 (70 dmg onto 50-damaged 110 HP Sandslash) -> still places 3 counters (30).
     let mut ko_pos = Position::vs(
-        pmon("DLR 50", &["Fighting Energy"]).under(&["Sandshrew"]).dmg(50),
+        pmon("DLR 50", &["Fighting Energy"])
+            .under(&["Sandshrew"])
+            .dmg(50),
         mon("Dragapult ex", &["Fire Energy", "Psychic Energy"]).under(&["Dreepy"]),
     );
     ko_pos.board[OWN_BENCH] = pmon("DLR 49", &[]);
@@ -659,13 +722,17 @@ fn dlr_50_sandslash_counterattack_quills_even_on_ko_and_digging_claw_mills() {
     assert_eq!(ko_g.damage(OPP), 30);
 }
 
-// Focused behavior tests for slice DLR_03_51_73 (uses `crate::test_harness::*`).
-
 #[test]
 fn dlr_51_onix_guard_press_reduces_opp_attack_after_wr() {
     let mut g = Position::vs(
-        pmon("DLR 51", &["Fighting Energy", "Fighting Energy", "Fighting Energy"]),
-        pmon("DLR 63", &["Darkness Energy", "Darkness Energy", "Darkness Energy"]),
+        pmon(
+            "DLR 51",
+            &["Fighting Energy", "Fighting Energy", "Fighting Energy"],
+        ),
+        pmon(
+            "DLR 63",
+            &["Darkness Energy", "Darkness Energy", "Darkness Energy"],
+        ),
     )
     .game();
     g.act(ATTACK_0);
@@ -676,48 +743,31 @@ fn dlr_51_onix_guard_press_reduces_opp_attack_after_wr() {
 
 #[test]
 fn dlr_52_steelix_high_density_armor_and_tough_swing() {
-    // Steelix hits Mega Rayquaza ex (DLR 84, Fighting resistance) for full 150 (ignores Resistance).
+    // Two units on the opposing side count toward the return hit. Fighting pays the last cost.
     let mut g = Position::vs(
+        pmon("DLR 52", &["Fighting Energy"; 4]).under(&["Onix"]),
         pmon(
-            "DLR 52",
-            &[
-                "Fighting Energy",
-                "Fighting Energy",
-                "Fighting Energy",
-                "Fighting Energy",
-            ],
-        )
-        .under(&["Onix"]),
-        pmon("DLR 84", &["Fire Energy", "Lightning Energy"]),
+            "DLR 84",
+            &["Fire Energy", "Lightning Energy", "Fighting Energy"],
+        ),
     )
     .game();
+    assert_eq!(
+        g.spec.def(pid("DLR", "84")).resistance,
+        Some(Element::Fighting)
+    );
     g.act(ATTACK_0);
-    assert_eq!(g.damage(OPP), 150);
-
-    // At full HP, High Density Armor reduces 100 incoming (2 units * 50) to 40.
-    // Wait: Mega Rayquaza ex's attack costs [R][L][C], so attach 1 Fighting Energy as [C]
-    // (not counted by OwnBoardEnergyOfTwoElements(Fire, Lightning)) to keep base hit at 100.
-    let mut g2 = Position::vs(
-        pmon("DLR 52", &[]).under(&["Onix"]),
-        pmon("DLR 84", &["Fire Energy", "Lightning Energy", "Fighting Energy"]),
-    )
-    .game();
-    g2.act(Action::EndTurn);
-    g2.act_p1(ATTACK_0);
-    assert_eq!(g2.damage(0), 40); // 100 - 60 while undamaged
-
-    // Once damaged (40 > 0), High Density Armor is off and the next hit takes full 100.
-    g2.act(Action::EndTurn);
-    g2.act_p1(ATTACK_0);
-    assert_eq!(g2.damage(0), 140);
+    assert_eq!(g.damage(OPP), 150, "Tough Swing ignores Resistance");
+    g.act_p1(ATTACK_0);
+    assert_eq!(g.damage(0), 40, "armor reduces the first hit by 60");
+    g.act(Action::EndTurn);
+    g.act_p1(ATTACK_0);
+    assert_eq!(g.damage(0), 140, "the second hit deals the full 100");
 }
 
 #[test]
 fn dlr_55_nidoran_f_find_a_friend_and_empty_deck() {
-    let mut p = Position::vs(
-        pmon("DLR 55", &["Darkness Energy"]),
-        pmon("DLR 66", &[]),
-    );
+    let mut p = Position::vs(pmon("DLR 55", &["Darkness Energy"]), pmon("DLR 66", &[]));
     p.deck[0] = vec![printed("DLR 56")];
     let mut g = p.game();
     g.act(ATTACK_0);
@@ -727,10 +777,7 @@ fn dlr_55_nidoran_f_find_a_friend_and_empty_deck() {
     assert_eq!(g.hand(), vec![pid("DLR", "56")]);
     assert_eq!(g.revealed(), vec![pid("DLR", "56")]);
 
-    let mut empty = Position::vs(
-        pmon("DLR 55", &["Darkness Energy"]),
-        pmon("DLR 66", &[]),
-    );
+    let mut empty = Position::vs(pmon("DLR 55", &["Darkness Energy"]), pmon("DLR 66", &[]));
     empty.pad = Pad::Discard;
     empty.deck[0].clear();
     let mut g_empty = empty.game();
@@ -742,7 +789,11 @@ fn dlr_55_nidoran_f_find_a_friend_and_empty_deck() {
 #[test]
 fn dlr_57_nidoqueen_maternal_call_and_giga_impact_lock() {
     let mut board = empty_board();
-    board[0] = pmon("DLR 57", &["Darkness Energy", "Darkness Energy", "Darkness Energy"]).under(&["Nidoran♀"]);
+    board[0] = pmon(
+        "DLR 57",
+        &["Darkness Energy", "Darkness Energy", "Darkness Energy"],
+    )
+    .under(&["Nidoran♀"]);
     board[OPP] = pmon("DLR 63", &[]);
     board[OPP_BENCH] = pmon("DLR 84", &[]);
     let mut g = Position::on(board).game();
@@ -772,15 +823,15 @@ fn dlr_57_nidoqueen_maternal_call_requires_opp_bench() {
 
 #[test]
 fn dlr_60_sableye_lure_out_and_ominous_eyes() {
-    let mut p = Position::vs(
-        pmon("DLR 60", &["Darkness Energy"]),
-        pmon("DLR 66", &[]),
-    );
+    let mut p = Position::vs(pmon("DLR 60", &["Darkness Energy"]), pmon("DLR 66", &[]));
     p.deck[1] = vec![printed("DLR 64"), printed("DLR 65"), printed("DLR 68")];
     let mut g = p.game();
     g.act(ATTACK_0);
     // Only Basic Pokemon (Purrloin, Inkay) are offered; Liepard (Stage 1) is excluded.
-    assert_eq!(g.choices(), sorted(vec![pid("DLR", "64"), pid("DLR", "68")]));
+    assert_eq!(
+        g.choices(),
+        sorted(vec![pid("DLR", "64"), pid("DLR", "68")])
+    );
     g.act(choose_def(pid("DLR", "64")));
     g.act(Action::Done);
     assert_eq!(g.settle(), 1);
@@ -798,44 +849,13 @@ fn dlr_60_sableye_lure_out_and_ominous_eyes() {
 }
 
 #[test]
-fn dlr_61_carvanha_ambush_coin_flip() {
-    let base = Position::vs(
-        pmon("DLR 61", &["Darkness Energy", "Darkness Energy"]),
-        pmon("DLR 63", &[]),
-    )
-    .game();
-    let mut heads = base.fork();
-    heads.act(ATTACK_0);
-    heads.flip(true);
-    assert_eq!(heads.damage(OPP), 40);
-
-    let mut tails = base;
-    tails.act(ATTACK_0);
-    tails.flip(false);
-    assert_eq!(tails.damage(OPP), 20);
-}
-
-#[test]
-fn dlr_62_sharpedo_crunch_discards_only_opp_active_energy() {
-    let mut board = empty_board();
-    board[0] = pmon("DLR 62", &["Darkness Energy", "Darkness Energy"]).under(&["Carvanha"]);
-    board[OPP] = pmon("DLR 63", &["Darkness Energy"]);
-    board[OPP_BENCH] = pmon("DLR 66", &["Water Energy"]);
-    let mut g = Position::on(board).game();
-    g.act(ATTACK_0);
-    g.flip(true);
-    assert_eq!(g.damage(OPP), 60);
-    assert!(g.energy(OPP).is_empty());
-    assert_eq!(g.energy(OPP_BENCH), vec![id("Water Energy")]);
-}
-
-#[test]
 fn dlr_63_darkrai_shadow_clad_attaches_up_to_two_darkness() {
-    let mut p = Position::vs(
-        pmon("DLR 63", &["Darkness Energy"]),
-        pmon("DLR 66", &[]),
-    );
-    p.deck[0] = vec![card("Darkness Energy"), card("Darkness Energy"), card("Fire Energy")];
+    let mut p = Position::vs(pmon("DLR 63", &["Darkness Energy"]), pmon("DLR 66", &[]));
+    p.deck[0] = vec![
+        card("Darkness Energy"),
+        card("Darkness Energy"),
+        card("Fire Energy"),
+    ];
     let mut g = p.game();
     g.act(ATTACK_0);
     assert_eq!(g.choices(), vec![id("Darkness Energy")]);
@@ -859,7 +879,10 @@ fn dlr_65_liepard_follow_up_claw_scales_with_opp_counters() {
 #[test]
 fn dlr_67_zoroark_ex_riotous_beating_and_slashing_strike_lock() {
     let mut board = empty_board();
-    board[0] = pmon("DLR 67", &["Darkness Energy", "Darkness Energy", "Darkness Energy"]);
+    board[0] = pmon(
+        "DLR 67",
+        &["Darkness Energy", "Darkness Energy", "Darkness Energy"],
+    );
     board[OWN_BENCH] = pmon("DLR 66", &[]);
     board[OWN_BENCH + 1] = pmon("DLR 64", &[]);
     board[OPP] = pmon("DLR 84", &[]);
@@ -878,10 +901,7 @@ fn dlr_67_zoroark_ex_riotous_beating_and_slashing_strike_lock() {
 
 #[test]
 fn dlr_68_inkay_knock_off_discards_random_opp_card() {
-    let mut p = Position::vs(
-        pmon("DLR 68", &["Darkness Energy"]),
-        pmon("DLR 63", &[]),
-    );
+    let mut p = Position::vs(pmon("DLR 68", &["Darkness Energy"]), pmon("DLR 63", &[]));
     p.hand[1] = vec![card("Fire Energy"), card("Water Energy")];
     let mut g = p.game();
     g.act(ATTACK_0);
@@ -893,7 +913,11 @@ fn dlr_68_inkay_knock_off_discards_random_opp_card() {
 #[test]
 fn dlr_69_mega_malamar_ex_marionette_and_eerie_wave() {
     let mut board = empty_board();
-    board[0] = pmon("DLR 69", &["Darkness Energy", "Darkness Energy", "Darkness Energy"]).under(&["Inkay"]);
+    board[0] = pmon(
+        "DLR 69",
+        &["Darkness Energy", "Darkness Energy", "Darkness Energy"],
+    )
+    .under(&["Inkay"]);
     board[OPP] = pmon("DLR 84", &[]);
     board[OPP_BENCH] = pmon("DLR 66", &[]);
     board[OPP_BENCH + 1] = pmon("DLR 64", &[]);
@@ -910,14 +934,14 @@ fn dlr_69_mega_malamar_ex_marionette_and_eerie_wave() {
 
 #[test]
 fn dlr_70_morpeko_call_for_family() {
-    let mut p = Position::vs(
-        pmon("DLR 70", &["Darkness Energy"]),
-        pmon("DLR 66", &[]),
-    );
+    let mut p = Position::vs(pmon("DLR 70", &["Darkness Energy"]), pmon("DLR 66", &[]));
     p.deck[0] = vec![printed("DLR 64"), printed("DLR 68"), printed("DLR 65")];
     let mut g = p.game();
     g.act(ATTACK_0);
-    assert_eq!(g.choices(), sorted(vec![pid("DLR", "64"), pid("DLR", "68")]));
+    assert_eq!(
+        g.choices(),
+        sorted(vec![pid("DLR", "64"), pid("DLR", "68")])
+    );
     g.act(choose_def(pid("DLR", "64")));
     g.act(choose_def(pid("DLR", "68")));
     assert_eq!(g.settle(), 1);
@@ -972,7 +996,11 @@ fn dlr_72_druddigon_drag_off_switches_and_damages_new_active() {
 fn dlr_73_jangmo_o_hard_head_reduces_damage_next_turn() {
     let mut g = Position::vs(
         pmon("DLR 73", &["Lightning Energy", "Fighting Energy"]),
-        pmon("DLR 65", &["Darkness Energy", "Darkness Energy", "Darkness Energy"]).under(&["Purrloin"]),
+        pmon(
+            "DLR 65",
+            &["Darkness Energy", "Darkness Energy", "Darkness Energy"],
+        )
+        .under(&["Purrloin"]),
     )
     .game();
     g.act(ATTACK_0);
@@ -983,33 +1011,30 @@ fn dlr_73_jangmo_o_hard_head_reduces_damage_next_turn() {
 
 #[test]
 fn dlr_74_double_smash_flips_two_coins() {
-    let mut board = empty_board();
-    board[0] = pmon("DLR 74", &["Lightning Energy", "Fighting Energy"]).under(&["Jangmo-o"]);
-    board[OPP] = pmon("DLR 84", &[]);
-
-    let mut both_heads = Position::on(board).game();
-    both_heads.act(ATTACK_0);
-    both_heads.flip(true);
-    both_heads.flip(true);
-    assert_eq!(both_heads.damage(OPP), 140);
-
-    let mut one_head = Position::on(board).game();
-    one_head.act(ATTACK_0);
-    one_head.flip(true);
-    one_head.flip(false);
-    assert_eq!(one_head.damage(OPP), 70);
-
-    let mut both_tails = Position::on(board).game();
-    both_tails.act(ATTACK_0);
-    both_tails.flip(false);
-    both_tails.flip(false);
-    assert_eq!(both_tails.damage(OPP), 0);
+    let pos = Position::vs(
+        pmon("DLR 74", &["Lightning Energy", "Fighting Energy"]).under(&["Jangmo-o"]),
+        pmon("DLR 84", &[]),
+    );
+    for (flips, damage) in [
+        ([TAILS, TAILS], 0),
+        ([HEADS, TAILS], 70),
+        ([TAILS, HEADS], 70),
+        ([HEADS, HEADS], 140),
+    ] {
+        let mut g = pos.game();
+        g.act(ATTACK_0);
+        g.resolve(&flips);
+        assert_eq!(g.damage(OPP), damage, "{flips:?}");
+    }
 }
 
 #[test]
 fn dlr_76_break_through_hits_active_and_bench_without_wr() {
     let mut board = empty_board();
-    board[0] = pmon("DLR 76", &["Grass Energy", "Darkness Energy", "Psychic Energy"]);
+    board[0] = pmon(
+        "DLR 76",
+        &["Grass Energy", "Darkness Energy", "Psychic Energy"],
+    );
     board[OPP] = pmon("DLR 84", &[]);
     // Tauros is weak to Fighting and neutral to Dragon, and bench hits ignore W/R anyway.
     board[OPP_BENCH] = pmon("DLR 77", &[]);
@@ -1023,7 +1048,10 @@ fn dlr_76_break_through_hits_active_and_bench_without_wr() {
 
     // No opponent bench: still hits Active cleanly with no bench prompt.
     let mut no_bench = empty_board();
-    no_bench[0] = pmon("DLR 76", &["Grass Energy", "Darkness Energy", "Psychic Energy"]);
+    no_bench[0] = pmon(
+        "DLR 76",
+        &["Grass Energy", "Darkness Energy", "Psychic Energy"],
+    );
     no_bench[OPP] = pmon("DLR 77", &[]);
     let mut g2 = Position::on(no_bench).game();
     g2.act(ATTACK_1);
@@ -1151,40 +1179,35 @@ fn dlr_82_altaria_cottony_carrier_zero_retreat_basics_only() {
 }
 
 #[test]
-fn dlr_83_kecleon_colorful_whip_distinct_types_only() {
-    assert_eq!(
-        resolve_printing(&PrintingId::new("DLR", "117")),
-        resolve_printing(&PrintingId::new("DLR", "83"))
-    );
-    let mut board = empty_board();
-    board[0] = pmon("DLR 83", &["Psychic Energy", "Psychic Energy"]);
-    board[OPP] = pmon("DLR 84", &[]);
-    let mut pos = Position::on(board);
-    // Three Colorless creatures (Tauros, Eevee, Fletchling) and one Dragon (Cyclizar) -> 2 distinct types.
-    pos.hand[0] = vec![
-        printed("DLR 77"),
-        printed("DLR 78"),
-        printed("DLR 86"),
-        printed("DLR 76"),
-    ];
-    let mut g = pos.game();
-    g.act(ATTACK_0);
-    g.act(choose_card(printed("DLR 77")));
-    // Duplicate Colorless cards must no longer be selectable.
-    assert_eq!(g.choices(), vec![pid("DLR", "76")]);
-    g.act(choose_card(printed("DLR 76")));
-    assert!(g.choices().is_empty());
-    g.act(Action::Done);
-    g.act(Action::Done);
-    assert_eq!(g.damage(OPP), 60);
-
-    // Declining to reveal any deals 0 damage.
-    let mut g2 = pos.game();
-    g2.act(ATTACK_0);
-    for _ in 0..4 {
-        g2.act(Action::Done);
+fn dlr_83_colorful_whip_counts_types_without_restricting_which_cards_are_shown() {
+    assert_eq!(pid("DLR", "117"), pid("DLR", "83"));
+    let mut pos = Position::vs(pmon("DLR 83", &["Psychic Energy"; 2]), pmon("DLR 84", &[]));
+    // Two identical copies, another of the same type, and a different type.
+    let tauros = printed("DLR 77");
+    let eevee = printed("DLR 78");
+    let cyclizar = printed("DLR 76");
+    pos.hand[0] = vec![tauros, tauros, eevee, cyclizar];
+    for (shown, damage) in [
+        (&[][..], 0),
+        (&[tauros, tauros, eevee], 30),
+        (&[tauros, eevee, cyclizar], 60),
+        (&[tauros, tauros, eevee, cyclizar], 60),
+    ] {
+        let mut g = pos.game();
+        g.act(ATTACK_0);
+        for &card in shown {
+            assert!(g.opp_view().opp_revealed_hand.is_empty());
+            g.act(choose_card(card));
+        }
+        for _ in shown.len()..pos.hand[0].len() {
+            g.act(Action::Done);
+        }
+        let revealed = sorted(shown.iter().map(|card| card.0).collect());
+        assert_eq!(g.revealed(), revealed);
+        assert_eq!(sorted(g.opp_view().opp_revealed_hand), revealed);
+        assert_eq!(g.hand().len(), 4);
+        assert_eq!(g.damage(OPP), damage);
     }
-    assert_eq!(g2.damage(OPP), 0);
 }
 
 #[test]
@@ -1207,8 +1230,7 @@ fn dlr_86_fletchling_surprise_attack_coin_flip() {
 #[test]
 fn dlr_87_fletchinder_clutch_locks_defender_retreat() {
     let mut board = empty_board();
-    board[0] = pmon("DLR 87", &["Psychic Energy", "Psychic Energy"])
-        .under_card(printed("DLR 86"));
+    board[0] = pmon("DLR 87", &["Psychic Energy", "Psychic Energy"]).under_card(printed("DLR 86"));
     board[OPP] = pmon("DLR 81", &["Psychic Energy"]);
     board[OPP_BENCH] = pmon("DLR 77", &[]);
     let mut g = Position::on(board).game();

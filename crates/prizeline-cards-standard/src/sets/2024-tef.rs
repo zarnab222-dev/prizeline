@@ -242,7 +242,7 @@ define_set! {
         .attacks(vec![plain_attack(cost_c(3), 90)?]);
 
     "144" item("Buddy-Buddy Poffin").cats(&[DeckSearchAndShuffle])
-        .draft("Search deck for up to 2 Basic Pokemon with <=70 HP onto Bench; triggers Risky Ruins"),
+        .verified("With deck cards and Bench space, search for zero to two Basics of at most 70 HP. Bench the selections within capacity and shuffle the deck."),
         reprints [("ASC", "184")]
     => trainer(|b| {
         b.preconditions([
@@ -367,7 +367,7 @@ define_set! {
     => passive(PassiveEffect::ExtraPoisonCheckupStadium { counters: 2, exempt: Darkness });
 
     "157" item("Prime Catcher").ace_spec().cats(&[SwitchActive])
-        .draft_src("https://limitlesstcg.com/cards/TEF/157", "The user selects the opposing replacement first. After that switch, replace the friendly Active if there is a Bench."),
+        .verified("ACE SPEC Item. The user chooses a replacement from the opposing Bench first, then switches their own Active if possible."),
         reprints [("PRE", "119")]
     => trainer(|b| {
         b.precondition(Condition::HasBenchCreature(Opponent))

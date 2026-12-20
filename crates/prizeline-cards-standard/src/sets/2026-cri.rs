@@ -105,10 +105,7 @@ define_set! {
                 );
             });
         })?,
-        attack(EnergyCost::single(Fire, 3, 0), 130, |b| {
-            b.deal_active_damage(130)
-                .discard_host_element_energy_by_units(1, Fire);
-        })?,
+        energy_discard_attack(EnergyCost::single(Fire, 3, 0), 130, 1, Some(Fire))?,
     ]);
 
     "11" basic("Fennekin", Fire, 70).cats(&[DeckSearchAndShuffle, ActiveAttackDamage])
@@ -127,14 +124,7 @@ define_set! {
 
     "12" stage1("Braixen", Fire, 100).cats(&[ActiveAttackDamage, EnergyRemoval])
         .verified("Stage 1 Fire from Fennekin, 100 HP, weak Water, retreat 1. Two Fire deal 80 and discard one attached Energy card from the attacker.")
-    => creature(Water, 1).evolves("Fennekin").attacks(vec![attack(
-        EnergyCost::single(Fire, 2, 0),
-        80,
-        |b| {
-            b.deal_active_damage(80)
-                .move_host_energy(1, 1, CardFilter::AnyEnergy, false, false);
-        },
-    )?]);
+    => creature(Water, 1).evolves("Fennekin").attacks(vec![energy_discard_attack(EnergyCost::single(Fire, 2, 0), 80, 1, None)?]);
 
     "14" basic("Litleo", Fire, 70).cats(&[ActiveAttackDamage])
         .verified("Basic Fire, 70 HP, weak Water, retreat 1. One Colorless deals 10.")
@@ -546,7 +536,7 @@ define_set! {
     })?;
 
     "82" item("Special Red Card").cats(&[HandShuffleDraw])
-        .draft("Non-ACE-SPEC Item; gated on opp <=3 prizes; opp shuffles hand to deck bottom, if >=1 draws 3"),
+        .verified("With at most three opposing Prizes left, the opponent randomizes their hand and places it beneath their deck. They draw three if any cards moved."),
         reprints [("CRI", "113")]
     => trainer(|b| {
         b.preconditions([

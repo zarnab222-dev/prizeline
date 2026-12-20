@@ -4,7 +4,6 @@ use crate::author::{AttackDraft, CardDraft, ability, attack, cost_c, cost_p, pic
 use prizeline_core::RelSeat::Opponent;
 use prizeline_core::bytecode::{
     AttackerAction, DamageScale, HitKind, HostLockKind, SlotAction, SlotTarget, TargetedHits,
-    TopDeckRest,
 };
 use prizeline_core::predicates::{Position, Predicates, SlotPred};
 use prizeline_core::{
@@ -85,7 +84,7 @@ define_set! {
     ]);
 
     "7" stage1("Cherrim", Grass, 80).cats(&[DeckSearchAndShuffle, ActiveAttackDamage])
-        .verified("Stage 1 Grass from Cherubi, 80 HP, weak Fire, retreat 1. One Colorless searches the deck for up to 2 Basic Energy cards, attaches them to friendly creatures in any distribution, and shuffles (no-op on empty deck). Grass plus Colorless deals 50.")
+        .verified("Stage 1 Grass from Cherubi, 80 HP, weak Fire, retreat 1. For one Colorless, find zero, one or two Basic Energy in the deck. Distribute the cards among friendly creatures and shuffle. Grass plus Colorless deals 50.")
     => creature(Fire, 1).evolves("Cherubi").attacks(vec![
         attack(cost_c(1), 0, |b| {
             b.when(Condition::DeckNonEmpty(Actor), |b| {
@@ -156,9 +155,7 @@ define_set! {
             ]);
             pick(b, Hand, basic_fire, 1, 1, PickDest::AttachToHost, false);
         })?)
-        .attacks(vec![attack(EnergyCost::single(Fire, 2, 1), 130, |b| {
-            b.deal_active_damage(130).discard_host_energy_by_units(2);
-        })?]);
+        .attacks(vec![energy_discard_attack(EnergyCost::single(Fire, 2, 1), 130, 2, None)?]);
 
     "12" basic("Ho-Oh", Fire, 130).cats(&[EnergyRemoval, ActiveAttackDamage])
         .verified("Basic Fire, 130 HP, weak Water, retreat 2. Two Fire discard all Energy attached to this creature, then heal all damage from 1 damaged friendly Benched creature. Three Fire deal 100.")
@@ -432,7 +429,7 @@ define_set! {
     })?]);
 
     "48" basic("Pikachu", Lightning, 70).cats(&[DiscardRecovery])
-        .verified("Basic Lightning, 70 HP, weak Fighting, retreat 1. One Colorless recovers up to 2 Basic Energy cards from the owner's public discard pile into hand.")
+        .verified("Basic Lightning, 70 HP, weak Fighting, retreat 1. For one Colorless, return zero, one or two discarded Basic Energy cards to hand.")
     => creature(Fighting, 1).attacks(vec![attack(cost_c(1), 0, |b| {
         b.when(discarded(CardFilter::BasicEnergy, 1), |b| {
             pick(
@@ -449,21 +446,7 @@ define_set! {
 
     "49" basic("Pikachu", Lightning, 80).cats(&[ActiveAttackDamage])
         .verified("Basic Lightning, 80 HP, weak Fighting, retreat 3. Lightning plus two Colorless deal 20, or 100 when the opposing Active is a Pokémon ex (every registered Rule Box creature is an ex).")
-    => creature(Fighting, 3).attacks(vec![attack(
-        EnergyCost::single(Lightning, 1, 2),
-        20,
-        |b| {
-            b.if_else(
-                Condition::OppActiveHasRuleBox,
-                |b| {
-                    b.deal_active_damage(100);
-                },
-                |b| {
-                    b.deal_active_damage(20);
-                },
-            );
-        },
-    )?]);
+    => creature(Fighting, 3).attacks(vec![ex_bonus_attack(EnergyCost::single(Lightning, 1, 2), 20, 80)?]);
 
     "50" basic("Pikachu", Lightning, 80).cats(&[ActiveAttackDamage])
         .verified("Basic Lightning, 80 HP, weak Fighting, retreat 3. Two Lightning plus two Colorless deal 100.")
@@ -473,19 +456,18 @@ define_set! {
     )?]);
 
     "51" basic("Pikachu", Lightning, 70).cats(&[EnergyRemoval, BenchSnipeDamage])
-        .verified("Basic Lightning, 70 HP, weak Fighting, retreat 2. Three Lightning discard every Energy card attached to this creature that provides Lightning, then deal 90 attack damage to one chosen opposing creature (Weakness/Resistance apply only on the Active slot; Bench damage shields apply).")
+        .verified_src("limitless:30C/51; https://compendium.pokegym.net/ruling/2002/", "Hit one opposing creature for 90, then discard every Lightning provider from the attacker. Attached Energy modifiers still apply during damage calculation. Only the Active checks Weakness and Resistance.")
     => creature(Fighting, 2).attacks(vec![attack(
         EnergyCost::single(Lightning, 3, 0),
         0,
         |b| {
-            b.move_host_energy(
+            b.bench_snipe_damage(90).move_host_energy(
                 0,
                 ANY_AMOUNT,
                 CardFilter::EnergyProviding(Lightning),
                 false,
                 false,
-            )
-            .bench_snipe_damage(90);
+            );
         },
     )?]);
 
@@ -524,7 +506,7 @@ define_set! {
     ]);
 
     "54" basic("Pikachu ex", Lightning, 190).ex().cats(&[ActiveAttackDamage])
-        .verified("Basic Lightning ex (two Prizes), 190 HP, weak Fighting, retreat 1. One Lightning attaches any number of Basic Energy cards from hand to any friendly creatures in any split (optional; empty or declined hand choice finishes immediately). Two Lightning plus Colorless deal 200 and 30 recoil to the attacker. Equivalent printing: https://limitlesstcg.com/cards/30C/150."),
+        .verified("Basic Lightning ex (two Prizes), 190 HP, weak Fighting, retreat 1. For one Lightning, distribute Basic Energy from hand among friendly creatures. The player may stop before any attachment. Two Lightning plus Colorless deal 200 and 30 recoil. Equivalent printing: https://limitlesstcg.com/cards/30C/150."),
         reprints [("30C", "150")]
     => creature(Fighting, 1).attacks(vec![
         attack(EnergyCost::single(Lightning, 1, 0), 0, |b| {
@@ -628,19 +610,11 @@ define_set! {
         ]);
 
     "61" basic("Morpeko", Lightning, 70).cats(&[TopDeckSplit, ActiveAttackDamage])
-        .verified("Basic Lightning, 70 HP, weak Fighting, retreat 1. One Colorless takes the top 3 cards of the owner's deck (all available if fewer than 3), publicly moves 1 chosen card into hand, and discards the rest. One Lightning deals 30. Equivalent printing: https://limitlesstcg.com/cards/30C/135."),
+        .verified("Basic Lightning, 70 HP, weak Fighting, retreat 1. For one Colorless, move the first three cards available in the deck to the public discard pile, then recover one from that group into hand if possible. One Lightning deals 30. Equivalent printing: https://limitlesstcg.com/cards/30C/135."),
         reprints [("30C", "135")]
     => creature(Fighting, 1).attacks(vec![
         attack(cost_c(1), 0, |b| {
-            b.top_deck_pick_to(
-                3,
-                1,
-                1,
-                CardFilter::Any,
-                TopDeckRest::Discard,
-                true,
-                PickDest::ActorHand,
-            );
+            b.discard_top_and_recover(3);
         })?,
         plain_attack(EnergyCost::single(Lightning, 1, 0), 30)?,
     ]);
@@ -649,14 +623,11 @@ define_set! {
         .verified("Basic Lightning, 120 HP, weak Fighting, retreat 1. One Lightning deals 20. Two Lightning plus Colorless deal 140 and discard 2 Lightning Energy units from the attacker.")
     => creature(Fighting, 1).attacks(vec![
         plain_attack(EnergyCost::single(Lightning, 1, 0), 20)?,
-        attack(EnergyCost::single(Lightning, 2, 1), 140, |b| {
-            b.deal_active_damage(140)
-                .discard_host_element_energy_by_units(2, Lightning);
-        })?,
+        energy_discard_attack(EnergyCost::single(Lightning, 2, 1), 140, 2, Some(Lightning))?,
     ]);
 
     "63" basic("Mewtwo", Psychic, 130).cats(&[DiscardRecovery, ActiveAttackDamage, EnergyRemoval])
-        .verified("Basic Psychic, 130 HP, weak Darkness, resists Fighting, retreat 2. One Psychic chooses one friendly creature and attaches up to 2 Basic Energy cards from the owner's discard pile to it (does nothing with no Basic Energy in discard). Two Psychic plus Colorless deal 120 and discard 1 Energy card from the attacker.")
+        .verified("Basic Psychic, 130 HP, weak Darkness, resists Fighting, retreat 2. For one Psychic, recover zero, one or two discarded Basic Energy and attach them to a single friendly creature. Two Psychic plus Colorless deal 120 and cost the attacker one attached Energy unit.")
     => creature(Darkness, 2)
         .resist(Fighting)
         .attacks(vec![
@@ -674,15 +645,7 @@ define_set! {
                     );
                 });
             })?,
-            attack(EnergyCost::single(Psychic, 2, 1), 120, |b| {
-                b.deal_active_damage(120).move_host_energy(
-                    1,
-                    1,
-                    CardFilter::AnyEnergy,
-                    false,
-                    false,
-                );
-            })?,
+            energy_discard_attack(EnergyCost::single(Psychic, 2, 1), 120, 1, None)?,
         ]);
 
     "64" basic("Mewtwo ex", Psychic, 230).ex()
@@ -908,10 +871,7 @@ define_set! {
         .verified("Basic Fighting, 130 HP, weak Psychic, retreat 2. Two Fighting deal a plain 50. Two Fighting plus Colorless deal 140 and discard 2 Fighting Energy units from the attacker.")
     => creature(Psychic, 2).attacks(vec![
         plain_attack(EnergyCost::single(Fighting, 2, 0), 50)?,
-        attack(EnergyCost::single(Fighting, 2, 1), 140, |b| {
-            b.deal_active_damage(140)
-                .discard_host_element_energy_by_units(2, Fighting);
-        })?,
+        energy_discard_attack(EnergyCost::single(Fighting, 2, 1), 140, 2, Some(Fighting))?,
     ]);
 
     "87" basic("Nidoran♀", Darkness, 60).cats(&[ActiveAttackDamage])
@@ -1279,12 +1239,12 @@ define_set! {
 
     "124" basic("Minior", Colorless, 90)
         .cats(&[EnergyRemoval, BenchSnipeDamage])
-        .verified("Basic Colorless, 90 HP, weak Lightning, resists Fighting, retreat 2. Three Colorless discard every Energy attached to this creature, then deal 120 to any one opposing creature (no Weakness or Resistance on the Bench).")
+        .verified_src("limitless:30C/124; https://compendium.pokegym.net/ruling/2002/", "Hit one opposing creature for 120, then discard all Energy from the attacker. Benched targets ignore Weakness and Resistance.")
     => creature(Lightning, 2)
         .resist(Fighting)
         .attacks(vec![attack(cost_c(3), 0, |b| {
-            b.move_host_energy(0, ANY_AMOUNT, CardFilter::AnyEnergy, false, false)
-                .bench_snipe_damage(120);
+            b.bench_snipe_damage(120)
+                .move_host_energy(0, ANY_AMOUNT, CardFilter::AnyEnergy, false, false);
         })?]);
 
     "CC1" basic("Pikachu", Lightning, 40)

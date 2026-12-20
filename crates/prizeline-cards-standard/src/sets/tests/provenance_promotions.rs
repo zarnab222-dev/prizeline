@@ -6,7 +6,7 @@ use crate::{CardVerificationStatus, all_standard_cards, compile_standard_card_po
 use prizeline_core::spec::EnergyProvision;
 use prizeline_core::{EnergyCost, PublicEvent, Supertype};
 
-const PROMOTED: [(&str, &str); 14] = [
+const PROMOTED: &[(&str, &str)] = &[
     ("MEE", "9"),
     ("MEE", "10"),
     ("MEE", "11"),
@@ -21,11 +21,24 @@ const PROMOTED: [(&str, &str); 14] = [
     ("DRI", "176"),
     ("SVI", "171"),
     ("POR", "81"),
+    ("TEF", "144"),
+    ("TEF", "157"),
+    ("TWM", "95"),
+    ("TWM", "129"),
+    ("TWM", "130"),
+    ("DRI", "168"),
+    ("MEG", "119"),
+    ("ASC", "16"),
+    ("ASC", "142"),
+    ("CRI", "82"),
+    ("POR", "62"),
+    ("POR", "71"),
+    ("POR", "84"),
 ];
 
 #[test]
 fn promoted_printings_stay_verified() {
-    for (set, number) in PROMOTED {
+    for &(set, number) in PROMOTED {
         let entry = all_standard_cards()
             .iter()
             .find(|e| e.canonical_set == set && e.canonical_number == number)
@@ -35,6 +48,24 @@ fn promoted_printings_stay_verified() {
             CardVerificationStatus::Verified,
             "{set} {number}"
         );
+    }
+}
+
+#[test]
+fn attack_metadata_does_not_add_flat_damage_to_multipliers_or_targeted_hits() {
+    // These printings supply the entire damage amount through the effect program.
+    let pool = compile_standard_card_pool().unwrap();
+    for (printing, index) in [
+        ("DLR 74", 0),
+        ("ASC 22", 0),
+        ("ASC 38", 1),
+        ("ASC 120", 0),
+        ("ASC 139", 0),
+        ("ASC 142", 0),
+    ] {
+        let def = pool.card_defs[printed(printing).0.0 as usize];
+        let attack = def.attacks[index].expect("printed attack");
+        assert_eq!(attack.base_damage, 0, "{printing} attack {index}");
     }
 }
 

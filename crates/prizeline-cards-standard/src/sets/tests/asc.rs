@@ -40,7 +40,10 @@ fn asc_12_silcoon_multiplying_cocoon_benches_silcoon_or_cascoon_and_respects_gat
 
     // Accept path offers only Silcoon and Cascoon (not Wurmple).
     g.act(count(1));
-    assert_eq!(g.choices(), sorted(vec![pid("ASC", "12"), pid("ASC", "14")]));
+    assert_eq!(
+        g.choices(),
+        sorted(vec![pid("ASC", "12"), pid("ASC", "14")])
+    );
     g.act(choose_def(pid("ASC", "14")));
     g.shuffle();
     assert_eq!(g.view().phase, Phase::Main);
@@ -118,8 +121,8 @@ fn asc_17_grubbin_ambush_flips_for_forty_or_ten() {
 
 #[test]
 fn asc_21_charmeleon_differs_from_pfl_12_and_hits_for_fifty() {
-    let asc = asc_01_1_34_def_of_printing("ASC", "21");
-    let pfl = asc_01_1_34_def_of_printing("PFL", "12");
+    let asc = def_of_printing("ASC", "21");
+    let pfl = def_of_printing("PFL", "12");
     assert_eq!((asc.hp, asc.retreat_cost), (100, 1));
     assert_eq!((pfl.hp, pfl.retreat_cost), (110, 2));
     assert_ne!(asc.id, pfl.id);
@@ -133,13 +136,9 @@ fn asc_21_charmeleon_differs_from_pfl_12_and_hits_for_fifty() {
     assert_eq!(g.damage(OPP), 50);
 }
 
-fn asc_01_1_34_def_of_printing(set: &str, number: &str) -> prizeline_core::CardDef {
-    crate::compile_standard_card_pool().unwrap().card_defs[pid(set, number).0 as usize]
-}
-
 #[test]
 fn asc_23_ethans_slugma_has_ethan_trait_and_hits_for_twenty() {
-    assert_ne!(asc_01_1_34_def_of_printing("ASC", "23").trait_mask & TRAIT_ETHAN, 0);
+    assert_ne!(def_of_printing("ASC", "23").trait_mask & TRAIT_ETHAN, 0);
     let mut g = Position::vs(
         pmon("ASC 23", &["Fire Energy"]),
         pmon("ASC 31", &[]).under(&["Pignite", "Tepig"]),
@@ -151,7 +150,7 @@ fn asc_23_ethans_slugma_has_ethan_trait_and_hits_for_twenty() {
 
 #[test]
 fn asc_24_ethans_magcargo_melt_away_and_lava_burst_cap_at_five() {
-    assert_ne!(asc_01_1_34_def_of_printing("ASC", "24").trait_mask & TRAIT_ETHAN, 0);
+    assert_ne!(def_of_printing("ASC", "24").trait_mask & TRAIT_ETHAN, 0);
     assert_eq!(pid("ASC", "222"), pid("ASC", "24"));
 
     // Melt Away: free retreat with 0 Energy; blocked with only 1 Energy (cost 3).
@@ -213,7 +212,9 @@ fn asc_28_camerupt_roasting_burn_requires_burn_and_power_stomp_discards_two() {
 
     let mut burned = Position::vs(
         pmon("ASC 28", &["Fire Energy"]).under_card(printed("ASC 27")),
-        pmon("ASC 31", &[]).under(&["Pignite", "Tepig"]).cond(COND_BURNED),
+        pmon("ASC 31", &[])
+            .under(&["Pignite", "Tepig"])
+            .cond(COND_BURNED),
     )
     .game();
     burned.act(ATTACK_0);
@@ -234,7 +235,7 @@ fn asc_28_camerupt_roasting_burn_requires_burn_and_power_stomp_discards_two() {
 
 #[test]
 fn asc_29_30_31_emboar_line_damage_burn_and_recoil() {
-    let emboar_def = asc_01_1_34_def_of_printing("ASC", "31");
+    let emboar_def = def_of_printing("ASC", "31");
     assert_eq!(emboar_def.prize_value, 3);
     assert_ne!(emboar_def.trait_mask & TRAIT_MEGA, 0);
     assert_eq!(pid("ASC", "273"), pid("ASC", "31"));
@@ -284,11 +285,7 @@ fn asc_34_salandit_ember_deals_thirty_and_discards_one_energy() {
 #[test]
 fn asc_36_scorbunny_quick_attack_coin_flip_and_reprint_alias() {
     assert_eq!(pid("ASC", "225"), pid("ASC", "36"));
-    let mut g = Position::vs(
-        pmon("ASC 36", &["Fire Energy"]),
-        mon("Dunsparce", &[]),
-    )
-    .game();
+    let mut g = Position::vs(pmon("ASC 36", &["Fire Energy"]), mon("Dunsparce", &[])).game();
     let mut tails = g.fork();
     tails.act(ATTACK_0);
     tails.resolve(&[TAILS]);
@@ -318,10 +315,7 @@ fn asc_37_raboot_attacks() {
 #[test]
 fn asc_38_cinderace_ex_tera_shield_flare_strike_lock_and_garnet_volley() {
     // Tera bench shield: opposing bench snipe deals 0 to Benched Cinderace ex.
-    let mut pos = Position::vs(
-        pmon("ASC 54", &["Water Energy"]),
-        mon("Dunsparce", &[]),
-    );
+    let mut pos = Position::vs(pmon("ASC 54", &["Water Energy"]), mon("Dunsparce", &[]));
     pos.board[OPP_BENCH] = pmon("ASC 38", &[]);
     let mut snipe_g = pos.game();
     snipe_g.act(ATTACK_0);
@@ -330,8 +324,11 @@ fn asc_38_cinderace_ex_tera_shield_flare_strike_lock_and_garnet_volley() {
 
     // Flare Strike: 280 damage + locked during owner's next turn.
     let mut g = Position::vs(
-        pmon("ASC 38", &["Fire Energy", "Fighting Energy", "Darkness Energy"])
-            .under(&["Raboot", "Scorbunny"]),
+        pmon(
+            "ASC 38",
+            &["Fire Energy", "Fighting Energy", "Darkness Energy"],
+        )
+        .under(&["Raboot", "Scorbunny"]),
         pmon("ASC 43", &[]).under(&["Croconaw", "Totodile"]),
     )
     .game();
@@ -343,8 +340,11 @@ fn asc_38_cinderace_ex_tera_shield_flare_strike_lock_and_garnet_volley() {
 
     // Garnet Volley: 180 damage to chosen Benched target.
     let mut pos2 = Position::vs(
-        pmon("ASC 38", &["Fire Energy", "Fighting Energy", "Darkness Energy"])
-            .under(&["Raboot", "Scorbunny"]),
+        pmon(
+            "ASC 38",
+            &["Fire Energy", "Fighting Energy", "Darkness Energy"],
+        )
+        .under(&["Raboot", "Scorbunny"]),
         mon("Dunsparce", &[]),
     );
     pos2.board[OPP_BENCH] = mon("Lillie's Clefairy ex", &[]);
@@ -358,8 +358,11 @@ fn asc_38_cinderace_ex_tera_shield_flare_strike_lock_and_garnet_volley() {
 fn asc_40_golduck_damp_locks_self_ko_and_hydro_pump_scales_water() {
     // Damp blocks Dusclops Cursed Blast while Golduck is in play.
     let mut pos = Position::vs(
-        pmon("ASC 40", &["Water Energy", "Water Energy", "Psychic Energy"])
-            .under_card(printed("ASC 39")),
+        pmon(
+            "ASC 40",
+            &["Water Energy", "Water Energy", "Psychic Energy"],
+        )
+        .under_card(printed("ASC 39")),
         mon("Dunsparce", &[]),
     );
     pos.board[OWN_BENCH] = mon("Dusclops", &[]);
@@ -368,8 +371,11 @@ fn asc_40_golduck_damp_locks_self_ko_and_hydro_pump_scales_water() {
 
     // Hydro Pump: 60 + 20 * 2 = 100 damage with 2 Water Energy attached.
     let mut g = Position::vs(
-        pmon("ASC 40", &["Water Energy", "Water Energy", "Psychic Energy"])
-            .under_card(printed("ASC 39")),
+        pmon(
+            "ASC 40",
+            &["Water Energy", "Water Energy", "Psychic Energy"],
+        )
+        .under_card(printed("ASC 39")),
         mon("Lillie's Clefairy ex", &[]),
     )
     .game();
@@ -416,8 +422,11 @@ fn asc_43_mega_feraligatr_ex_mortal_crunch_and_reprint_alias() {
     assert_eq!(pid("ASC", "274"), pid("ASC", "43"));
     // Undamaged target: 200 damage (370 HP target survives).
     let mut undamaged = Position::vs(
-        pmon("ASC 43", &["Water Energy", "Water Energy", "Psychic Energy"])
-            .under(&["Croconaw", "Totodile"]),
+        pmon(
+            "ASC 43",
+            &["Water Energy", "Water Energy", "Psychic Energy"],
+        )
+        .under(&["Croconaw", "Totodile"]),
         pmon("ASC 43", &[]).under(&["Croconaw", "Totodile"]),
     )
     .game();
@@ -426,8 +435,11 @@ fn asc_43_mega_feraligatr_ex_mortal_crunch_and_reprint_alias() {
 
     // Damaged target: 400 damage (KOs 370 HP Mega Feraligatr ex for 3 Prizes).
     let mut damaged = Position::vs(
-        pmon("ASC 43", &["Water Energy", "Water Energy", "Psychic Energy"])
-            .under(&["Croconaw", "Totodile"]),
+        pmon(
+            "ASC 43",
+            &["Water Energy", "Water Energy", "Psychic Energy"],
+        )
+        .under(&["Croconaw", "Totodile"]),
         pmon("ASC 43", &[]).under(&["Croconaw", "Totodile"]).dmg(10),
     )
     .game();
@@ -439,7 +451,10 @@ fn asc_43_mega_feraligatr_ex_mortal_crunch_and_reprint_alias() {
 fn asc_44_sneasel_beset_locks_retreat_next_opp_turn() {
     let mut pos = Position::vs(
         pmon("ASC 44", &["Water Energy", "Water Energy"]),
-        mon("Lillie's Clefairy ex", &["Psychic Energy", "Psychic Energy"]),
+        mon(
+            "Lillie's Clefairy ex",
+            &["Psychic Energy", "Psychic Energy"],
+        ),
     );
     pos.board[OPP_BENCH] = mon("Dunsparce", &[]);
     let mut g = pos.game();
@@ -455,8 +470,11 @@ fn asc_44_sneasel_beset_locks_retreat_next_opp_turn() {
 fn asc_45_weavile_hail_claw_discards_all_energy_and_paralyzes() {
     assert_eq!(pid("ASC", "228"), pid("ASC", "45"));
     let mut g = Position::vs(
-        pmon("ASC 45", &["Water Energy", "Water Energy", "Psychic Energy"])
-            .under_card(printed("ASC 44")),
+        pmon(
+            "ASC 45",
+            &["Water Energy", "Water Energy", "Psychic Energy"],
+        )
+        .under_card(printed("ASC 44")),
         mon("Lillie's Clefairy ex", &[]),
     )
     .game();
@@ -468,10 +486,7 @@ fn asc_45_weavile_hail_claw_discards_all_energy_and_paralyzes() {
 
 #[test]
 fn asc_49_ns_vanillite_call_for_family_and_empty_guards() {
-    let mut pos = Position::vs(
-        pmon("ASC 49", &["Psychic Energy"]),
-        mon("Dunsparce", &[]),
-    );
+    let mut pos = Position::vs(pmon("ASC 49", &["Psychic Energy"]), mon("Dunsparce", &[]));
     pos.deck[0] = vec![printed("ASC 52"), printed("ASC 55")];
     let mut g = pos.game();
     g.act(ATTACK_0);
@@ -485,8 +500,11 @@ fn asc_49_ns_vanillite_call_for_family_and_empty_guards() {
 #[test]
 fn asc_50_ns_vanillish_sheer_cold_locks_defender_attacks() {
     let mut g = Position::vs(
-        pmon("ASC 50", &["Water Energy", "Psychic Energy", "Psychic Energy"])
-            .under_card(printed("ASC 49")),
+        pmon(
+            "ASC 50",
+            &["Water Energy", "Psychic Energy", "Psychic Energy"],
+        )
+        .under_card(printed("ASC 49")),
         pmon("ASC 44", &["Water Energy", "Water Energy"]),
     )
     .game();
@@ -521,8 +539,11 @@ fn asc_51_ns_vanilluxe_snow_coating_and_blizzard() {
 
     // Blizzard: 120 to Active, 10 to each Benched (Tera bench shield blocks damage).
     let mut pos2 = Position::vs(
-        pmon("ASC 51", &["Water Energy", "Psychic Energy", "Psychic Energy"])
-            .under(&["N's Vanillish", "N's Vanillite"]),
+        pmon(
+            "ASC 51",
+            &["Water Energy", "Psychic Energy", "Psychic Energy"],
+        )
+        .under(&["N's Vanillish", "N's Vanillite"]),
         mon("Lillie's Clefairy ex", &[]),
     );
     pos2.board[OPP_BENCH] = mon("Dunsparce", &[]);
@@ -536,11 +557,7 @@ fn asc_51_ns_vanilluxe_snow_coating_and_blizzard() {
 
 #[test]
 fn asc_52_snom_icicle() {
-    let mut g = Position::vs(
-        pmon("ASC 52", &["Water Energy"]),
-        mon("Dunsparce", &[]),
-    )
-    .game();
+    let mut g = Position::vs(pmon("ASC 52", &["Water Energy"]), mon("Dunsparce", &[])).game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 20);
 }
@@ -608,8 +625,11 @@ fn asc_55_pikachu_attacks() {
 #[test]
 fn asc_56_raichu_quick_blow_and_strong_volt() {
     let mut g = Position::vs(
-        pmon("ASC 56", &["Lightning Energy", "Lightning Energy", "Psychic Energy"])
-            .under_card(printed("ASC 55")),
+        pmon(
+            "ASC 56",
+            &["Lightning Energy", "Lightning Energy", "Psychic Energy"],
+        )
+        .under_card(printed("ASC 55")),
         mon("Lillie's Clefairy ex", &[]),
     )
     .game();
@@ -625,16 +645,16 @@ fn asc_56_raichu_quick_blow_and_strong_volt() {
     g.act(ATTACK_1);
     g.act(choose("Lightning Energy"));
     assert_eq!(g.damage(OPP), 150);
-    assert_eq!(
-        g.energy(0),
-        ids(&["Lightning Energy", "Psychic Energy"])
-    );
+    assert_eq!(g.energy(0), ids(&["Lightning Energy", "Psychic Energy"]));
 }
 
 #[test]
 fn asc_58_voltorb_ex_hundred_hitting_ball() {
     let mut g = Position::vs(
-        pmon("ASC 58", &["Psychic Energy", "Psychic Energy", "Psychic Energy"]),
+        pmon(
+            "ASC 58",
+            &["Psychic Energy", "Psychic Energy", "Psychic Energy"],
+        ),
         pmon("ASC 31", &[]).under(&["Pignite", "Tepig"]),
     )
     .game();
@@ -754,22 +774,14 @@ fn asc_73_miraidon_ex_tera_shield_and_hadron_spark() {
     assert_eq!(g.damage(OPP), 240);
 
     // Slashing Claw deals 40.
-    let mut g = Position::vs(
-        pmon("ASC 73", &["Lightning Energy"]),
-        mon("Groudon", &[]),
-    )
-    .game();
+    let mut g = Position::vs(pmon("ASC 73", &["Lightning Energy"]), mon("Groudon", &[])).game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 40);
 }
 
 #[test]
 fn asc_74_clefairy_moon_kick_deals_40() {
-    let mut g = Position::vs(
-        pmon("ASC 74", &["Psychic Energy"; 2]),
-        mon("Groudon", &[]),
-    )
-    .game();
+    let mut g = Position::vs(pmon("ASC 74", &["Psychic Energy"; 2]), mon("Groudon", &[])).game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 40);
 }
@@ -795,11 +807,7 @@ fn asc_75_clefable_metronome_copies_opp_active_attack() {
 
 #[test]
 fn asc_77_team_rockets_exeggcute_focused_wish_coin_flip() {
-    let mut g = Position::vs(
-        pmon("ASC 77", &["Psychic Energy"]),
-        mon("Groudon", &[]),
-    )
-    .game();
+    let mut g = Position::vs(pmon("ASC 77", &["Psychic Energy"]), mon("Groudon", &[])).game();
     g.act(ATTACK_0);
     let mut tails = g.fork();
     g.flip(true);
@@ -810,11 +818,7 @@ fn asc_77_team_rockets_exeggcute_focused_wish_coin_flip() {
 
 #[test]
 fn asc_80_togepi_pound_deals_30() {
-    let mut g = Position::vs(
-        pmon("ASC 80", &["Psychic Energy"; 2]),
-        mon("Groudon", &[]),
-    )
-    .game();
+    let mut g = Position::vs(pmon("ASC 80", &["Psychic Energy"; 2]), mon("Groudon", &[])).game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 30);
 }
@@ -877,11 +881,7 @@ fn asc_86_mismagius_assassins_magic_requires_special_condition() {
 
 #[test]
 fn asc_87_ralts_collect_and_headbutt() {
-    let mut g = Position::vs(
-        pmon("ASC 87", &["Psychic Energy"]),
-        mon("Groudon", &[]),
-    )
-    .game();
+    let mut g = Position::vs(pmon("ASC 87", &["Psychic Energy"]), mon("Groudon", &[])).game();
     let mut headbutt = g.fork();
     g.act(ATTACK_0);
     assert_eq!(g.hand().len(), 1);
@@ -968,22 +968,14 @@ fn asc_89_mega_gardevoir_ex_overflowing_wishes_and_mega_symphonia() {
 
 #[test]
 fn asc_90_shuppet_spooky_shot_deals_20() {
-    let mut g = Position::vs(
-        pmon("ASC 90", &["Psychic Energy"]),
-        mon("Groudon", &[]),
-    )
-    .game();
+    let mut g = Position::vs(pmon("ASC 90", &["Psychic Energy"]), mon("Groudon", &[])).game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 20);
 }
 
 #[test]
 fn asc_93_swirlix_ram_deals_20() {
-    let mut g = Position::vs(
-        pmon("ASC 93", &["Psychic Energy"]),
-        mon("Groudon", &[]),
-    )
-    .game();
+    let mut g = Position::vs(pmon("ASC 93", &["Psychic Energy"]), mon("Groudon", &[])).game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 20);
 }
@@ -1004,16 +996,15 @@ fn asc_94_slurpuff_tackle_and_magical_shot() {
 
 #[test]
 fn asc_98_spectrier_spooky_shot_and_phantasmal_barrage() {
-    let mut g = Position::vs(
-        pmon("ASC 98", &["Psychic Energy"]),
-        mon("Genesect ex", &[]),
-    )
-    .game();
+    let mut g = Position::vs(pmon("ASC 98", &["Psychic Energy"]), mon("Genesect ex", &[])).game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 30);
 
     let mut pos = Position::vs(
-        pmon("ASC 98", &["Psychic Energy", "Psychic Energy", "Fighting Energy"]),
+        pmon(
+            "ASC 98",
+            &["Psychic Energy", "Psychic Energy", "Fighting Energy"],
+        ),
         mon("Genesect ex", &[]),
     );
     pos.board[OPP_BENCH] = mon("Genesect ex", &[]);
@@ -1142,7 +1133,12 @@ fn asc_107_regirock_ex_regi_charge_and_giant_rock() {
         pmon("ASC 107", &["Psychic Energy"]),
         mon("Genesect ex", &[]),
     );
-    pos.discard[0] = cards(&["Fighting Energy", "Fighting Energy", "Fighting Energy", "Psychic Energy"]);
+    pos.discard[0] = cards(&[
+        "Fighting Energy",
+        "Fighting Energy",
+        "Fighting Energy",
+        "Psychic Energy",
+    ]);
     let mut g = pos.game();
     g.act(ATTACK_0);
     assert_eq!(g.choices(), ids(&["Fighting Energy"]));
@@ -1419,7 +1415,10 @@ fn asc_129_mightyena_kick_away_opponent_chooses_replacement_and_sharp_fang() {
 #[test]
 fn asc_130_131_132_galarian_zigzagoon_line_and_obstagoon_attacks() {
     // Evolution chain + vanilla attacks.
-    let mut pos = Position::vs(pmon("ASC 130", &["Darkness Energy"]), pmon("ASC 152", &[]).under(&["Dragonair", "Dratini"]));
+    let mut pos = Position::vs(
+        pmon("ASC 130", &["Darkness Energy"]),
+        pmon("ASC 152", &[]).under(&["Dragonair", "Dratini"]),
+    );
     pos.hand[0] = vec![printed("ASC 131")];
     let mut g = pos.game();
     assert!(g.legal(Action::Evolve {
@@ -1447,7 +1446,9 @@ fn asc_130_131_132_galarian_zigzagoon_line_and_obstagoon_attacks() {
         let mut g = Position::vs(
             pmon("ASC 132", &["Darkness Energy"; 3])
                 .under(&["Galarian Zigzagoon", "Galarian Linoone"]),
-            pmon("ASC 152", &[]).under(&["Dragonair", "Dratini"]).dmg(prior),
+            pmon("ASC 152", &[])
+                .under(&["Dragonair", "Dratini"])
+                .dmg(prior),
         )
         .game();
         g.act(ATTACK_0);
@@ -1456,15 +1457,19 @@ fn asc_130_131_132_galarian_zigzagoon_line_and_obstagoon_attacks() {
 
     // Punk Smash: 160 and discards exactly 1 Energy card.
     let mut g = Position::vs(
-        pmon("ASC 132", &["Darkness Energy", "Fire Energy", "Water Energy"])
-            .under(&["Galarian Zigzagoon", "Galarian Linoone"]),
+        pmon(
+            "ASC 132",
+            &["Darkness Energy", "Fire Energy", "Water Energy"],
+        )
+        .under(&["Galarian Zigzagoon", "Galarian Linoone"]),
         pmon("ASC 152", &[]).under(&["Dragonair", "Dratini"]),
     )
     .game();
     g.act(ATTACK_1);
-    assert_eq!(g.damage(OPP), 160);
+    assert_eq!(g.damage(OPP), 0);
     assert!(!g.legal(Action::Done));
     g.act(choose("Fire Energy"));
+    assert_eq!(g.damage(OPP), 160);
     assert_eq!(g.energy(0).len(), 2);
     assert!(g.discard().contains(&id("Fire Energy")));
     assert_eq!(pid("ASC", "245"), pid("ASC", "132"));
@@ -1506,7 +1511,10 @@ fn asc_135_mega_scrafty_ex_retaliates_even_on_ko_and_outlaw_leg() {
     // Counterattacking Crest places 5 counters on attacker when damaged (non-KO).
     let mut g = Position::vs(
         pmon("ASC 135", &[]).under_card(printed("ASC 134")),
-        pmon("ASC 153", &["Fire Energy", "Lightning Energy", "Metal Energy"]),
+        pmon(
+            "ASC 153",
+            &["Fire Energy", "Lightning Energy", "Metal Energy"],
+        ),
     )
     .game();
     g.act(Action::EndTurn);
@@ -1517,8 +1525,11 @@ fn asc_135_mega_scrafty_ex_retaliates_even_on_ko_and_outlaw_leg() {
     // Counterattacking Crest also fires when Mega Scrafty ex is Knocked Out.
     let mut pos = Position::vs(
         pmon("ASC 135", &[]).under_card(printed("ASC 134")),
-        pmon("ASC 152", &["Water Energy", "Lightning Energy", "Lightning Energy"])
-            .under(&["Dragonair", "Dratini"]),
+        pmon(
+            "ASC 152",
+            &["Water Energy", "Lightning Energy", "Lightning Energy"],
+        )
+        .under(&["Dragonair", "Dratini"]),
     );
     pos.board[OWN_BENCH] = pmon("ASC 134", &[]);
     let mut g = pos.game();
@@ -1613,7 +1624,10 @@ fn asc_141_hoopa_filch_and_knuckle_impact_self_lock() {
 
 #[test]
 fn asc_144_mawile_call_for_family_and_bite() {
-    let mut pos = Position::vs(pmon("ASC 144", &["Metal Energy"; 3]), pmon("ASC 152", &[]).under(&["Dragonair", "Dratini"]));
+    let mut pos = Position::vs(
+        pmon("ASC 144", &["Metal Energy"; 3]),
+        pmon("ASC 152", &[]).under(&["Dragonair", "Dratini"]),
+    );
     pos.deck[0] = vec![printed("ASC 146"), printed("ASC 150"), printed("ASC 147")];
     pos.pad = Pad::Discard;
     let mut g = pos.game();
@@ -1627,7 +1641,11 @@ fn asc_144_mawile_call_for_family_and_bite() {
     assert_eq!(g.slot_def(OWN_BENCH + 1), Some(pid("ASC", "150")));
 
     // Bite deals 90.
-    let mut g = Position::vs(pmon("ASC 144", &["Metal Energy"; 3]), pmon("ASC 152", &[]).under(&["Dragonair", "Dratini"])).game();
+    let mut g = Position::vs(
+        pmon("ASC 144", &["Metal Energy"; 3]),
+        pmon("ASC 152", &[]).under(&["Dragonair", "Dratini"]),
+    )
+    .game();
     g.act(ATTACK_1);
     assert_eq!(g.damage(OPP), 90);
     assert_eq!(pid("ASC", "246"), pid("ASC", "144"));
@@ -1635,7 +1653,10 @@ fn asc_144_mawile_call_for_family_and_bite() {
 
 #[test]
 fn asc_145_registeel_ex_regi_charge_and_protecting_steel() {
-    let mut pos = Position::vs(pmon("ASC 145", &["Metal Energy"]), pmon("ASC 152", &[]).under(&["Dragonair", "Dratini"]));
+    let mut pos = Position::vs(
+        pmon("ASC 145", &["Metal Energy"]),
+        pmon("ASC 152", &[]).under(&["Dragonair", "Dratini"]),
+    );
     pos.discard[0] = cards(&["Metal Energy", "Metal Energy", "Fire Energy"]);
     let mut g = pos.game();
     g.act(ATTACK_0);
@@ -1648,8 +1669,11 @@ fn asc_145_registeel_ex_regi_charge_and_protecting_steel() {
     // Protecting Steel reduces next incoming attack by 50 (after W/R).
     let mut g = Position::vs(
         pmon("ASC 145", &["Metal Energy"; 4]),
-        pmon("ASC 153", &["Fire Energy", "Lightning Energy", "Metal Energy"])
-            .tools(&["Hero's Cape"]),
+        pmon(
+            "ASC 153",
+            &["Fire Energy", "Lightning Energy", "Metal Energy"],
+        )
+        .tools(&["Hero's Cape"]),
     )
     .game();
     g.act(ATTACK_1);
@@ -1661,7 +1685,10 @@ fn asc_145_registeel_ex_regi_charge_and_protecting_steel() {
 
 #[test]
 fn asc_146_147_pawniard_push_down_and_bisharp_rapid_draw() {
-    let mut pos = Position::vs(pmon("ASC 146", &["Metal Energy"]), pmon("ASC 152", &[]).under(&["Dragonair", "Dratini"]));
+    let mut pos = Position::vs(
+        pmon("ASC 146", &["Metal Energy"]),
+        pmon("ASC 152", &[]).under(&["Dragonair", "Dratini"]),
+    );
     pos.board[OPP_BENCH] = pmon("ASC 150", &[]);
     let mut g = pos.game();
     g.act(ATTACK_0);
@@ -1685,14 +1712,21 @@ fn asc_146_147_pawniard_push_down_and_bisharp_rapid_draw() {
 #[test]
 fn asc_153_rayquaza_breakthrough_assault_and_dragon_claw() {
     for (moved, expected) in [(false, 20), (true, 110)] {
-        let mut body = pmon("ASC 153", &["Fire Energy", "Lightning Energy", "Metal Energy"]);
+        let mut body = pmon(
+            "ASC 153",
+            &["Fire Energy", "Lightning Energy", "Metal Energy"],
+        );
         body.moved_to_active_this_turn = moved;
-        let mut g = Position::vs(body, pmon("ASC 152", &[]).under(&["Dragonair", "Dratini"])).game();
+        let mut g =
+            Position::vs(body, pmon("ASC 152", &[]).under(&["Dragonair", "Dratini"])).game();
         g.act(ATTACK_0);
         assert_eq!(g.damage(OPP), expected);
     }
     let mut g = Position::vs(
-        pmon("ASC 153", &["Fire Energy", "Lightning Energy", "Metal Energy"]),
+        pmon(
+            "ASC 153",
+            &["Fire Energy", "Lightning Energy", "Metal Energy"],
+        ),
         pmon("ASC 152", &[]).under(&["Dragonair", "Dratini"]),
     )
     .game();
@@ -1768,12 +1802,9 @@ fn asc_157_noivern_agility_shields_on_heads_only() {
     tails_game.resolve(&[TAILS]);
     assert_eq!(tails_game.damage(OPP), 40);
     assert!(
-        !tails_game
-            .state
-            .active_effects_view()
-            .iter()
-            .any(|e| e.kind == EffectKind::PreventDamageAndEffectsHost
-                && e.subject_seat == Seat::P0)
+        !tails_game.state.active_effects_view().iter().any(|e| e.kind
+            == EffectKind::PreventDamageAndEffectsHost
+            && e.subject_seat == Seat::P0)
     );
 }
 
@@ -1922,7 +1953,12 @@ fn asc_178_terapagos_prism_charge_attaches_distinct_basic_energy_to_tera_only() 
     );
     pos.board[OWN_BENCH] = mon("Dragapult ex", &[]); // Tera
     pos.board[OWN_BENCH + 1] = mon("Mega Kangaskhan ex", &[]); // non-Tera
-    pos.deck[0] = cards(&["Fire Energy", "Fire Energy", "Water Energy", "Lightning Energy"]);
+    pos.deck[0] = cards(&[
+        "Fire Energy",
+        "Fire Energy",
+        "Water Energy",
+        "Lightning Energy",
+    ]);
     let mut g = pos.game();
     g.act(ATTACK_0);
 
@@ -2012,16 +2048,22 @@ fn asc_190_iris_unplayable_without_discard_empty_deck_or_seven_other_cards() {
 
 #[test]
 fn asc_191_light_ball_boosts_pikachu_ex_vs_active_ex_before_wr() {
-    let attacker = pmon("ASC 276", &["Lightning Energy", "Lightning Energy", "Psychic Energy"])
-        .tools(&["Light Ball"]);
+    let attacker = pmon(
+        "ASC 276",
+        &["Lightning Energy", "Lightning Energy", "Psychic Energy"],
+    )
+    .tools(&["Light Ball"]);
     // Neutral ex Active: 120 + 50 = 170.
     let mut g = Position::vs(attacker, mon("Fezandipiti ex", &[])).game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 170);
 
     // Lightning-weak ex Active (Mega Starmie ex, 330 HP): (120 + 50) * 2 = 340 (KO).
-    let attacker = pmon("ASC 276", &["Lightning Energy", "Lightning Energy", "Psychic Energy"])
-        .tools(&["Light Ball"]);
+    let attacker = pmon(
+        "ASC 276",
+        &["Lightning Energy", "Lightning Energy", "Psychic Energy"],
+    )
+    .tools(&["Light Ball"]);
     let mut weak = Position::vs(attacker, mon("Mega Starmie ex", &[]));
     weak.board[OPP_BENCH] = mon("Chikorita", &[]);
     let mut g = weak.game();
@@ -2032,8 +2074,11 @@ fn asc_191_light_ball_boosts_pikachu_ex_vs_active_ex_before_wr() {
 #[test]
 fn asc_191_light_ball_ignores_non_pikachu_non_ex_and_jamming_tower() {
     // Non-ex target (Team Rocket's Spidops, 130 HP): 120, not 170.
-    let attacker = pmon("ASC 276", &["Lightning Energy", "Lightning Energy", "Psychic Energy"])
-        .tools(&["Light Ball"]);
+    let attacker = pmon(
+        "ASC 276",
+        &["Lightning Energy", "Lightning Energy", "Psychic Energy"],
+    )
+    .tools(&["Light Ball"]);
     let mut g = Position::vs(
         attacker,
         mon("Team Rocket's Spidops", &[]).under(&["Team Rocket's Tarountula"]),
@@ -2049,8 +2094,11 @@ fn asc_191_light_ball_ignores_non_pikachu_non_ex_and_jamming_tower() {
     assert_eq!(g.damage(OPP), 20);
 
     // Jamming Tower suppresses Light Ball.
-    let attacker = pmon("ASC 276", &["Lightning Energy", "Lightning Energy", "Psychic Energy"])
-        .tools(&["Light Ball"]);
+    let attacker = pmon(
+        "ASC 276",
+        &["Lightning Energy", "Lightning Energy", "Psychic Energy"],
+    )
+    .tools(&["Light Ball"]);
     let mut pos = Position::vs(attacker, mon("Fezandipiti ex", &[]));
     pos.stadium = Some((card("Jamming Tower"), Seat::P1));
     let mut g = pos.game();
@@ -2213,7 +2261,11 @@ fn asc_251_sprigatito_ex_scratch_and_magical_leaf_heal() {
     assert_eq!(g.damage(OPP), 20);
 
     let mut g = Position::vs(
-        pmon("ASC 251", &["Grass Energy", "Psychic Energy", "Psychic Energy"]).dmg(50),
+        pmon(
+            "ASC 251",
+            &["Grass Energy", "Psychic Energy", "Psychic Energy"],
+        )
+        .dmg(50),
         mon("Fezandipiti ex", &[]),
     )
     .game();
@@ -2256,7 +2308,10 @@ fn asc_267_mega_diancie_ex_diamond_coat_and_garland_ray() {
 
     // Garland Ray discards 0, 1, or 2 Energy cards (including Special Energy) for 120 each.
     let base = Position::vs(
-        pmon("ASC 267", &["Psychic Energy", "Psychic Energy", "Prism Energy"]),
+        pmon(
+            "ASC 267",
+            &["Psychic Energy", "Psychic Energy", "Prism Energy"],
+        ),
         mon("Mega Venusaur ex", &[]).under(&["Ivysaur", "Bulbasaur"]),
     )
     .game();
@@ -2287,7 +2342,10 @@ fn asc_267_mega_diancie_ex_diamond_coat_and_garland_ray() {
 fn asc_276_pikachu_ex_thunderbolt_deals_120_and_gives_two_prizes() {
     assert_eq!(def_of("Pikachu ex").prize_value, 2);
     let mut g = Position::vs(
-        pmon("ASC 276", &["Lightning Energy", "Lightning Energy", "Psychic Energy"]),
+        pmon(
+            "ASC 276",
+            &["Lightning Energy", "Lightning Energy", "Psychic Energy"],
+        ),
         mon("Fezandipiti ex", &[]),
     )
     .game();

@@ -65,8 +65,7 @@ fn por_4_and_5_snivy_recoils_and_servine_deals_40() {
 
 #[test]
 fn por_6_serperior_scales_with_board_and_boosts_with_discarded_rosas_encouragement() {
-    let mut serperior = pmon("POR 6", &["Grass Energy"; 3]);
-    serperior.under_evolutions = Box::leak(Box::new([printed("POR 5"), printed("POR 4")]));
+    let serperior = pmon("POR 6", &["Grass Energy"; 3]).under_printings(["POR 5", "POR 4"]);
     let mut pos = Position::vs(serperior, mon("Mega Starmie ex", &[]).under(&["Staryu"]));
     pos.board[1] = pmon("POR 4", &[]);
     pos.board[2] = pmon("POR 15", &[]);
@@ -100,8 +99,7 @@ fn por_10_rowlet_find_a_friend_reveals_pokemon_and_shuffles() {
 
 #[test]
 fn por_14_talonflame_sky_hunt_requires_opp_hand_and_discards_randomly_on_heads() {
-    let mut talonflame = pmon("POR 14", &["Fire Energy"; 2]);
-    talonflame.under_evolutions = Box::leak(Box::new([printed("POR 13"), printed("DLR 86")]));
+    let talonflame = pmon("POR 14", &["Fire Energy"; 2]).under_printings(["POR 13", "DLR 86"]);
     let mut empty = Position::vs(talonflame, mon("Latias ex", &[]));
     empty.hand[1] = vec![];
     assert!(!empty.game().legal(ability(0)));
@@ -141,14 +139,20 @@ fn por_16_salazzle_ex_searches_privately_and_dire_nails_burns_poisons_and_switch
     g.act(target(1));
     g.resolve(&[TAILS]);
     assert_eq!(g.slot_def(0), Some(pid("POR", "15")));
-    assert_eq!(g.conditions(OPP) & (COND_BURNED | COND_POISONED), COND_BURNED | COND_POISONED);
+    assert_eq!(
+        g.conditions(OPP) & (COND_BURNED | COND_POISONED),
+        COND_BURNED | COND_POISONED
+    );
     assert_eq!(g.damage(OPP), 130);
 }
 
 #[test]
 fn por_17_turtonator_shell_spikes_discards_attacker_energy_even_when_ko() {
     let mut pos = Position::vs(
-        mon("Latias ex", &["Psychic Energy", "Psychic Energy", "Fire Energy"]),
+        mon(
+            "Latias ex",
+            &["Psychic Energy", "Psychic Energy", "Fire Energy"],
+        ),
         pmon("POR 17", &[]),
     );
     pos.board[OPP_BENCH] = pmon("POR 15", &[]);
@@ -164,7 +168,10 @@ fn por_17_turtonator_shell_spikes_discards_attacker_energy_even_when_ko() {
 #[test]
 fn por_22_lapras_ex_hydro_turn_scales_with_water_energy_and_switches() {
     let mut pos = Position::vs(
-        pmon("POR 22", &["Water Energy", "Water Energy", "Psychic Energy"]),
+        pmon(
+            "POR 22",
+            &["Water Energy", "Water Energy", "Psychic Energy"],
+        ),
         mon("Latias ex", &[]),
     );
     pos.board[1] = pmon("POR 15", &[]);
@@ -477,7 +484,11 @@ fn por_65_diggersby_earthquake_hits_active_and_own_bench_and_respects_tera_shiel
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 140);
     assert_eq!(g.damage(OWN_BENCH), 30);
-    assert_eq!(g.damage(OWN_BENCH + 1), 0, "Tera bench shield stops own attack damage");
+    assert_eq!(
+        g.damage(OWN_BENCH + 1),
+        0,
+        "Tera bench shield stops own attack damage"
+    );
     assert_eq!(g.damage(OWN_BENCH + 2), 30);
     assert_eq!(g.view().active_seat, Seat::P1);
 }
@@ -506,23 +517,25 @@ fn por_65_diggersby_earthquake_without_bench_and_whap_down() {
 #[test]
 fn por_67_furfrou_hand_trim_is_noop_at_five_or_fewer_and_trims_to_five() {
     for start in [0usize, 4, 5] {
-        let mut pos = Position::vs(
-            pmon("POR 67", &["Psychic Energy"]),
-            mon("Passimian", &[]),
-        );
+        let mut pos = Position::vs(pmon("POR 67", &["Psychic Energy"]), mon("Passimian", &[]));
         pos.hand[1] = vec![card("Fire Energy"); start];
         let mut g = pos.game();
         g.act(ATTACK_0);
-        assert_eq!(g.state.phase(), Phase::Main, "no chance nodes when opp hand <= 5");
-        assert_eq!(g.opp_view().own_hand.len(), start + 1, "includes P1 turn-start draw");
+        assert_eq!(
+            g.state.phase(),
+            Phase::Main,
+            "no chance nodes when opp hand <= 5"
+        );
+        assert_eq!(
+            g.opp_view().own_hand.len(),
+            start + 1,
+            "includes P1 turn-start draw"
+        );
         assert_eq!(g.opp_view().own_discard.len(), 0);
     }
 
     for start in [6usize, 7, 8, 9, 12] {
-        let mut pos = Position::vs(
-            pmon("POR 67", &["Psychic Energy"]),
-            mon("Passimian", &[]),
-        );
+        let mut pos = Position::vs(pmon("POR 67", &["Psychic Energy"]), mon("Passimian", &[]));
         pos.hand[1] = vec![card("Fire Energy"); start];
         let mut g = pos.game();
         g.act(ATTACK_0);
@@ -532,7 +545,11 @@ fn por_67_furfrou_hand_trim_is_noop_at_five_or_fewer_and_trims_to_five() {
             flips += 1;
         }
         assert_eq!(flips, start - 5);
-        assert_eq!(g.opp_view().own_hand.len(), 6, "5 remaining plus P1 turn-start draw");
+        assert_eq!(
+            g.opp_view().own_hand.len(),
+            6,
+            "5 remaining plus P1 turn-start draw"
+        );
         assert_eq!(g.opp_view().own_discard.len(), start - 5);
         assert_eq!(g.view().active_seat, Seat::P1);
     }

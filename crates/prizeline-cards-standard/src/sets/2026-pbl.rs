@@ -159,7 +159,7 @@ define_set! {
     })?]);
 
     "22" stage1("Palafin", Water, 150).cats(&[ActiveAttackDamage])
-        .verified("Distinct from TWM 60 Palafin. Stage 1 Water from Finizen, 150 HP, weak Lightning, retreat 2. Two Water deal 80, or 280 when the opponent has exactly 1 Prize card remaining.")
+        .verified("Distinct from TWM 60 Palafin. Stage 1 Water from Finizen, 150 HP, weak Lightning, retreat 2. Two Water deal 80. The damage rises to 280 only if the opposing Prize pile holds a single card.")
     => creature(Lightning, 2).evolves("Finizen").attacks(vec![attack(
         EnergyCost::single(Water, 2, 0),
         80,
@@ -718,10 +718,7 @@ define_set! {
             );
             b.shuffle_deck(Actor);
         })?)
-        .attacks(vec![attack(cost_c(3), 130, |b| {
-            b.deal_active_damage(130)
-                .move_host_energy(1, 1, CardFilter::AnyEnergy, false, false);
-        })?]);
+        .attacks(vec![energy_discard_attack(cost_c(3), 130, 1, None)?]);
 
     "71" basic("Bombirdier", Colorless, 100)
         .cats(&[CoinFlipChance, DeckSearchAndShuffle, ActiveAttackDamage])

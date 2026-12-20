@@ -81,6 +81,10 @@ pub fn def_of(name: &str) -> CardDef {
     compile_standard_card_pool().unwrap().card_defs[id(name).0 as usize]
 }
 
+pub fn def_of_printing(set: &str, number: &str) -> CardDef {
+    compile_standard_card_pool().unwrap().card_defs[pid(set, number).0 as usize]
+}
+
 /// Lasting effect `kind` on `seat` (bound to `slot` when set) through turn 10.
 pub fn effect(kind: EffectKind, seat: Seat, slot: Option<usize>, param: u16) -> SettledEffect {
     SettledEffect {
@@ -101,6 +105,8 @@ pub trait SlotExt: Sized {
     fn tools(self, names: &[&str]) -> Self;
     fn under(self, names: &[&str]) -> Self;
     fn under_card(self, card: Card) -> Self;
+    /// Evolution stack by printing, most recent first.
+    fn under_printings<const N: usize>(self, printings: [&str; N]) -> Self;
     fn dmg(self, damage: u16) -> Self;
     fn entered(self, turn: u16) -> Self;
     fn cond(self, conditions: u8) -> Self;
@@ -117,6 +123,10 @@ impl SlotExt for SettledBoardSlot<'static> {
     }
     fn under_card(mut self, card: Card) -> Self {
         self.under_evolutions = Box::leak(Box::new([card]));
+        self
+    }
+    fn under_printings<const N: usize>(mut self, printings: [&str; N]) -> Self {
+        self.under_evolutions = Box::leak(Box::new(printings.map(printed)));
         self
     }
     fn dmg(mut self, damage: u16) -> Self {

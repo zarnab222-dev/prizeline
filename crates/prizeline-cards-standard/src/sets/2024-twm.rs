@@ -404,7 +404,7 @@ define_set! {
 
     "95" basic("Munkidori", Psychic, 110)
         .cats(&[MoveDamageCounters, ActiveAttackDamage, ApplySpecialCondition])
-        .draft("Darkness-gated once-per-turn move up to 3 counters + Confused attack"),
+        .verified("Once per turn with Darkness attached, transfer one to three counters from one friendly creature to one opposing creature. The attack deals 60 and causes Confusion."),
         reprints [("ASC", "99")]
     => creature(Darkness, 1)
         .resist(Fighting)
@@ -547,7 +547,7 @@ define_set! {
     ]);
 
     "129" stage1("Drakloak", Dragon, 90).cats(&[TopDeckSplit, ActiveAttackDamage])
-        .draft("Once-per-turn top-2 peek: 1 to hand, 1 to bottom of deck"),
+        .verified("Once per turn, inspect the first two cards privately, keep one and move the other to the bottom. Fire and Psychic pay for 70 damage."),
         reprints [("ASC", "159"), ("ASC", "248")]
     => no_weakness(1)
         .evolves("Dreepy")
@@ -559,7 +559,7 @@ define_set! {
 
     "130" stage2("Dragapult ex", Dragon, 320).ex().tera()
         .cats(&[PreventBenchAttackDamage, ActiveAttackDamage, PlaceDamageCounters])
-        .draft("Tera bench attack-damage prevention + 200 active + 6 bench counters"),
+        .verified("Tera shields this creature from attack damage on the Bench. The first attack hits for 70. The second deals 200 to the Active and allocates six counters across the opposing Bench."),
         reprints [("ASC", "160")]
     => no_weakness(1).evolves("Drakloak").attacks(vec![
         plain_attack(cost_c(1), 70)?,
