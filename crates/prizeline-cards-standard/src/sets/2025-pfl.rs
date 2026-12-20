@@ -185,7 +185,7 @@ define_set! {
         })?]);
 
     "14" basic("Moltres", Fire, 120).cats(&[ActiveAttackDamage])
-        .draft("Attack gains 90 against an opposing Active ex.")
+        .verified("Basic Fire, 120 HP, weak Water, retreat 1. One Fire deals 20, or 110 against an opposing Active Pokemon ex.")
     => creature(Water, 1).attacks(vec![ex_bonus_attack(fire, 20, 90)?]);
 
     "15" basic("Darumaka", Fire, 80).cats(&[ActiveAttackDamage])
@@ -348,9 +348,7 @@ define_set! {
                 },
             );
         })?,
-        attack(EnergyCost::single(Water, 1, 3), 200, |b| {
-            b.deal_active_damage(200).discard_host_energy_by_units(2);
-        })?,
+        energy_discard_attack(EnergyCost::single(Water, 1, 3), 200, 2, None)?,
     ]);
 
     "27" basic("Piplup", Water, 70).cats(&[DeckSearchAndShuffle, ActiveAttackDamage])
@@ -641,7 +639,7 @@ define_set! {
     => creature(Lightning, 1).resist(Fighting).evolves("Murkrow").attacks(vec![
         plain_attack(EnergyCost::single(Darkness, 1, 0), 30)?,
         attack(EnergyCost::single(Darkness, 2, 1), 0, |b| {
-            b.discard_host_energy_by_units(2).bench_snipe_damage(120);
+            b.hit_with_energy_discard(120, 2, None, true);
         })?,
     ]);
 
@@ -910,7 +908,7 @@ define_set! {
     ]);
 
     "85" stadium("Battle Cage").cats(&[PreventBenchCounters])
-        .draft("Stadium: prevents opp attack/ability damage counters on either bench"),
+        .verified("Stadium preventing opposing attack and Ability damage counters from being placed on Benched creatures for either player. Equivalent printing: https://limitlesstcg.com/cards/PFL/116."),
         reprints [("PFL", "116")]
     => passive(PassiveEffect::PreventBenchCountersStadium);
 
@@ -955,7 +953,7 @@ define_set! {
     })?;
 
     "87" supporter("Dawn").cats(&[DeckSearchAndShuffle])
-        .draft("Search deck for up to 1 Basic, 1 Stage 1, and 1 Stage 2 Pokemon to hand"),
+        .verified("Supporter requiring a non-empty deck: searches the deck for up to one Basic, one Stage 1, and one Stage 2 creature, reveals them into hand, and shuffles. Equivalent printings: https://limitlesstcg.com/cards/PFL/118, https://limitlesstcg.com/cards/PFL/129."),
         reprints [("PFL", "118"), ("PFL", "129")]
     => trainer(|b| {
         b.precondition(Condition::DeckNonEmpty(Actor));

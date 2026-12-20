@@ -25,7 +25,6 @@ define_set! {
         use Element::{
             Darkness, Fighting, Fire, Grass, Lightning, Metal, Psychic, Water,
         };
-        
         use RelSeat::Actor;
         let rwl = EnergyCost::triple(Fire, 1, Water, 1, Lightning, 1, 0);
     }
@@ -48,7 +47,8 @@ define_set! {
     => creature(Fire, 2).attacks(vec![plain_attack(EnergyCost::single(Grass, 1, 1), 60)?]);
 
     "5" stage1("Leafeon", Grass, 120).cats(&[ActiveAttackDamage])
-        .verified("Stage 1 Grass from Eevee, 120 HP, Fire weakness, retreat 1. One Colorless attaches one Basic Grass Energy from hand to a chosen friendly Benched creature and, if attached, heals all damage from that creature. Grass plus Colorless deals 70.")
+        .verified("Stage 1 Grass from Eevee, 120 HP, Fire weakness, retreat 1. One Colorless attaches one Basic Grass Energy from hand to a chosen friendly Benched creature and, if attached, heals all damage from that creature. Grass plus Colorless deals 70."),
+        reprints [("TWM", "11")]
     => creature(Fire, 1).evolves("Eevee").attacks(vec![
         attack(cost_c(1), 0, |b| {
             b.attach_to_distinct_targets(
@@ -93,14 +93,16 @@ define_set! {
     ]);
 
     "7" basic("Cottonee", Grass, 60).cats(&[CoinFlipChance, ActiveAttackDamage])
-        .verified("Basic Grass, 60 HP, Fire weakness, retreat 1. One Grass flips 3 coins and deals 10 damage per heads.")
+        .verified("Basic Grass, 60 HP, Fire weakness, retreat 1. One Grass flips 3 coins and deals 10 damage per heads."),
+        reprints [("TEF", "14")]
     => creature(Fire, 1).attacks(vec![attack(EnergyCost::single(Grass, 1, 0), 0, |b| {
         damage_per_heads(b, 3, 10);
     })?]);
 
     "8" stage1("Whimsicott", Grass, 100)
         .cats(&[ReactiveTrigger, EnergyRemoval, ActiveAttackDamage])
-        .verified("Stage 1 Grass from Cottonee, 100 HP, Fire weakness, retreat 1. Optional evolve-from-hand Ability: if the owner's Active Grass creature bears damage, heal all damage from it and then discard all Energy attached to it. One Grass deals 40.")
+        .verified("Stage 1 Grass from Cottonee, 100 HP, Fire weakness, retreat 1. Optional evolve-from-hand Ability: if the owner's Active Grass creature bears damage, heal all damage from it and then discard all Energy attached to it. One Grass deals 40."),
+        reprints [("TEF", "15")]
     => CardDraft {
         with_predicates: Some(pre_8_whimsicott_trigger),
         ..creature(Fire, 1)
@@ -168,7 +170,7 @@ define_set! {
     "17" basic("Hearthflame Mask Ogerpon ex", Fire, 210).ex().tera()
         .cats(&[PreventBenchAttackDamage, ActiveAttackDamage, EnergyRemoval])
         .verified("Basic Fire Tera ex (2 Prizes), 210 HP, Water weakness, retreat 1. Fire plus two Colorless deal 20 per damage counter on this creature. Three Fire deal 140, or 280 and discard all Energy from this creature when the opposing Active is an Evolution creature. Equivalent printing: https://limitlesstcg.com/cards/PRE/148."),
-        reprints [("PRE", "148")]
+        reprints [("PRE", "148"), ("TWM", "40"), ("TWM", "192"), ("TWM", "212")]
     => creature(Water, 1).attacks(vec![
         attack(EnergyCost::single(Fire, 1, 2), 0, |b| {
             b.deal_scaled_damage(0, 20, DamageScale::HostDamageCounters, false);
@@ -417,7 +419,8 @@ define_set! {
         ]);
 
     "45" basic("Fezandipiti", Psychic, 120).cats(&[CoinFlipChance, ActiveAttackDamage])
-        .verified("Basic Psychic, 120 HP, Metal weakness, retreat 1. Ability: while this creature has any Darkness Energy attached, flip a coin whenever it would take attack damage and prevent that damage on heads. One Psychic deals 30 per Energy unit attached to this creature.")
+        .verified("Basic Psychic, 120 HP, Metal weakness, retreat 1. Ability: while this creature has any Darkness Energy attached, flip a coin whenever it would take attack damage and prevent that damage on heads. One Psychic deals 30 per Energy unit attached to this creature."),
+        reprints [("SFA", "73"), ("TWM", "96")]
     => creature(Element::Metal, 1)
         .gated_passive(
             Some(Condition::HostHasEnergy(Darkness)),
@@ -429,7 +432,8 @@ define_set! {
 
     "46" basic("Iron Boulder", Psychic, 140).traits(crate::traits::TRAIT_FUTURE)
         .cats(&[ActiveAttackDamage])
-        .verified_src("https://limitlesstcg.com/cards/PRE/46; https://pkmncards.com/card/iron-boulder-prismatic-evolutions-pre-046/ (Future tag)", "Future Basic Psychic, 140 HP, Darkness weakness, Fighting resistance (-30), retreat 3. Psychic plus Colorless deals 170 only when both players hold the same number of cards in hand; otherwise does nothing.")
+        .verified_src("https://limitlesstcg.com/cards/PRE/46; https://pkmncards.com/card/iron-boulder-prismatic-evolutions-pre-046/ (Future tag)", "Future Basic Psychic, 140 HP, Darkness weakness, Fighting resistance (-30), retreat 3. Psychic plus Colorless deals 170 only when both players hold the same number of cards in hand; otherwise does nothing."),
+        reprints [("SCR", "71")]
     => creature(Darkness, 3)
         .resist(Fighting)
         .attacks(vec![attack(EnergyCost::single(Psychic, 1, 1), 170, |b| {
@@ -498,7 +502,8 @@ define_set! {
         ]);
 
     "54" basic("Bloodmoon Ursaluna", Fighting, 150).cats(&[ReactiveTrigger, ActiveAttackDamage])
-        .verified("Benching it from hand during its owner's turn optionally lets up to two Basic Fighting Energy cards attach from hand onto it without disclosing hidden hand contents before the choice. Its attack deals 100 plus 30 per damage counter on the opposing Active.")
+        .verified("Benching it from hand during its owner's turn optionally lets up to two Basic Fighting Energy cards attach from hand onto it without disclosing hidden hand contents before the choice. Its attack deals 100 plus 30 per damage counter on the opposing Active."),
+        reprints [("SFA", "25")]
     => creature(Grass, 4)
         .trigger(trigger(TriggerKind::OnBenchFromHand, true, None, |b| {
             b.precondition(Condition::HandNonEmpty(Actor));
@@ -522,7 +527,8 @@ define_set! {
 
     "55" basic("Great Tusk", Fighting, 140).traits(crate::traits::TRAIT_ANCIENT)
         .cats(&[ActiveAttackDamage])
-        .verified_src("https://limitlesstcg.com/cards/PRE/55; https://www.tcgplayer.com/product/610467/ (Ancient tag)", "Ancient Basic Fighting, 140 HP, Psychic weakness, retreat 3. Two Colorless mill the top card of the opponent's deck, or 4 cards total when an Ancient Supporter was played from hand this turn. Two Fighting plus two Colorless deal 160.")
+        .verified_src("https://limitlesstcg.com/cards/PRE/55; https://www.tcgplayer.com/product/610467/ (Ancient tag)", "Ancient Basic Fighting, 140 HP, Psychic weakness, retreat 3. Two Colorless mill the top card of the opponent's deck, or 4 cards total when an Ancient Supporter was played from hand this turn. Two Fighting plus two Colorless deal 160."),
+        reprints [("TEF", "97")]
     => creature(Psychic, 3).attacks(vec![
         attack(cost_c(2), 0, |b| {
             b.if_else(
@@ -634,7 +640,8 @@ define_set! {
 
     "65" basic("Roaring Moon", Darkness, 140).traits(TRAIT_ANCIENT)
         .cats(&[ActiveAttackDamage])
-        .verified("Ancient Basic Darkness, 140 HP, Grass weakness, retreat 2. Two Darkness deal 70 plus 10 per Ancient card in the actor's discard pile. Darkness plus three Colorless deal 120.")
+        .verified("Ancient Basic Darkness, 140 HP, Grass weakness, retreat 2. Two Darkness deal 70 plus 10 per Ancient card in the actor's discard pile. Darkness plus three Colorless deal 120."),
+        reprints [("TEF", "109")]
     => creature(Grass, 2).attacks(vec![
         attack(EnergyCost::single(Darkness, 2, 0), 70, |b| {
             b.deal_scaled_damage(
@@ -762,8 +769,9 @@ define_set! {
         amount: 40,
     });
 
-    "106" item("Earthen Vessel").cats(&[DeckSearchAndShuffle])
-        .verified("Item whose cost is discarding one other hand card; searches the deck for zero to two Basic Energy cards, reveals them into hand, and shuffles (unplayable with an empty deck or no other hand card).")
+    "106" item("Earthen Vessel").traits(TRAIT_ANCIENT).cats(&[DeckSearchAndShuffle])
+        .verified("Ancient Item whose cost is discarding one other hand card; searches the deck for zero to two Basic Energy cards, reveals them into hand, and shuffles (unplayable with an empty deck or no other hand card)."),
+        reprints [("PAR", "163"), ("SFA", "96")]
     => trainer(|b| {
         b.preconditions([
             Condition::HasHandDiscardable(1),
@@ -787,7 +795,9 @@ define_set! {
             PickDest::ActorHand,
             true,
         );
-        b.shuffle_deck(Actor);
+        b.when(Condition::DeckNonEmpty(Actor), |b| {
+            b.shuffle_deck(Actor);
+        });
     })?;
 
     "109" supporter("Friends in Paldea").cats(&[DrawCards])
@@ -814,7 +824,7 @@ define_set! {
 
     "114" supporter("Lacey").cats(&[HandShuffleDraw])
         .verified("Supporter that shuffles its user's hand into their deck (skipping the shuffle when no other cards remain in hand), then draws four cards—or eight cards instead while the opponent has three or fewer Prize cards left. Equivalent printing: https://limitlesstcg.com/cards/PRE/175."),
-        reprints [("PRE", "175")]
+        reprints [("PRE", "175"), ("SCR", "139"), ("SCR", "166"), ("SCR", "172")]
     => trainer(|b| {
         b.any_preconditions([
             Condition::HasHandDiscardable(1),
@@ -870,7 +880,7 @@ define_set! {
         );
     })?;
 
-    "120" supporter("Professor Sada's Vitality").cats(&[DiscardRecovery, DrawCards])
+    "120" supporter("Professor Sada's Vitality").traits(TRAIT_ANCIENT).cats(&[DiscardRecovery, DrawCards])
         .verified("Supporter requiring at least one friendly Ancient creature in play and one Basic Energy in the user's discard pile: pick one or two distinct friendly Ancient creatures, attach one discarded Basic Energy to each, then draw three cards.")
     => trainer(|b| {
         let ancient = BoardFilter::HasTrait(TRAIT_ANCIENT);
@@ -924,7 +934,7 @@ define_set! {
             });
     })?;
 
-    "130" item("Techno Radar").cats(&[DeckSearchAndShuffle])
+    "130" item("Techno Radar").traits(TRAIT_FUTURE).cats(&[DeckSearchAndShuffle])
         .verified("Item whose cost is discarding one other hand card; searches the deck for zero to two Future creatures, reveals them into hand, and shuffles (unplayable with an empty deck or no other hand card).")
     => trainer(|b| {
         b.preconditions([
@@ -1060,7 +1070,6 @@ define_set! {
             b.deal_scaled_damage(0, 50, DamageScale::LastCount, false);
         })?]);
 }
-
 fn jewel_breaker(b: &mut ProgramBuilder) {
     let base = b.declare_label();
     let bonus = b.declare_label();

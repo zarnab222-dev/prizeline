@@ -748,11 +748,14 @@ define_set! {
 
     "68" basic("Lillie's Comfey", Psychic, 70).traits(TRAIT_LILLIE)
         .cats(&[DeckSearchAndShuffle, ActiveAttackDamage, SelfBounceOrShuffle])
-        .verified("Basic Psychic Lillie's creature, 70 HP, weak Metal, retreat 1. One Colorless searches the deck for any number of Basic Lillie's creatures onto the Bench (bounded by open Bench space) and shuffles. One Psychic deals 30, then returns this creature and all attached cards to the actor's hand.")
+        .verified("Basic Psychic Lillie's creature, 70 HP, weak Metal, retreat 1. One Colorless optionally searches the deck for any number of Basic Lillie's creatures onto the Bench (bounded by open Bench space) and shuffles if accepted (declining skips viewing and shuffling; skipped when deck is empty or Bench is full; Compendium 2171). One Psychic deals 30, then returns this creature and all attached cards to the actor's hand.")
     => creature(Metal, 1).attacks(vec![
         attack(cost_c(1), 0, |b| {
             b.when(Condition::DeckNonEmpty(Actor), |b| {
                 b.when(Condition::HasBenchSpace(Actor), |b| {
+                    let skip = b.declare_label();
+                    let search = b.declare_label();
+                    b.choose_mode_to(&[skip, search]).bind_label(search);
                     pick(
                         b,
                         Deck,
@@ -762,7 +765,7 @@ define_set! {
                         PickDest::ActorBench,
                         false,
                     );
-                    b.shuffle_deck(Actor);
+                    b.shuffle_deck(Actor).bind_label(skip);
                 });
             });
         })?,
@@ -1000,22 +1003,6 @@ define_set! {
         .verified("Basic Fighting, 60 HP, weak Grass, retreat 1. One Colorless deals 10.")
     => creature(Grass, 1).attacks(vec![plain_attack(cost_c(1), 10)?]);
 
-    "90" basic("Klawf", Fighting, 120).cats(&[CoinFlipChance, EnergyRemoval, ActiveAttackDamage])
-        .verified("Basic Fighting, 120 HP, weak Grass, retreat 3. Two Colorless flip two coins and discard one Energy card from the opposing Active for each heads. Fighting plus two Colorless deal 100.")
-    => creature(Grass, 3).attacks(vec![
-        attack(cost_c(2), 0, |b| {
-            for _ in 0..2 {
-                b.on_heads(|b| {
-                    b.slot_op(
-                        SlotTarget::OppActive,
-                        SlotAction::DiscardEnergy { special_only: false },
-                    );
-                });
-            }
-        })?,
-        plain_attack(EnergyCost::single(Fighting, 1, 2), 100)?,
-    ]);
-
     "91" basic("Koffing", Darkness, 60).cats(&[ActiveAttackDamage])
         .verified("Basic Darkness, 60 HP, weak Fighting, retreat 1. One Colorless deals 10. Darkness plus Colorless deals 20.")
     => creature(Fighting, 1).attacks(vec![
@@ -1121,8 +1108,8 @@ define_set! {
     => creature(Lightning, 1).resist(Fighting).attacks(vec![
         plain_attack(cost_c(1), 20)?,
         attack(EnergyCost::single(Darkness, 2, 1), 0, |b| {
-            b.move_host_energy(0, u8::MAX, CardFilter::AnyEnergy, false, false)
-                .bench_snipe_filtered(120, BoardFilter::Any, false, 1);
+            b.bench_snipe_filtered(120, BoardFilter::Any, false, 1)
+                .move_host_energy(0, u8::MAX, CardFilter::AnyEnergy, false, false);
         })?,
     ]);
 
@@ -1279,9 +1266,7 @@ define_set! {
                     },
                 });
             })?,
-            attack(EnergyCost::dual(Fire, 1, Water, 1, 2), 300, |b| {
-                b.deal_active_damage(300).discard_host_energy_by_units(2);
-            })?,
+            energy_discard_attack(EnergyCost::dual(Fire, 1, Water, 1, 2), 300, 2, None)?,
         ]);
 
     "115" basic("Druddigon", Dragon, 120).cats(&[ActiveAttackDamage, DiscardRecovery])

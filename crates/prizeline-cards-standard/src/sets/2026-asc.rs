@@ -88,7 +88,8 @@ define_set! {
     })?]);
 
     "17" basic("Grubbin", Grass, 70).cats(&[CoinFlipChance, ActiveAttackDamage])
-        .verified("Basic Grass, 70 HP, weak Fire, retreat 2. Two Colorless flip a coin for a single hit of 40 on heads or 10 on tails.")
+        .verified("Basic Grass, 70 HP, weak Fire, retreat 2. Two Colorless flip a coin for a single hit of 40 on heads or 10 on tails."),
+        reprints [("SCR", "9")]
     => creature(Fire, 2).attacks(vec![attack(cost_c(2), 10, |b| {
         flip_damage(b, 40, 10);
     })?]);
@@ -177,18 +178,20 @@ define_set! {
         })?]);
 
     "34" basic("Salandit", Fire, 70).cats(&[ActiveAttackDamage, EnergyRemoval])
-        .verified("Basic Fire, 70 HP, weak Water, retreat 1. One Fire deals 30 and discards one Energy unit from the attacker.")
+        .verified("Basic Fire, 70 HP, weak Water, retreat 1. One Fire deals 30 and discards one Energy unit from the attacker."),
+        reprints [("SCR", "23")]
     => creature(Water, 1).attacks(vec![energy_discard_attack(EnergyCost::single(Fire, 1, 0), 30, 1, None)?]);
 
     "36" basic("Scorbunny", Fire, 70).cats(&[CoinFlipChance, ActiveAttackDamage])
         .verified("Basic Fire, 70 HP, weak Water, retreat 1. One Colorless deals 10 to the opposing Active, or 20 on heads. Equivalent printing: https://limitlesstcg.com/cards/ASC/225."),
-        reprints [("ASC", "225")]
+        reprints [("ASC", "225"), ("SCR", "26")]
     => creature(Water, 1).attacks(vec![attack(cost_c(1), 10, |b| {
         flip_damage(b, 20, 10);
     })?]);
 
     "37" stage1("Raboot", Fire, 90).cats(&[ActiveAttackDamage])
-        .verified("Stage 1 Fire evolving from Scorbunny, 90 HP, weak Water, retreat 1. One Fire deals 30; Fire plus two Colorless deal 60.")
+        .verified("Stage 1 Fire evolving from Scorbunny, 90 HP, weak Water, retreat 1. One Fire deals 30; Fire plus two Colorless deal 60."),
+        reprints [("SCR", "27"), ("SCR", "147")]
     => creature(Water, 1).evolves("Scorbunny").attacks(vec![
         plain_attack(EnergyCost::single(Fire, 1, 0), 30)?,
         plain_attack(EnergyCost::single(Fire, 1, 2), 60)?,
@@ -196,7 +199,8 @@ define_set! {
 
     "38" stage2("Cinderace ex", Fire, 320).ex().tera()
         .cats(&[PreventBenchAttackDamage, ActiveAttackDamage, BenchSnipeDamage, PlayRestrictionLock])
-        .verified("Stage 2 Fire Tera ex evolving from Raboot (2 Prizes), 320 HP, weak Water, free retreat. Tera shields it from all attack damage while Benched. Fire plus two Colorless deal 280 and lock this same attack slot during its owner's next turn. Fire, Fighting, and Darkness deal 180 to one chosen opposing creature (Weakness and Resistance only on the Active).")
+        .verified("Stage 2 Fire Tera ex evolving from Raboot (2 Prizes), 320 HP, weak Water, free retreat. Tera shields it from all attack damage while Benched. Fire plus two Colorless deal 280 and lock this same attack slot during its owner's next turn. Fire, Fighting, and Darkness deal 180 to one chosen opposing creature (Weakness and Resistance only on the Active)."),
+        reprints [("SCR", "28"), ("SCR", "157")]
     => creature(Water, 0).evolves("Raboot").attacks(vec![
         attack(EnergyCost::single(Fire, 1, 2), 280, |b| {
             b.deal_active_damage(280)
@@ -264,7 +268,8 @@ define_set! {
     )?]);
 
     "44" basic("Sneasel", Water, 70).cats(&[ActiveAttackDamage, PlayRestrictionLock])
-        .verified("Basic Water, 70 HP, weak Metal, retreat 1. One Water deals 10. Two Water deal 30 and prevent the defending Active from retreating during the opponent's next turn.")
+        .verified("Basic Water, 70 HP, weak Metal, retreat 1. One Water deals 10. Two Water deal 30 and prevent the defending Active from retreating during the opponent's next turn."),
+        reprints [("SFA", "13")]
     => creature(Metal, 1).attacks(vec![
         plain_attack(water, 10)?,
         attack(EnergyCost::single(Water, 2, 0), 30, |b| {
@@ -275,7 +280,7 @@ define_set! {
 
     "45" stage1("Weavile", Water, 100).cats(&[ActiveAttackDamage, EnergyRemoval, ApplySpecialCondition])
         .verified("Stage 1 Water evolving from Sneasel, 100 HP, weak Metal, retreat 1. One Water deals 40. Two Water deal 70, discard every Energy attached to the attacker, and Paralyze the opposing Active. Equivalent printing: https://limitlesstcg.com/cards/ASC/228."),
-        reprints [("ASC", "228")]
+        reprints [("ASC", "228"), ("SFA", "14")]
     => creature(Metal, 1).evolves("Sneasel").attacks(vec![
         plain_attack(water, 40)?,
         attack(EnergyCost::single(Water, 2, 0), 70, |b| {
@@ -320,8 +325,7 @@ define_set! {
             );
         })?,
         attack(EnergyCost::single(Water, 1, 3), 140, |b| {
-            b.deal_active_damage(140)
-                .discard_host_energy_by_units(2)
+            b.hit_with_energy_discard(140, 2, None, false)
                 .apply_condition(Opponent, COND_PARALYZED);
         })?,
     ]);
@@ -537,14 +541,15 @@ define_set! {
         .attacks(vec![plain_attack(EnergyCost::single(Lightning, 1, 1), 30)?]);
 
     "65" stage1("Charjabug", Lightning, 100).cats(&[ActiveAttackDamage])
-        .verified("Stage 1 Lightning evolving from Grubbin (not yet in registry), 100 HP, Fighting weakness, retreat 2. Two Lightning deal 60.")
+        .verified("Stage 1 Lightning evolving from Grubbin, 100 HP, Fighting weakness, retreat 2. Two Lightning deal 60."),
+        reprints [("TEF", "55"), ("TEF", "169")]
     => creature(Fighting, 2)
         .evolves("Grubbin")
         .attacks(vec![plain_attack(EnergyCost::single(Lightning, 2, 0), 60)?]);
 
     "66" stage2("Vikavolt", Lightning, 160).cats(&[ActiveAttackDamage, SwitchActive])
         .verified("Stage 2 Lightning evolving from Charjabug, 160 HP, Fighting weakness, retreat 1. One Lightning deals 90 and switches the attacker with an own Benched Lightning creature if one exists. Two Lightning plus two Colorless deal 240. Equivalent printing: https://limitlesstcg.com/cards/ASC/230."),
-        reprints [("ASC", "230")]
+        reprints [("ASC", "230"), ("SCR", "53")]
     => creature(Fighting, 1)
         .evolves("Charjabug")
         .attacks(vec![
@@ -579,9 +584,7 @@ define_set! {
             retreat: 1,
             attacks: vec![
                 fast_flight,
-                attack(EnergyCost::single(Lightning, 2, 1), 130, |b| {
-                    b.deal_active_damage(130).discard_host_energy_by_units(2);
-                })?,
+                energy_discard_attack(EnergyCost::single(Lightning, 2, 1), 130, 2, None)?,
             ],
             ..CardDraft::default()
         }
@@ -607,11 +610,13 @@ define_set! {
     ]);
 
     "74" basic("Clefairy", Psychic, 60).cats(&[ActiveAttackDamage])
-        .verified("Basic Psychic, 60 HP, Metal weakness, retreat 1. Two Colorless deal 40.")
+        .verified("Basic Psychic, 60 HP, Metal weakness, retreat 1. Two Colorless deal 40."),
+        reprints [("TWM", "78")]
     => creature(Metal, 1).attacks(vec![plain_attack(cost_c(2), 40)?]);
 
     "75" stage1("Clefable", Psychic, 120).cats(&[ActiveAttackDamage])
-        .verified("Stage 1 Psychic evolving from Clefairy, 120 HP, Metal weakness, retreat 2. Two Colorless copy and execute one printed attack of the opposing Active creature (non-recursive). Psychic plus two Colorless deal 100.")
+        .verified("Stage 1 Psychic evolving from Clefairy, 120 HP, Metal weakness, retreat 2. Two Colorless copy and execute one printed attack of the opposing Active creature (non-recursive). Psychic plus two Colorless deal 100."),
+        reprints [("TWM", "79")]
     => creature(Metal, 2)
         .evolves("Clefairy")
         .attacks(vec![
@@ -631,11 +636,13 @@ define_set! {
         })?]);
 
     "80" basic("Togepi", Psychic, 50).cats(&[ActiveAttackDamage])
-        .verified("Basic Psychic, 50 HP, Metal weakness, retreat 1. Two Colorless deal 30.")
+        .verified("Basic Psychic, 50 HP, Metal weakness, retreat 1. Two Colorless deal 30."),
+        reprints [("SSP", "70")]
     => creature(Metal, 1).attacks(vec![plain_attack(cost_c(2), 30)?]);
 
     "81" stage1("Togetic", Psychic, 90).cats(&[ActiveAttackDamage])
-        .verified("Stage 1 Psychic evolving from Togepi, 90 HP, Metal weakness, retreat 1. Two Colorless deal 30 and heal 30 damage from the attacking Active creature.")
+        .verified("Stage 1 Psychic evolving from Togepi, 90 HP, Metal weakness, retreat 1. Two Colorless deal 30 and heal 30 damage from the attacking Active creature."),
+        reprints [("SSP", "71")]
     => creature(Metal, 1)
         .evolves("Togepi")
         .attacks(vec![attack(cost_c(2), 30, |b| {
@@ -1062,7 +1069,8 @@ define_set! {
 
     "128" basic("Poochyena", Darkness, 70)
         .cats(&[CoinFlipChance, ActiveAttackDamage])
-        .verified("Basic Darkness, 70 HP, weak Grass, retreat 1. Darkness plus Colorless flips one coin and deals 50 on heads or 30 on tails as a single hit.")
+        .verified("Basic Darkness, 70 HP, weak Grass, retreat 1. Darkness plus Colorless flips one coin and deals 50 on heads or 30 on tails as a single hit."),
+        reprints [("TEF", "105")]
     => creature(Grass, 1).attacks(vec![attack(EnergyCost::single(Darkness, 1, 1), 30, |b| {
         flip_damage(b, 50, 30);
     })?]);
@@ -1070,7 +1078,7 @@ define_set! {
     "129" stage1("Mightyena", Darkness, 120)
         .cats(&[ActiveAttackDamage, SwitchActive])
         .verified("Stage 1 Darkness from Poochyena, 120 HP, weak Grass, retreat 2. Darkness plus Colorless deals 50 and forces the opponent to switch a Benched creature into Active (opponent chooses). Two Darkness plus Colorless deal 130. Equivalent printing: https://limitlesstcg.com/cards/ASC/243."),
-        reprints [("ASC", "243")]
+        reprints [("ASC", "243"), ("TEF", "106")]
     => creature(Grass, 2).evolves("Poochyena").attacks(vec![
         attack(EnergyCost::single(Darkness, 1, 1), 50, |b| {
             b.deal_active_damage(50)
@@ -1415,7 +1423,8 @@ define_set! {
     ]);
 
     "178" basic("Terapagos", Colorless, 120).cats(&[DeckSearchAndShuffle, ActiveAttackDamage])
-        .verified("Basic Colorless, 120 HP, weak Fighting, retreat 2. One Colorless searches the deck for up to three Basic Energy cards of distinct types, attaches them in any split to the owner's Tera creatures, and shuffles (does nothing on an empty deck; still shuffles when non-empty with zero Tera targets). Three Colorless deal 100.")
+        .verified("Basic Colorless, 120 HP, weak Fighting, retreat 2. One Colorless searches the deck for up to three Basic Energy cards of distinct types, attaches them in any split to the owner's Tera creatures, and shuffles (does nothing on an empty deck; still shuffles when non-empty with zero Tera targets). Three Colorless deal 100."),
+        reprints [("SSP", "161")]
     => creature(Fighting, 2).attacks(vec![
         attack(cost_c(1), 0, |b| {
             b.when(Condition::DeckNonEmpty(Actor), |b| {
@@ -1728,9 +1737,7 @@ fn asc_28_camerupt_attacks(
                 },
             );
         })?,
-        attack(EnergyCost::single(Element::Fire, 1, 3), 170, |b| {
-            b.deal_active_damage(170).discard_host_energy_by_units(2);
-        })?,
+        energy_discard_attack(EnergyCost::single(Element::Fire, 1, 3), 170, 2, None)?,
     ];
     Ok(draft)
 }

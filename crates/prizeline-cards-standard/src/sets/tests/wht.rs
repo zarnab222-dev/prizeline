@@ -331,10 +331,26 @@ fn wht_20_reshiram_ex_slash_and_blazing_burst_scales_by_opp_prizes_taken() {
     assert_eq!(slash.energy(0).len(), 3);
 
     g.act(ATTACK_1);
-    assert_eq!(g.damage(OPP), 230);
+    // Compendium 2002: Energy discard is declared before damage resolves.
+    assert_eq!(g.damage(OPP), 0);
     assert!(!g.legal(Action::Done));
     g.act(choose("Psychic Energy"));
+    assert_eq!(g.damage(OPP), 230);
     assert_eq!(g.energy(0), ids(&["Fire Energy", "Fire Energy"]));
+
+    // Survival flip (ASC/116 Mega Hawlucha ex) must occur AFTER Energy declaration.
+    let mut surv = Position::vs(
+        pmon("WHT 20", &["Fire Energy", "Fire Energy", "Psychic Energy"]),
+        pmon("ASC 116", &[]),
+    );
+    surv.prizes[1] = cards(&["Psychic Energy"; 3]); // 3 taken -> 280 dmg >= 250 HP
+    let mut sg = surv.game();
+    sg.act(ATTACK_1);
+    assert_eq!(sg.view().prompt_kind, PromptKind::VmChooseCardDef);
+    sg.act(choose("Psychic Energy"));
+    sg.flip(true);
+    assert_eq!(sg.damage(OPP), 240);
+    assert_eq!(sg.energy(0), ids(&["Fire Energy", "Fire Energy"]));
 }
 
 #[test]
@@ -554,6 +570,17 @@ fn wht_34_galvantula_discharge_discards_only_lightning_providing_energy() {
     assert_eq!(g.discard(), vec![id("Lightning Energy"), id("Lightning Energy")]);
     // 2 * 50 = 100, doubled to 200 vs Water-weak Keldeo ex.
     assert_eq!(g.damage(OPP), 200);
+
+    // Modifiers on discarded Lightning-providing Energy (PBL/84 +20) apply before discard (Compendium 521/2002).
+    let mut boosted = Position::vs(
+        slot_card(printed("WHT 34"), Box::leak(vec![printed("PBL 84")].into_boxed_slice()))
+            .under_printings(["WHT 33"]),
+        pmon("DLR 11", &[]).under_printings(["DLR 10"]),
+    )
+    .game();
+    boosted.act(ATTACK_0);
+    assert_eq!(boosted.damage(OPP), 70);
+    assert!(boosted.energy(0).is_empty());
 }
 
 #[test]

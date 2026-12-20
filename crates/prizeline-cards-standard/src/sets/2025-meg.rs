@@ -324,23 +324,6 @@ define_set! {
         plain_attack(EnergyCost::single(Fire, 2, 1), 50)?,
     ]);
 
-    "30" stage1("Centiskorch", Fire, 140).cats(&[ActiveAttackDamage, CoinFlipChance, EnergyRemoval])
-        .verified("Stage 1 Fire from Sizzlipede, 140 HP, weak Water, retreat 3. Two Colorless deal 50 and flip 2 coins; each heads discards 1 attached Energy from the opposing Active (respects effect shields). Two Fire plus two Colorless deal 140.")
-    => creature(Water, 3).evolves("Sizzlipede").attacks(vec![
-        attack(cost_c(2), 50, |b| {
-            b.deal_active_damage(50);
-            for _ in 0..2 {
-                b.on_heads(|b| {
-                    b.slot_op(
-                        SlotTarget::OppActive,
-                        SlotAction::DiscardEnergy { special_only: false },
-                    );
-                });
-            }
-        })?,
-        plain_attack(EnergyCost::single(Fire, 2, 2), 140)?,
-    ]);
-
     "32" basic("Mantine", Water, 110).cats(&[DeckSearchAndShuffle, ActiveAttackDamage])
         .verified("Basic Water, 110 HP, weak Lightning, retreat 1. One Colorless searches the deck for up to 2 Basic creatures, places them onto the Bench, and shuffles (no-op with an empty deck or full Bench). Water plus Colorless deals 50.")
     => creature(Lightning, 1).attacks(vec![
@@ -390,7 +373,7 @@ define_set! {
             });
         })?,
         attack(EnergyCost::single(Water, 2, 1), 130, |b| {
-            b.deal_active_damage(130).discard_host_energy_by_units(2);
+            b.hit_with_energy_discard(130, 2, None, false);
         })?,
     ]);
 
@@ -437,7 +420,7 @@ define_set! {
                 Actor,
                 Hand,
                 basic_water,
-                0,
+                1,
                 2,
                 false,
                 PickDest::AttachToHost,
@@ -600,13 +583,13 @@ define_set! {
         .attacks(vec![plain_attack(cost_p(), 30)?]);
 
     "56" stage2("Alakazam", Psychic, 140).cats(&[ReactiveTrigger, DrawCards, PlaceDamageCounters])
-        .draft("On-evolve-from-hand draw 3 (triggers on Rare Candy) + 2 counters/hand card"),
+        .verified("Stage 2 Psychic from Kadabra, 140 HP, weak Darkness, resists Fighting (-30), retreat 1. Optional on-evolve-from-hand Ability (including via Rare Candy) draws 3 cards. One Psychic places 2 damage counters on the opposing Active per card in the attacker's hand. Equivalent printings: https://limitlesstcg.com/cards/MEP/3, https://limitlesstcg.com/cards/MEP/9."),
         reprints [("MEP", "3"), ("MEP", "9")]
     => creature(Darkness, 1)
         .resist(Fighting)
         .evolves("Kadabra")
         .trigger(trigger(TriggerKind::OnEvolveFromHand, true, None, |b| {
-            b.draw(Actor, 3);
+            b.precondition(Condition::DeckNonEmpty(Actor)).draw(Actor, 3);
         })?)
         .attacks(vec![attack(cost_p(), 0, |b| {
             b.place_active_counters_per_hand(2);
@@ -1102,8 +1085,8 @@ define_set! {
             .deal_active_damage(80)
             .jump_to(done)
             .bind_label(shuffle)
-            .move_host_energy(0, ANY_AMOUNT, CardFilter::AnyEnergy, false, true)
             .deal_active_damage(160)
+            .move_host_energy(0, ANY_AMOUNT, CardFilter::AnyEnergy, false, true)
             .bind_label(done);
         })?,
     ]);
@@ -1422,7 +1405,7 @@ define_set! {
     })?;
 
     "125" item("Rare Candy").cats(&[EvolutionSkip])
-        .draft("Evolve Basic directly to Stage 2 (not turn 1, not played this turn); triggers on-evolve"),
+        .verified("Item evolving a friendly Basic directly into a matching Stage 2 from hand (forbidden on turn 1 or the turn the Basic entered play); fires on-evolve-from-hand triggers. Equivalent printings: https://limitlesstcg.com/cards/PAF/89, https://limitlesstcg.com/cards/SVI/191, https://limitlesstcg.com/cards/MEG/175."),
         reprints [("PAF", "89"), ("SVI", "191"), ("MEG", "175")]
     => trainer(|b| {
         b.precondition(Condition::CanEvolutionSkip)
@@ -1554,9 +1537,7 @@ fn mega_camerupt_attacks(
                 },
             );
         })?,
-        attack(EnergyCost::single(Element::Fire, 1, 3), 280, |b| {
-            b.deal_active_damage(280).discard_host_energy_by_units(2);
-        })?,
+        energy_discard_attack(EnergyCost::single(Element::Fire, 1, 3), 280, 2, None)?,
     ];
     Ok(draft)
 }

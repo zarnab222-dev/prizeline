@@ -11,7 +11,7 @@ fn vs_genesect(active: SettledBoardSlot<'static>) -> Position<'static> {
 #[test]
 fn swinub_benches_up_to_two_basics_from_the_deck_and_shuffles_only_after_searching() {
     let mut pos = vs_genesect(mon("Swinub", &["Fighting Energy"]));
-    pos.board[1] = mon("Minccino", &[]);
+    pos.board[1] = pmon("JTG 125", &[]);
     pos.deck[0] = cards(&["Honedge", "Piloswine", "Beldum", "Metal Energy", "Wooloo"]);
     let mut g = pos.game();
     let deck = g.deck_len();
@@ -39,7 +39,7 @@ fn swinub_benches_up_to_two_basics_from_the_deck_and_shuffles_only_after_searchi
     assert_eq!(g.damage(OPP), 0);
 
     // With a full Bench there is no search and therefore no shuffle.
-    pos.board[1..=5].fill(mon("Minccino", &[]));
+    pos.board[1..=5].fill(pmon("JTG 125", &[]));
     let mut full = pos.game();
     let full_deck = full.deck_len();
     full.act(ATTACK_0);
@@ -133,7 +133,7 @@ fn rumbling_march_adds_forty_per_own_benched_stage_two_only() {
 
 fn koraidon_position(flags: [u8; 2], history: SettledMainHistory) -> Position<'static> {
     let energy = ["Fighting Energy", "Fighting Energy", "Water Energy"];
-    let mut pos = Position::vs(mon("Koraidon ex", &energy), mon("Iron Leaves ex", &[]));
+    let mut pos = Position::vs(pmon("ASC 121", &energy), mon("Iron Leaves ex", &[]));
     pos.board[1] = mon("Dunsparce", &[]);
     pos.flags = flags;
     pos.history = history;
@@ -165,7 +165,7 @@ fn orichalcum_fang_reads_a_real_attack_knock_out_from_the_previous_turn() {
     let energy = ["Fighting Energy", "Fighting Energy", "Water Energy"];
     let opp_energy = ["Grass Energy", "Grass Energy", "Water Energy"];
     let mut pos = Position::vs(mon("Dunsparce", &[]), mon("Iron Leaves ex", &opp_energy));
-    pos.board[1] = mon("Koraidon ex", &energy);
+    pos.board[1] = pmon("ASC 121", &energy);
     pos.board[OPP_BENCH] = mon("Dunsparce", &[]);
     let mut g = pos.game();
     g.act(Action::EndTurn);
@@ -178,7 +178,7 @@ fn orichalcum_fang_reads_a_real_attack_knock_out_from_the_previous_turn() {
         (g.view().active_seat, g.view().phase),
         (Seat::P0, Phase::Main)
     );
-    assert_eq!(g.slot_def(0), Some(id("Koraidon ex")));
+    assert_eq!(g.slot_def(0), Some(pid("ASC", "121")));
     let mut no_bonus_next_turn = g.fork();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 170);

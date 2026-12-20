@@ -603,11 +603,24 @@ fn pre_55_great_tusk_land_collapse_mills_1_or_4_with_ancient_supporter() {
     base.act(ATTACK_0);
     assert_eq!(base.opp_view().own_discard.len(), 1);
 
-    pos.flags[0] |= prizeline_core::state::SEAT_FLAG_SUPPORTER_PLAYED;
-    pos.history.played_supporter_traits = crate::traits::TRAIT_ANCIENT;
-    let mut ancient = pos.game();
+    // Actually play Ancient Supporter PRE/120 (Professor Sada's Vitality) so trait propagation is verified live.
+    let mut live_board = empty_board();
+    live_board[0] = pmon("PRE 55", &["Fire Energy", "Fire Energy"]);
+    live_board[OWN_BENCH] = pmon("PRE 42", &[]);
+    live_board[OPP] = pmon("PRE 53", &[]).under_printings(["PRE 52"]);
+    let mut live = Position::on(live_board);
+    live.hand[0] = vec![printed("PRE 120")];
+    live.discard[0] = cards(&["Fighting Energy"]);
+    live.deck[1] = cards(&["Fire Energy", "Water Energy", "Grass Energy", "Psychic Energy", "Darkness Energy", "Metal Energy"]);
+    live.pad = Pad::Lost;
+    live.deck[0] = cards(&["Fire Energy"; 4]);
+    let mut ancient = live.game();
+    ancient.act(play_card(printed("PRE 120")));
+    ancient.act(target(OWN_BENCH));
+    ancient.act(choose("Fighting Energy"));
     ancient.act(ATTACK_0);
     assert_eq!(ancient.opp_view().own_discard.len(), 4);
+    assert_eq!(ancient.opp_view().own_deck_len, 1); // 6 - 4 milled - 1 P1 turn-start draw
 }
 
 #[test]

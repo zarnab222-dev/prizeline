@@ -538,6 +538,7 @@ fn render_leaf_instr(instr: Instr) -> Option<String> {
                 DamageScale::BothBenchCount => format!(" plus {per_unit} per Benched creature (both players)"),
                 DamageScale::BothActivesAttachedEnergy => format!(" plus {per_unit} per Energy attached to both Active creatures"),
                 DamageScale::HostEnergyOfElement(e) => format!(" plus {per_unit} per matching Energy unit on the host ({e:?})"),
+                DamageScale::HostEnergyCardsProviding(e) => format!(" plus {per_unit} per attached Energy card providing {e:?} on the host"),
                 DamageScale::BoardDamageCounters(s, f) => format!(" plus {per_unit} per damage counter on {} matching {}", seat_possessive(s), render_board_filter(f)),
                 DamageScale::OppActiveDamageCounters => format!(" plus {per_unit} per damage counter on the opposing Active"),
                 DamageScale::HandSize(s) => format!(" plus {per_unit} per card in {} hand", seat_possessive(s)),

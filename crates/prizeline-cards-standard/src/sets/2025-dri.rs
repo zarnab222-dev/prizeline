@@ -146,7 +146,7 @@ define_set! {
     ]);
 
     "10" basic("Shaymin", Grass, 80).cats(&[PreventBenchAttackDamage, ActiveAttackDamage])
-        .draft("Prevents opp attack damage to non-Rule-Box bench (does not stop counters)"),
+        .verified("Basic Grass, 80 HP, weak Fire, retreat 1. Ability prevents opposing attack damage (not damage counters) to friendly Benched creatures without a Rule Box. Two Colorless deal 30. Equivalent printing: https://limitlesstcg.com/cards/DRI/185."),
         reprints [("DRI", "185")]
     => creature(Fire, 1)
         .passive(PassiveEffect::PreventBenchAttackDamageNonRuleBox)
@@ -516,8 +516,7 @@ define_set! {
     => creature(Water, 2).evolves("Combusken").attacks(vec![
         plain_attack(cost_c(2), 70)?,
         attack(EnergyCost::single(Fire, 2, 1), 120, |b| {
-            b.deal_active_damage(120)
-                .discard_host_energy_by_units(2)
+            b.hit_with_energy_discard(120, 2, None, false)
                 .bench_snipe_filtered(120, BoardFilter::BenchOnly, false, 1);
         })?,
     ]);

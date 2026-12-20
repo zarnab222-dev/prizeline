@@ -1875,6 +1875,10 @@ impl MatchState {
                     elem.filter(|e| *e != Element::Colorless).as_slice(),
                 )
             }),
+            DamageScale::HostEnergyCardsProviding(elem) => host_slot.map_or(0, |s| {
+                self.count_host_matching_energy_cards(spec, s, CardFilter::EnergyProviding(elem))
+                    .into()
+            }),
             DamageScale::OppActiveDamageCounters => {
                 self.board[active_slot(actor.opponent())].damage / 10
             }

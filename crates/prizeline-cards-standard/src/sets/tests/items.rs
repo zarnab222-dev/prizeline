@@ -156,7 +156,7 @@ fn pokegear_reveals_only_the_chosen_supporter_and_keeps_the_other_six_private() 
 
 #[test]
 fn max_rod_returns_one_to_five_pokemon_or_basic_energy_from_discard() {
-    let mut pos = Position::vs(mon("Weedle", &[]), mon("Bulbasaur", &[]));
+    let mut pos = Position::vs(mon("Weedle", &[]), pmon("MEG 1", &[]));
     pos.filler = card("Darkness Energy");
     pos.hand[0] = cards(&["Max Rod"]);
     pos.discard[0] = cards(&["Energy Search", "Ignition Energy"]);
@@ -210,7 +210,7 @@ fn max_rod_returns_one_to_five_pokemon_or_basic_energy_from_discard() {
 
 #[test]
 fn energy_search_finds_only_a_basic_energy_and_reveals_it() {
-    let mut pos = Position::vs(mon("Weedle", &[]), mon("Bulbasaur", &[]));
+    let mut pos = Position::vs(mon("Weedle", &[]), pmon("MEG 1", &[]));
     pos.filler = card("Darkness Energy");
     pos.hand[0] = cards(&["Energy Search"]);
     pos.deck[0] = cards(&["Ignition Energy", "Weedle", "Grass Energy"]);
@@ -239,7 +239,7 @@ fn energy_search_finds_only_a_basic_energy_and_reveals_it() {
 
 #[test]
 fn tera_orb_finds_at_most_one_tera_creature_and_reveals_it() {
-    let mut pos = Position::vs(mon("Litwick", &[]), mon("Dhelmise", &[]));
+    let mut pos = Position::vs(pmon("PBL 36", &[]), pmon("JTG 70", &[]));
     pos.hand[0] = cards(&["Tera Orb"]);
     pos.deck[0] = cards(&[
         "Fezandipiti ex",
@@ -270,7 +270,7 @@ fn tera_orb_finds_at_most_one_tera_creature_and_reveals_it() {
 fn vs_zekrom(active: &str, hand: &[&str], opp_bench: bool) -> Position<'static> {
     let mut pos = Position::vs(mon(active, &[]), mon("N's Zekrom", &[]));
     if opp_bench {
-        pos.board[OPP_BENCH] = mon("Dhelmise", &[]);
+        pos.board[OPP_BENCH] = pmon("JTG 70", &[]);
     }
     pos.hand[0] = cards(hand);
     pos
@@ -284,14 +284,14 @@ fn prime_catcher_requires_only_the_opposing_bench_and_switches_in_order() {
     alone.act(target(OPP_BENCH));
     assert_eq!(alone.view().phase, Phase::Main);
     let mut pos = pos;
-    pos.board[1] = mon("Yveltal", &[]);
+    pos.board[1] = pmon("MEG 88", &[]);
     let mut g = pos.game();
     g.act(play("Prime Catcher"));
     assert_eq!(g.legal_actions(), [target(OPP_BENCH)]);
     g.act(target(OPP_BENCH));
-    assert_eq!(g.slot_def(OPP), Some(id("Dhelmise")));
+    assert_eq!(g.slot_def(OPP), Some(pid("JTG", "70")));
     g.act(target(1));
-    assert_eq!(g.slot_def(0), Some(id("Yveltal")));
+    assert_eq!(g.slot_def(0), Some(pid("MEG", "88")));
     assert!(
         !vs_zekrom("N's Zorua", &["Prime Catcher"], false)
             .game()
@@ -327,12 +327,13 @@ fn prism_tower_pays_twice_and_patch_attaches_only_to_a_psychic_bench() {
     let hand = [
         "Prism Tower",
         "Wondrous Patch",
-        "Dhelmise",
         "Fire Energy",
         "Psychic Energy",
     ];
     let mut pos = vs_zekrom("Dhelmise", &hand, false);
-    pos.board[1] = mon("Yveltal", &[]);
+    pos.board[0] = pmon("JTG 70", &[]);
+    pos.hand[0].push(printed("JTG 70"));
+    pos.board[1] = pmon("MEG 88", &[]);
     let mut g = pos.game();
     g.act(play("Prism Tower"));
     g.act(Action::USE_STADIUM_ABILITY);
@@ -340,7 +341,7 @@ fn prism_tower_pays_twice_and_patch_attaches_only_to_a_psychic_bench() {
     assert!(!g.legal(Action::Done));
     g.act(choose("Fire Energy"));
     assert!(!g.legal(Action::USE_STADIUM_ABILITY) && !g.legal(play("Wondrous Patch")));
-    g.act(bench("Dhelmise"));
+    g.act(Action::PlayBasicToBench { def_id: pid("JTG", "70") });
     g.act(play("Wondrous Patch"));
     assert_eq!(g.legal_actions(), [choose("Psychic Energy")]);
     g.act(choose("Psychic Energy"));
@@ -414,7 +415,7 @@ fn jumbo_ice_cream_needs_a_damaged_active_with_three_energy_and_heals_eighty() {
 /// to hand, damage kept) and that Pokemon cannot evolve again this turn.
 #[test]
 fn strange_timepiece_devolves_only_evolved_psychic_creatures_and_blocks_reevolving() {
-    let (abra, kadabra, alakazam) = (id("Abra"), id("Kadabra"), id("Alakazam"));
+    let (abra, kadabra, alakazam) = (id("Abra"), pid("MEG", "55"), id("Alakazam"));
     let mut pos = Position::vs(
         mon("Metang", &[]).under_card(printed("TEF 113")),
         mon("Genesect ex", &[]),
@@ -423,7 +424,7 @@ fn strange_timepiece_devolves_only_evolved_psychic_creatures_and_blocks_reevolvi
     pos.hand[0] = cards(&["Strange Timepiece", "Kadabra"]);
     assert!(!pos.game().legal(play("Strange Timepiece")));
     pos.board[2] = mon("Alakazam", &[]).under(&["Kadabra", "Abra"]).dmg(30);
-    pos.board[3] = mon("Kadabra", &[]).under(&["Abra"]);
+    pos.board[3] = pmon("MEG 55", &[]).under(&["Abra"]);
     let mut g = pos.game();
     g.act(play("Strange Timepiece"));
     assert_eq!(g.legal_actions(), [target(2), target(3)]);
@@ -448,8 +449,8 @@ fn strange_timepiece_devolves_only_evolved_psychic_creatures_and_blocks_reevolvi
     assert!(g.hand().contains(&alakazam));
     assert_eq!(g.hand().iter().filter(|&&d| d == kadabra).count(), 2);
     assert!(g.discard().contains(&id("Strange Timepiece")));
-    assert!(!g.legal(evolve("Kadabra", 2)));
-    assert!(g.legal(evolve("Kadabra", 1)));
+    assert!(!g.legal(evolve_def(pid("MEG", "55"), 2)));
+    assert!(g.legal(evolve_def(pid("MEG", "55"), 1)));
 }
 
 #[test]
@@ -643,7 +644,7 @@ fn great_haul_net_with_only_one_kind_present_forces_that_kind() {
 
 #[test]
 fn scoop_up_cyclone_returns_a_creature_and_everything_attached() {
-    let mut pos = Position::vs(mon("Dhelmise", &[]), mon("Dhelmise", &[]));
+    let mut pos = Position::vs(pmon("JTG 70", &[]), pmon("JTG 70", &[]));
     pos.hand[0] = cards(&["Scoop Up Cyclone"]);
     pos.board[OWN_BENCH] = pmon("ASC 9", &["Grass Energy"; 2])
         .under(&["Chikorita"])
@@ -667,7 +668,7 @@ fn scoop_up_cyclone_returns_a_creature_and_everything_attached() {
 
 #[test]
 fn scoop_up_cyclone_on_the_active_promotes_and_on_the_last_creature_loses() {
-    let mut pos = Position::vs(mon("Dhelmise", &[]), mon("Dhelmise", &[]));
+    let mut pos = Position::vs(pmon("JTG 70", &[]), pmon("JTG 70", &[]));
     pos.hand[0] = cards(&["Scoop Up Cyclone"]);
     let mut lone = pos.game();
     lone.act(play("Scoop Up Cyclone"));
@@ -681,20 +682,20 @@ fn scoop_up_cyclone_on_the_active_promotes_and_on_the_last_creature_loses() {
     let promote = g.legal_actions()[0];
     g.act(promote);
     assert_eq!(g.slot_def(0), Some(id("Rellor")));
-    assert!(g.hand().contains(&id("Dhelmise")));
+    assert!(g.hand().contains(&pid("JTG", "70")));
 }
 
 #[test]
 fn accompanying_flute_benches_revealed_opposing_basics_then_shuffles_the_rest() {
     let mut pos = rellor(&["Accompanying Flute"], &[], &[]);
-    pos.deck[1] = cards(&[
-        "Yveltal",
-        "Marnie's Morgrem",
-        "Rellor",
-        "Lucian",
-        "Carvanha",
-        "Chikorita",
-    ]);
+    pos.deck[1] = vec![
+        printed("MEG 88"),
+        card("Marnie's Morgrem"),
+        card("Rellor"),
+        card("Lucian"),
+        printed("PFL 60"),
+        card("Chikorita"),
+    ];
     let mut g = pos.game();
     let opp_deck_before = g.opp_view().own_deck_len;
     g.act(play("Accompanying Flute"));
@@ -703,19 +704,19 @@ fn accompanying_flute_benches_revealed_opposing_basics_then_shuffles_the_rest() 
         Seat::P0,
         "the user chooses what to bench"
     );
-    assert!(g.legal(choose("Yveltal")) && g.legal(choose("Rellor")) && g.legal(choose("Carvanha")));
+    assert!(g.legal(choose_def(pid("MEG", "88"))) && g.legal(choose("Rellor")) && g.legal(choose_def(pid("PFL", "60"))));
     assert!(!g.legal(choose("Marnie's Morgrem")) && !g.legal(choose("Lucian")));
     assert!(
         !g.legal(choose("Chikorita")),
         "only the top five are revealed"
     );
-    g.act(choose("Yveltal"));
-    g.act(choose("Carvanha"));
+    g.act(choose_def(pid("MEG", "88")));
+    g.act(choose_def(pid("PFL", "60")));
     g.act(Action::Done);
     assert_eq!(g.settle(), 1);
     assert_eq!(g.view().phase, Phase::Main);
-    assert_eq!(g.slot_def(OPP_BENCH), Some(id("Yveltal")));
-    assert_eq!(g.slot_def(OPP_BENCH + 1), Some(id("Carvanha")));
+    assert_eq!(g.slot_def(OPP_BENCH), Some(pid("MEG", "88")));
+    assert_eq!(g.slot_def(OPP_BENCH + 1), Some(pid("PFL", "60")));
     assert!(g.view().board[OPP_BENCH + 2].is_none());
     assert_eq!(g.opp_view().own_deck_len, opp_deck_before - 2);
     assert!(g.hand().is_empty());
@@ -807,7 +808,7 @@ fn dark_bell_confuses_every_non_darkness_active() {
 
 #[test]
 fn dark_bell_is_unplayable_when_both_actives_are_darkness() {
-    let mut pos = Position::vs(mon("Yveltal", &[]), mon("N's Zorua", &[]));
+    let mut pos = Position::vs(pmon("MEG 88", &[]), mon("N's Zorua", &[]));
     pos.hand[0] = cards(&["Dark Bell"]);
     assert!(!pos.game().legal(play("Dark Bell")));
 }
@@ -871,9 +872,9 @@ fn brilliant_blender_discards_one_to_five_searched_cards_then_shuffles() {
 fn pokemon_catcher_needs_an_opposing_bench_and_switches_only_on_heads() {
     let mut pos = rellor(&["Pokémon Catcher"], &[], &[]);
     assert!(!pos.game().legal(play("Pokémon Catcher")));
-    pos.board[OPP_BENCH] = mon("Yveltal", &[]);
+    pos.board[OPP_BENCH] = pmon("MEG 88", &[]);
     pos.board[OPP_BENCH + 1] = mon("Rellor", &[]);
-    for (coin, expected_active) in [(HEADS, "Rellor"), (TAILS, "Dhelmise")] {
+    for (coin, expected_active) in [(HEADS, id("Rellor")), (TAILS, pid("JTG", "70"))] {
         let mut g = pos.game();
         g.act(play("Pokémon Catcher"));
         g.resolve(&[coin]);
@@ -885,7 +886,7 @@ fn pokemon_catcher_needs_an_opposing_bench_and_switches_only_on_heads() {
             g.act(target(OPP_BENCH + 1));
         }
         assert_eq!(g.view().phase, Phase::Main);
-        assert_eq!(g.slot_def(OPP), Some(id(expected_active)));
+        assert_eq!(g.slot_def(OPP), Some(expected_active));
         assert_eq!(g.discard(), [id("Pokémon Catcher")]);
     }
 }
@@ -974,9 +975,9 @@ fn roto_stick_handles_short_decks_and_filters_non_supporters() {
 #[test]
 fn repel_requires_an_opposing_bench_and_gives_that_player_the_choice() {
     let mut pos = rellor(&["Repel"], &[], &[]);
-    pos.board[1] = mon("Yveltal", &[]);
+    pos.board[1] = pmon("MEG 88", &[]);
     assert!(!pos.game().legal(play("Repel")), "only P0 has a bench");
-    pos.board[OPP_BENCH] = mon("Yveltal", &[]);
+    pos.board[OPP_BENCH] = pmon("MEG 88", &[]);
     pos.board[OPP_BENCH + 1] = mon("Rellor", &[]);
     let mut g = pos.game();
     g.act(play("Repel"));
@@ -986,12 +987,12 @@ fn repel_requires_an_opposing_bench_and_gives_that_player_the_choice() {
     assert_eq!(g.opp_view().legal_actions, slots);
     g.act_p1(slots[1]);
     assert_eq!((g.view().phase, g.view().chooser), (Phase::Main, Seat::P0));
-    for (slot, name) in [
-        (OPP, "Rellor"),
-        (OPP_BENCH, "Yveltal"),
-        (OPP_BENCH + 1, "Dhelmise"),
+    for (slot, want) in [
+        (OPP, id("Rellor")),
+        (OPP_BENCH, pid("MEG", "88")),
+        (OPP_BENCH + 1, pid("JTG", "70")),
     ] {
-        assert_eq!(g.slot_def(slot), Some(id(name)));
+        assert_eq!(g.slot_def(slot), Some(want));
     }
     assert_eq!(g.discard(), [id("Repel")]);
 }
@@ -1012,7 +1013,7 @@ fn deck_dependent_trainers_are_unplayable_on_an_empty_deck() {
 #[test]
 fn pp_up_requires_discarded_basic_energy_and_only_attaches_to_own_benched_n_pokemon() {
     let mut pos = Position::vs(mon("N's Zorua", &[]), mon("Toxel", &[]));
-    pos.board[1] = mon("Carvanha", &[]);
+    pos.board[1] = pmon("PFL 60", &[]);
     pos.board[OPP_BENCH] = mon("N's Reshiram", &[]);
     pos.hand[0] = cards(&["N's PP Up"]);
     pos.discard[0] = cards(&["Ignition Energy", "Darkness Energy", "Fire Energy"]);
@@ -1045,12 +1046,12 @@ fn pp_up_requires_discarded_basic_energy_and_only_attaches_to_own_benched_n_poke
 
 #[test]
 fn tool_scrapper_requires_a_target_and_discards_one_or_two_tools_across_both_boards() {
-    let mut pos = Position::vs(mon("Carvanha", &[]), mon("Toxel", &[]));
+    let mut pos = Position::vs(pmon("PFL 60", &[]), mon("Toxel", &[]));
     pos.board[1] = mon("Tatsugiri", &[]);
     pos.hand[0] = cards(&["Tool Scrapper"]);
     assert!(!pos.game().legal(play("Tool Scrapper")), "no Tools in play");
     for slot in [0, OPP] {
-        let mut lone = Position::vs(mon("Carvanha", &[]), mon("Toxel", &[]));
+        let mut lone = Position::vs(pmon("PFL 60", &[]), mon("Toxel", &[]));
         lone.board[1] = mon("Tatsugiri", &[]);
         lone.board[slot] = lone.board[slot].tools(&["Binding Mochi"]);
         lone.hand[0] = cards(&["Tool Scrapper"]);

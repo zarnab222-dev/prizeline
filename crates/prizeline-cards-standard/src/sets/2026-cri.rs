@@ -609,8 +609,7 @@ define_set! {
                     .deal_active_damage(150)
                     .jump_to(end)
                     .bind_label(boosted)
-                    .deal_active_damage(300)
-                    .discard_host_element_energy_by_units(3, Metal)
+                    .hit_with_energy_discard(300, 3, Some(Metal), false)
                     .bind_label(end);
             })?,
         ]);

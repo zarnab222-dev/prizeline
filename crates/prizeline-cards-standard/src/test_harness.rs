@@ -164,6 +164,13 @@ pub fn evolve(name: &str, slot: usize) -> Action {
     }
 }
 
+pub fn evolve_def(def_id: CardDefId, slot: usize) -> Action {
+    Action::Evolve {
+        def_id,
+        slot: slot as u8,
+    }
+}
+
 pub fn bench(name: &str) -> Action {
     Action::PlayBasicToBench { def_id: id(name) }
 }

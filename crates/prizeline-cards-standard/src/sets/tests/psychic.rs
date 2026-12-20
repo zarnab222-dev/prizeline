@@ -5,7 +5,7 @@ use crate::test_harness::*;
 #[test]
 fn marill_hide_shields_damage_and_effects_only_on_heads_for_one_opposing_turn() {
     let pos = Position::vs(
-        mon("Marill", &["Psychic Energy"]),
+        pmon("ASC 83", &["Psychic Energy"]),
         mon("Munkidori", &["Psychic Energy"; 2]),
     );
     for heads in [false, true] {
@@ -31,9 +31,9 @@ fn marill_hide_shields_damage_and_effects_only_on_heads_for_one_opposing_turn() 
 #[test]
 fn marill_flop_needs_psychic_and_hits_for_twenty() {
     let opp = mon("Mega Kangaskhan ex", &[]);
-    let off_type = Position::vs(mon("Marill", &["Fire Energy"; 2]), opp).game();
+    let off_type = Position::vs(pmon("ASC 83", &["Fire Energy"; 2]), opp).game();
     assert!(off_type.legal(ATTACK_0) && !off_type.legal(ATTACK_1));
-    let mut g = Position::vs(mon("Marill", &["Psychic Energy", "Fire Energy"]), opp).game();
+    let mut g = Position::vs(pmon("ASC 83", &["Psychic Energy", "Fire Energy"]), opp).game();
     g.act(ATTACK_1);
     assert_eq!(g.damage(OPP), 20);
     assert_eq!(g.state.active_seat(), Seat::P1);
@@ -45,15 +45,15 @@ fn slowpoke_dangle_tail_returns_exactly_one_discarded_pokemon() {
         mon("Slowpoke", &["Psychic Energy"]),
         mon("Mega Kangaskhan ex", &[]),
     );
-    pos.discard[0] = cards(&["Fire Energy", "Marill", "Slowpoke"]);
+    pos.discard[0] = vec![card("Fire Energy"), printed("ASC 83"), card("Slowpoke")];
     let mut g = pos.game();
     g.act(ATTACK_0);
     assert_eq!(g.legal_actions().len(), 2);
-    assert_eq!(g.choices(), ids(&["Marill", "Slowpoke"]));
-    g.act(choose("Marill"));
+    assert_eq!(g.choices(), sorted(vec![pid("ASC", "83"), id("Slowpoke")]));
+    g.act(choose_def(pid("ASC", "83")));
     assert_eq!(g.damage(OPP), 0);
     assert_eq!(g.state.active_seat(), Seat::P1);
-    assert_eq!(g.hand(), [id("Marill")]);
+    assert_eq!(g.hand(), [pid("ASC", "83")]);
     assert_eq!(sorted(g.discard()), ids(&["Fire Energy", "Slowpoke"]));
 
     pos.discard[0].truncate(1);
@@ -73,7 +73,7 @@ fn slowpoke_tackle_hits_for_thirty() {
 }
 
 fn crown_position(active: SettledBoardSlot<'static>, crowns_on_bench: usize) -> Position<'static> {
-    let mut pos = Position::vs(active, mon("Koraidon ex", &[]));
+    let mut pos = Position::vs(active, pmon("ASC 121", &[]));
     pos.board[1..=crowns_on_bench].fill(mon("Iron Crown ex", &[]));
     pos
 }
@@ -115,7 +115,7 @@ fn twin_shotels_hits_two_distinct_targets_through_weakness_and_defender_effects(
     pos.board[OPP_BENCH + 1] = mon("Chien-Pao", &[]);
     // The Active is weak to Psychic and carries a lasting 30 reduction; the Benched
     // Tera would normally be shielded. None of that applies.
-    assert_eq!(def_of("Koraidon ex").weakness, Some(Element::Psychic));
+    assert_eq!(def_of_printing("ASC", "121").weakness, Some(Element::Psychic));
     pos.effects = vec![effect(
         EffectKind::ReduceDamageTakenHost,
         Seat::P1,
@@ -150,7 +150,7 @@ fn twin_shotels_hits_once_when_only_one_target_exists() {
 #[test]
 fn slight_shift_moves_one_chosen_opposing_energy_to_another_opposing_creature() {
     let mut pos = Position::vs(
-        mon("Elgyem", &["Psychic Energy"]),
+        pmon("BLK 40", &["Psychic Energy"]),
         mon("Chien-Pao", &["Water Energy", "Grass Energy"]),
     );
     pos.board[OPP_BENCH] = mon("Dunsparce", &["Psychic Energy"]);
@@ -180,7 +180,7 @@ fn slight_shift_moves_one_chosen_opposing_energy_to_another_opposing_creature() 
 #[test]
 fn slight_shift_does_nothing_against_a_lone_opposing_active() {
     let mut g = Position::vs(
-        mon("Elgyem", &["Psychic Energy"]),
+        pmon("BLK 40", &["Psychic Energy"]),
         mon("Chien-Pao", &["Water Energy"]),
     )
     .game();
@@ -192,7 +192,7 @@ fn slight_shift_does_nothing_against_a_lone_opposing_active() {
 #[test]
 fn elgyem_beam_deals_40() {
     let mut g = Position::vs(
-        mon("Elgyem", &["Water Energy"; 3]),
+        pmon("BLK 40", &["Water Energy"; 3]),
         mon("Iron Leaves ex", &[]),
     )
     .game();
@@ -238,17 +238,17 @@ fn banette_puppet_pull_does_80_then_optionally_searches_any_card() {
 #[test]
 fn lillies_cutiefly_heals_ten_from_itself_and_litwick_hits_for_twenty() {
     let cutiefly = mon("Lillie's Cutiefly", &["Psychic Energy"]).dmg(20);
-    let mut g = Position::vs(cutiefly, mon("Dhelmise", &[])).game();
+    let mut g = Position::vs(cutiefly, pmon("JTG 70", &[])).game();
     g.act(ATTACK_0);
     assert_eq!((g.damage(0), g.damage(OPP)), (10, 0));
-    let mut g = Position::vs(mon("Litwick", &["Psychic Energy"]), mon("Dhelmise", &[])).game();
+    let mut g = Position::vs(pmon("PBL 36", &["Psychic Energy"]), pmon("JTG 70", &[])).game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 20);
 }
 
 #[test]
 fn comfey_makes_both_seats_draw_three_and_play_rough_adds_twenty_on_heads() {
-    let mut pos = Position::vs(mon("Comfey", &["Psychic Energy"]), mon("Dhelmise", &[]));
+    let mut pos = Position::vs(mon("Comfey", &["Psychic Energy"]), pmon("JTG 70", &[]));
     pos.run_seed = 17;
     pos.hand = [cards(&["Litwick"]), cards(&["Litwick", "Comfey"])];
     let mut g = pos.game();
@@ -318,7 +318,7 @@ fn smoochum_commits_zero_one_or_two_basic_psychic_to_one_benched_target() {
 fn abra_teleporter_only_works_from_active_and_shuffles_attachments_without_a_prize() {
     let mut pos = Position::vs(
         pmon("TWM 80", &["Psychic Energy"]).tools(&["Gravity Gemstone"]),
-        mon("Dhelmise", &[]),
+        pmon("JTG 70", &[]),
     );
     pos.board[1] = pmon("TWM 80", &[]);
     let mut g = pos.game();
@@ -346,7 +346,7 @@ fn flutter_mane_midnight_fluttering_leaves_the_opposing_bench_abilities_availabl
         mon("Flutter Mane", &["Psychic Energy"]),
         pmon("TWM 80", &[]),
     );
-    pos.board[1] = mon("Dhelmise", &[]);
+    pos.board[1] = pmon("JTG 70", &[]);
     pos.board[OPP_BENCH] = mon("Dudunsparce", &[]).under(&["Dunsparce"]);
     let mut g = pos.game();
     g.act(Action::EndTurn);
@@ -364,8 +364,8 @@ fn flutter_mane_hex_hurl_deals_active_damage_and_can_split_its_two_bench_counter
         mon("Flutter Mane", &["Psychic Energy"; 3]),
         mon("Fezandipiti ex", &[]),
     );
-    pos.board[OPP_BENCH] = mon("Dhelmise", &[]);
-    pos.board[OPP_BENCH + 1] = mon("Dhelmise", &[]);
+    pos.board[OPP_BENCH] = pmon("JTG 70", &[]);
+    pos.board[OPP_BENCH + 1] = pmon("JTG 70", &[]);
     let mut g = pos.game();
     g.act(ATTACK_0);
     assert!(!g.legal(target(OPP)));
@@ -633,8 +633,8 @@ fn alakazam_strange_hacking_confuses_and_moves_counters_then_psychic_counts_acti
             pmon("TWM 82", &["Psychic Energy"]).under(&["Abra", "Kadabra"]),
             mon("Dragapult ex", energy).under(&["Dreepy"]).dmg(30),
         );
-        pos.board[OPP_BENCH] = mon("Dhelmise", &[]);
-        pos.board[OPP_BENCH + 1] = mon("Dhelmise", &[]);
+        pos.board[OPP_BENCH] = pmon("JTG 70", &[]);
+        pos.board[OPP_BENCH + 1] = pmon("JTG 70", &[]);
         let mut g = pos.game();
         assert!(!g.legal(ability(0)));
         g.act(ATTACK_0);
@@ -760,37 +760,43 @@ fn mega_chandelure(energy: &[&str]) -> SettledBoardSlot<'static> {
 fn lampent_spreading_light_benches_up_to_three_lampent_from_the_deck() {
     let lampent = || pmon("PBL 37", &["Psychic Energy"]).under(&["Litwick"]);
     let mut pos = Position::vs(lampent(), mega_gengar());
-    pos.board[1] = mon("Litwick", &[]);
-    pos.deck[0] = cards(&["Litwick", "Lampent", "Lampent", "Lampent", "Lampent"]);
+    pos.board[1] = pmon("PBL 36", &[]);
+    pos.deck[0] = vec![
+        printed("PBL 36"),
+        printed("WHT 17"),
+        printed("WHT 17"),
+        printed("WHT 17"),
+        printed("WHT 17"),
+    ];
     let mut g = pos.game();
     let deck_before = g.deck_len();
     g.act(ATTACK_0);
-    assert!(g.legal(Action::Done) && !g.legal(choose("Litwick")));
+    assert!(g.legal(Action::Done) && !g.legal(choose_def(pid("PBL", "36"))));
     for _ in 0..3 {
-        g.act(choose("Lampent"));
+        g.act(choose_def(pid("WHT", "17")));
     }
     g.settle();
     assert_eq!(g.state.phase(), Phase::Main);
     assert_eq!(
         (1..5).map(|s| g.slot_def(s)).collect::<Vec<_>>(),
         [
-            Some(id("Litwick")),
-            Some(id("Lampent")),
-            Some(id("Lampent")),
-            Some(id("Lampent"))
+            Some(pid("PBL", "36")),
+            Some(pid("WHT", "17")),
+            Some(pid("WHT", "17")),
+            Some(pid("WHT", "17"))
         ]
     );
     assert_eq!(g.deck_len(), deck_before - 3);
     let mut pos = Position::vs(lampent(), mega_gengar());
-    pos.board[1..4].fill(mon("Litwick", &[]));
+    pos.board[1..4].fill(pmon("PBL 36", &[]));
     pos.board[4] = mon("Scorbunny", &[]);
-    pos.deck[0] = cards(&["Lampent", "Lampent"]);
+    pos.deck[0] = vec![printed("WHT 17"), printed("WHT 17")];
     let mut g = pos.game();
     g.act(ATTACK_0);
-    g.act(choose("Lampent"));
+    g.act(choose_def(pid("WHT", "17")));
     g.settle();
     assert_eq!(g.state.phase(), Phase::Main);
-    assert_eq!(g.slot_def(5), Some(id("Lampent")));
+    assert_eq!(g.slot_def(5), Some(pid("WHT", "17")));
 }
 
 /// Mega Chandelure ex: Binding Flame adds 50 per Benched copy; Phantom Maze adds 1 to the
@@ -824,10 +830,15 @@ fn mega_chandelure_binding_flame_stacks_from_the_bench_and_phantom_maze_counts_m
 fn lillies_ribombee_inviting_wink_may_bench_the_opponents_basics_on_evolution() {
     let setup = || {
         let mut pos = Position::vs(mon("Lillie's Cutiefly", &[]), mega_gengar());
-        pos.board[OPP_BENCH] = mon("Litwick", &[]);
+        pos.board[OPP_BENCH] = pmon("PBL 36", &[]);
         pos.hand = [
             cards(&["Lillie's Ribombee"]),
-            cards(&["Scorbunny", "Lampent", "Litwick", "Psychic Energy"]),
+            vec![
+                card("Scorbunny"),
+                printed("WHT 17"),
+                printed("PBL 36"),
+                card("Psychic Energy"),
+            ],
         ];
         let mut g = pos.game();
         g.act(evolve("Lillie's Ribombee", 0));
@@ -841,16 +852,16 @@ fn lillies_ribombee_inviting_wink_may_bench_the_opponents_basics_on_evolution() 
     let mut g = setup();
     g.act(count(1));
     assert!(
-        g.legal(Action::Done) && !g.legal(choose("Lampent")) && !g.legal(choose("Psychic Energy"))
+        g.legal(Action::Done) && !g.legal(choose_def(pid("WHT", "17"))) && !g.legal(choose("Psychic Energy"))
     );
     g.act(choose("Scorbunny"));
-    g.act(choose("Litwick"));
+    g.act(choose_def(pid("PBL", "36")));
     assert_eq!(g.state.phase(), Phase::Main);
     assert_eq!(g.view().opp_hand_len, 2);
     let benched: Vec<_> = (OPP_BENCH + 1..OPP_BENCH + 3)
         .filter_map(|s| g.slot_def(s))
         .collect();
-    assert_eq!(sorted(benched), ids(&["Scorbunny", "Litwick"]));
+    assert_eq!(sorted(benched), sorted(vec![id("Scorbunny"), pid("PBL", "36")]));
     assert_eq!(g.slot_def(0), Some(id("Lillie's Ribombee")));
     let mut g = setup();
     g.act(count(1));
@@ -876,7 +887,7 @@ fn mew_ex_memory_helix_borrows_benched_attacks_paid_by_mew() {
 fn mew_ex_teleportation_burst_deals_30_then_may_switch_with_the_bench() {
     for swap in [false, true] {
         let mut pos = Position::vs(mon("Mew ex", &["Psychic Energy"]), mega_gengar());
-        pos.board[1] = mon("Litwick", &[]);
+        pos.board[1] = pmon("PBL 36", &[]);
         let mut g = pos.game();
         g.act(ATTACK_0);
         assert_eq!(g.damage(OPP), 30);
@@ -886,7 +897,7 @@ fn mew_ex_teleportation_burst_deals_30_then_may_switch_with_the_bench() {
         }
         assert_eq!(
             g.slot_def(0),
-            Some(id(if swap { "Litwick" } else { "Mew ex" }))
+            Some(if swap { pid("PBL", "36") } else { id("Mew ex") })
         );
     }
     let mut g = Position::vs(mon("Mew ex", &["Psychic Energy"]), mega_gengar()).game();

@@ -667,8 +667,10 @@ fn jtg_68_lillies_comfey_inviting_flowers_and_fade_out() {
     ];
 
     let mut g = p.game();
+    let mut decline = g.fork();
     let mut fade = g.fork();
     g.act(ATTACK_0);
+    g.act(count(1));
     assert_eq!(g.choices(), sorted(vec![pid("JTG", "56"), pid("JTG", "66")]));
     g.act(choose_def(pid("JTG", "56")));
     g.act(choose_def(pid("JTG", "66")));
@@ -676,6 +678,12 @@ fn jtg_68_lillies_comfey_inviting_flowers_and_fade_out() {
     g.shuffle();
     assert_eq!(g.slot_def(OWN_BENCH + 1), Some(pid("JTG", "56")));
     assert_eq!(g.slot_def(OWN_BENCH + 2), Some(pid("JTG", "66")));
+
+    // Declining skips viewing and shuffling.
+    decline.act(ATTACK_0);
+    decline.act(count(0));
+    assert_eq!(decline.settle(), 0);
+    assert_eq!(decline.slot_def(OWN_BENCH + 1), None);
 
     // Fade Out deals 30 and bounces self + attached Energy to hand, promoting bench.
     fade.act(ATTACK_1);
@@ -912,38 +920,6 @@ fn jtg_88_toedscool_spray_fluid() {
     .game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 20); // 10 * 2 (weak Fighting)
-}
-
-#[test]
-fn jtg_90_klawf_snipping_pincers_flips_two_and_discards_per_heads() {
-    let mut g = Position::vs(
-        pmon("JTG 90", &["Fighting Energy", "Psychic Energy", "Psychic Energy"]),
-        mon("Mega Kangaskhan ex", &["Fire Energy", "Water Energy"]),
-    )
-    .game();
-
-    let mut hammer = g.fork();
-    hammer.act(ATTACK_1);
-    assert_eq!(hammer.damage(OPP), 200); // 100 * 2 (weak Fighting)
-
-    let mut two_heads = g.fork();
-    two_heads.act(ATTACK_0);
-    two_heads.flip(true);
-    two_heads.act(choose("Fire Energy"));
-    two_heads.flip(true);
-    assert!(two_heads.energy(OPP).is_empty());
-
-    let mut one_head = g.fork();
-    one_head.act(ATTACK_0);
-    one_head.flip(true);
-    one_head.act(choose("Fire Energy"));
-    one_head.flip(false);
-    assert_eq!(one_head.energy(OPP), vec![id("Water Energy")]);
-
-    g.act(ATTACK_0);
-    g.flip(false);
-    g.flip(false);
-    assert_eq!(g.energy(OPP), ids(&["Fire Energy", "Water Energy"]));
 }
 
 #[test]
@@ -1230,7 +1206,6 @@ fn jtg_114_salamence_ex_wide_blast_and_dragon_impact() {
     assert_eq!(wide.damage(OPP_BENCH + 1), 50);
 
     g.act(ATTACK_1);
-    assert_eq!(g.damage(OPP), 300);
     let mut discarded = 0;
     while g.state.phase() == Phase::AwaitPrompt {
         let act = g.legal_actions()[0];
@@ -1238,6 +1213,7 @@ fn jtg_114_salamence_ex_wide_blast_and_dragon_impact() {
         discarded += 1;
     }
     assert!(discarded >= 1);
+    assert_eq!(g.damage(OPP), 300);
     assert_eq!(g.energy(0).len(), 2);
 }
 

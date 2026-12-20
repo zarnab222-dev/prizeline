@@ -80,15 +80,15 @@ fn ogerpon_crown_koraidon_box_printings_and_aliases_share_name_limits() {
     )
     .unwrap();
     let ids = crate::worlds_2026::resolved_deck_def_ids(&deck);
-    for name in [
-        "Wellspring Mask Ogerpon ex",
-        "Iron Crown ex",
-        "Koraidon ex",
-        "Zeraora",
-        "Elgyem",
-        "Aarune",
+    for (label, want_id) in [
+        ("Wellspring Mask Ogerpon ex", id("Wellspring Mask Ogerpon ex")),
+        ("Iron Crown ex", id("Iron Crown ex")),
+        ("Koraidon ex", pid("ASC", "121")),
+        ("Zeraora", pid("DRI", "78")),
+        ("Elgyem", pid("BLK", "40")),
+        ("Aarune", id("Aarune")),
     ] {
-        assert_eq!(ids.iter().filter(|&&d| d == id(name)).count(), 4, "{name}");
+        assert_eq!(ids.iter().filter(|&&d| d == want_id).count(), 4, "{label}");
     }
     for (set, number) in [
         ("TWM", "213"),
@@ -329,13 +329,13 @@ fn bulbasaur_reprints_share_a_name_limit_and_max_rod_counts_as_an_ace_spec() {
     .unwrap();
     let got = crate::worlds_2026::resolved_deck_def_ids(&deck);
     let want = [
-        &["Bulbasaur"; 4][..],
-        &["Ivysaur"],
-        &["Energy Search"; 3],
-        &["Max Rod"],
+        &[pid("MEG", "1"); 4][..],
+        &[id("Ivysaur")],
+        &[id("Energy Search"); 3],
+        &[id("Max Rod")],
     ]
     .concat();
-    assert_eq!(got[..9], want.iter().map(|n| id(n)).collect::<Vec<_>>());
+    assert_eq!(got[..9], want);
     assert_eq!(
         parse_and_validate_standard_deck(
             "4 Weedle CRI 1\n1 Max Rod PRE 116\n1 Unfair Stamp TWM 165\n54 Grass Energy MEE 9",
@@ -377,7 +377,7 @@ fn noctowl_reprints_share_a_name_limit() {
     .unwrap();
     let deck = crate::worlds_2026::resolved_deck_def_ids(&deck);
     assert_eq!(deck.len(), 60);
-    assert_eq!(deck.iter().filter(|&&d| d == id("Noctowl")).count(), 4);
+    assert_eq!(deck.iter().filter(|&&d| d == pid("SCR", "115")).count(), 4);
 }
 
 /// Registry invariant: Kyurem's name-based Colress condition covers every printing.
@@ -867,9 +867,14 @@ fn zoroark_sharpedo_box_reprints_import_and_share_name_limits() {
                 "1 Carvanha PFL 60\n1 {name} {printing}\n58 Darkness Energy MEE 15"
             ))
             .unwrap();
+            let expected = if name == "Carvanha" {
+                pid("PFL", "60")
+            } else {
+                id(name)
+            };
             assert_eq!(
                 crate::worlds_2026::resolved_deck_def_ids(&deck)[1],
-                id(name),
+                expected,
                 "{printing}"
             );
         }

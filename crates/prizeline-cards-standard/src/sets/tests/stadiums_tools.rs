@@ -12,18 +12,18 @@ fn academy_at_night_tops_one_hand_card_once_per_turn_for_each_player() {
     pos.stadium = Some((card("Academy at Night"), Seat::P1));
     assert!(!pos.game().legal(use_it));
 
-    pos.hand[0] = cards(&["Marill", "Fire Energy"]);
+    pos.hand[0] = vec![printed("ASC 83"), card("Fire Energy")];
     let mut g = pos.game();
     let deck_before = g.deck_len();
     g.act(use_it);
     assert_eq!(g.legal_actions().len(), 2);
-    assert_eq!(g.choices(), ids(&["Marill", "Fire Energy"]));
-    g.act(choose("Marill"));
+    assert_eq!(g.choices(), sorted(vec![pid("ASC", "83"), id("Fire Energy")]));
+    g.act(choose_def(pid("ASC", "83")));
     let view = g.view();
     assert_eq!(view.phase, Phase::Main);
     assert_eq!(view.own_hand, [id("Fire Energy")]);
     assert_eq!(view.own_deck_len, deck_before + 1);
-    assert_eq!(view.own_deck_known_top, [id("Marill")]);
+    assert_eq!(view.own_deck_known_top, [pid("ASC", "83")]);
     assert!(!view.legal_actions.contains(&use_it));
     // The opponent cannot see which card went on top.
     assert!(g.opp_view().opp_deck_known_top.is_empty());
@@ -43,7 +43,7 @@ fn academy_at_night_tops_one_hand_card_once_per_turn_for_each_player() {
     // Back on our turn the topped card is the one drawn.
     g.act(Action::EndTurn);
     assert_eq!(g.state.active_seat(), Seat::P0);
-    assert_eq!(sorted(g.hand()), ids(&["Fire Energy", "Marill"]));
+    assert_eq!(sorted(g.hand()), sorted(vec![id("Fire Energy"), pid("ASC", "83")]));
     assert!(g.legal(use_it));
 }
 
@@ -51,7 +51,7 @@ fn academy_at_night_tops_one_hand_card_once_per_turn_for_each_player() {
 fn spikemuth_gym_lets_each_player_search_a_marnie_pokemon_once_per_turn() {
     let use_it = Action::USE_STADIUM_ABILITY;
     for owner in [Seat::P0, Seat::P1] {
-        let mut pos = Position::vs(mon("Weedle", &[]), mon("Bulbasaur", &[]));
+        let mut pos = Position::vs(mon("Weedle", &[]), pmon("MEG 1", &[]));
         pos.filler = card("Darkness Energy");
         pos.deck[0] = cards(&["Weedle", "Marnie's Morgrem", "Marnie's Impidimp", "Max Rod"]);
         pos.stadium = Some((card("Spikemuth Gym"), owner));
@@ -162,8 +162,8 @@ fn surfing_beach_requires_two_water_creatures_and_allows_each_player_one_switch(
 #[test]
 fn ns_castle_grants_free_retreat_to_affiliated_creatures_on_both_sides() {
     let mut pos = Position::vs(mon("N's Zorua", &[]), mon("N's Zekrom", &[]));
-    pos.board[1] = mon("Dhelmise", &[]);
-    pos.board[OPP_BENCH] = mon("Dhelmise", &[]);
+    pos.board[1] = pmon("JTG 70", &[]);
+    pos.board[OPP_BENCH] = pmon("JTG 70", &[]);
     pos.hand[0] = cards(&["N's Castle"]);
     let mut g = pos.game();
     assert!(!g.legal(retreat(1)));
@@ -361,7 +361,7 @@ fn forest_of_vitality_lets_only_grass_creatures_evolve_the_turn_they_enter_play(
 fn custom_vest_reduces_mega_attack_damage_after_weakness() {
     let sharpedo = mon("Mega Sharpedo ex", &["Darkness Energy"]).under(&["Carvanha"]);
     let mut g =
-        super::darkness::lean_vs(sharpedo, mon("Dhelmise", &[]).tools(&["Custom Vest"])).game();
+        super::darkness::lean_vs(sharpedo, pmon("JTG 70", &[]).tools(&["Custom Vest"])).game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 80);
 }
@@ -450,15 +450,15 @@ fn tool_disabler() -> Option<(Card, Seat)> {
     Some((printed("TWM 153"), Seat::P1))
 }
 
-fn helmet_duel(defender: &str, defender_damage: u16, disabled: bool) -> Game {
+fn helmet_duel(defender: SettledBoardSlot<'static>, defender_damage: u16, disabled: bool) -> Game {
     let mut pos = Position::vs(
         pmon("PBL 39", &["Psychic Energy"]),
-        mon(defender, &[])
+        defender
             .tools(&["Punk Helmet"])
             .dmg(defender_damage),
     );
     pos.board[OWN_BENCH] = mon("Rellor", &[]);
-    pos.board[OPP_BENCH] = mon("Yveltal", &[]);
+    pos.board[OPP_BENCH] = pmon("MEG 88", &[]);
     if disabled {
         pos.stadium = tool_disabler();
     }
@@ -470,25 +470,25 @@ fn helmet_duel(defender: &str, defender_damage: u16, disabled: bool) -> Game {
 
 #[test]
 fn punk_helmet_puts_four_counters_on_the_attacker_of_a_darkness_host() {
-    let g = helmet_duel("Carvanha", 0, false);
+    let g = helmet_duel(pmon("PFL 60", &[]), 0, false);
     assert!(g.damage(OPP) > 0);
     assert_eq!(g.damage(0), 40);
-    let g = helmet_duel("Chikorita", 0, false);
+    let g = helmet_duel(mon("Chikorita", &[]), 0, false);
     assert!(g.damage(OPP) > 0);
     assert_eq!(g.damage(0), 0, "non-Darkness host");
-    let g = helmet_duel("Carvanha", 0, true);
+    let g = helmet_duel(pmon("PFL 60", &[]), 0, true);
     assert_eq!(g.damage(0), 0, "disabled Tool");
 }
 
 #[test]
 fn punk_helmet_still_fires_when_its_darkness_host_is_knocked_out() {
-    let mut g = helmet_duel("Carvanha", 60, false);
+    let mut g = helmet_duel(pmon("PFL 60", &[]), 60, false);
     assert_eq!(g.damage(0), 40);
     assert!(g.view().board[OPP].is_none());
     assert!(g.opp_view().own_discard.contains(&id("Punk Helmet")));
     assert_eq!(g.view().prompt_kind, PromptKind::PromoteBenched);
     g.act_p1(target(OPP_BENCH));
-    assert_eq!(g.slot_def(OPP), Some(id("Yveltal")));
+    assert_eq!(g.slot_def(OPP), Some(pid("MEG", "88")));
     assert_eq!(g.damage(0), 40);
 }
 
@@ -499,7 +499,7 @@ fn rescue_board_cuts_one_and_waives_retreat_at_thirty_hp_or_less() {
             pmon("PBL 39", &[]).tools(&["Rescue Board"]).dmg(damage),
             pmon("PBL 39", &[]),
         );
-        pos.board[OWN_BENCH] = mon("Yveltal", &[]);
+        pos.board[OWN_BENCH] = pmon("MEG 88", &[]);
         if disabled {
             pos.stadium = tool_disabler();
         }
@@ -516,7 +516,7 @@ fn rescue_board_cuts_one_and_waives_retreat_at_thirty_hp_or_less() {
     assert_eq!(retreat_cost(110, true), 3, "disabled Tools grant nothing");
     let mut g = position(120, false).game();
     g.act(retreat(OWN_BENCH));
-    assert_eq!(g.slot_def(0), Some(id("Yveltal")));
+    assert_eq!(g.slot_def(0), Some(pid("MEG", "88")));
     assert_eq!(g.tools(OWN_BENCH), [id("Rescue Board")]);
 }
 
@@ -524,7 +524,7 @@ fn rescue_board_cuts_one_and_waives_retreat_at_thirty_hp_or_less() {
 fn sparkling_crystal_waives_one_energy_for_tera_hosts_only() {
     let attack_legal = |host: &str, crystal: bool, disabled: bool| {
         let tools: &[&str] = if crystal { &["Sparkling Crystal"] } else { &[] };
-        let mut pos = Position::vs(mon(host, &[]).tools(tools), mon("Dhelmise", &[]));
+        let mut pos = Position::vs(mon(host, &[]).tools(tools), pmon("JTG 70", &[]));
         if disabled {
             pos.stadium = tool_disabler();
         }
@@ -570,7 +570,7 @@ fn thwackey_tutor_requires_a_working_festival_active_and_is_once_per_copy() {
         !pos.game().legal(ability(1)),
         "Grookey is not a Festival Active"
     );
-    pos.board[0] = mon("Seaking", &[]);
+    pos.board[0] = pmon("PRE 21", &[]);
     pos.board[OPP] = mon("Flutter Mane", &[]);
     assert!(
         !pos.game().legal(ability(1)),
@@ -688,6 +688,7 @@ fn grand_tree_searches_one_eligible_lineage_and_allows_stopping_at_either_stage(
 #[test]
 fn redeemable_ticket_splits_known_old_prizes_between_short_deck_and_new_prizes_privately() {
     let mut pos = two_prize("Seaking", "Grookey");
+    pos.board[0] = pmon("PRE 21", &[]);
     pos.board[1] = mon("Thwackey", &[]);
     pos.deck[0] = cards(&["Redeemable Ticket", "Water Energy"]);
     let mut g = pos.game();
@@ -766,7 +767,6 @@ fn blizzard_edge_spends_two_units_with_one_multi_unit_card_or_two_singles() {
         pos.board[0] = mon("Mamoswine", energy);
         let mut g = pos.game();
         g.act(ATTACK_1);
-        assert_eq!(g.damage(OPP), 200);
         for (i, &name) in payment.iter().enumerate() {
             assert_eq!(g.view().remaining_energy_units, Some(2 - i as u8));
             assert!(!g.legal(Action::Done));
@@ -776,6 +776,7 @@ fn blizzard_edge_spends_two_units_with_one_multi_unit_card_or_two_singles() {
             assert_eq!(g.view().remaining_energy_units, Some(0));
             g.act(Action::Done);
         }
+        assert_eq!(g.damage(OPP), 200);
         assert_eq!(g.view().active_seat, Seat::P1);
         assert_eq!(g.energy(0), ids(left));
     }
@@ -832,7 +833,7 @@ fn counter_gain_discounts_one_colorless_only_while_behind_on_prizes_taken() {
         let froslass = mon("Froslass", energy)
             .under(&["Snorunt"])
             .tools(&["Counter Gain"]);
-        let mut pos = Position::vs(froslass, mon("Dhelmise", &[]));
+        let mut pos = Position::vs(froslass, pmon("JTG 70", &[]));
         pos.prizes = prizes.map(|n| vec![pos.filler; n]);
         pos
     };
@@ -935,7 +936,7 @@ fn amulet_of_hope_stays_silent_without_a_knock_out_and_lively_stadium_adds_basic
 
 /// Hoothoot (Fan Rotom benched) vs Noctowl (Hoothoot benched).
 fn owl_position() -> Position<'static> {
-    let mut pos = Position::vs(mon("Hoothoot", &[]), mon("Noctowl", &[]));
+    let mut pos = Position::vs(mon("Hoothoot", &[]), pmon("SCR 115", &[]));
     pos.run_seed = 23;
     pos.board[OWN_BENCH] = mon("Fan Rotom", &[]);
     pos.board[OPP_BENCH] = mon("Hoothoot", &[]);
@@ -1014,7 +1015,7 @@ fn community_center_unlocks_after_playing_a_supporter_from_hand() {
 }
 
 fn factory_game(deck: &[&str], hand: &[&str]) -> Game {
-    let mut pos = Position::vs(mon("Rellor", &[]), mon("Dhelmise", &[]));
+    let mut pos = Position::vs(mon("Rellor", &[]), pmon("JTG 70", &[]));
     pos.run_seed = 29;
     pos.pad = Pad::Discard;
     pos.deck[0] = cards(deck);
@@ -1075,7 +1076,7 @@ fn nighttime_mine_adds_one_colorless_to_tera_attacks_only() {
     ] {
         let mut pos = Position::vs(
             mon("Wellspring Mask Ogerpon ex", &vec!["Water Energy"; energy]),
-            mon("Dhelmise", &[]),
+            pmon("JTG 70", &[]),
         );
         pos.stadium = owner.map(|o| (card("Nighttime Mine"), o));
         assert_eq!(
@@ -1084,7 +1085,7 @@ fn nighttime_mine_adds_one_colorless_to_tera_attacks_only() {
             "{owner:?} {energy}"
         );
     }
-    let mut pos = Position::vs(mon("Rellor", &["Grass Energy"]), mon("Dhelmise", &[]));
+    let mut pos = Position::vs(mon("Rellor", &["Grass Energy"]), pmon("JTG 70", &[]));
     pos.stadium = Some((card("Nighttime Mine"), Seat::P0));
     assert!(pos.game().legal(ATTACK_0), "non-Tera attacks are untaxed");
 }
@@ -1106,10 +1107,10 @@ fn nighttime_mine_also_taxes_the_opponents_tera_attacks() {
 }
 
 fn powerglass_game(on_bench: bool, discard: &[&str]) -> Game {
-    let mut pos = Position::vs(mon("Rellor", &[]), mon("Dhelmise", &[]));
+    let mut pos = Position::vs(mon("Rellor", &[]), pmon("JTG 70", &[]));
     pos.run_seed = 23;
     if on_bench {
-        pos.board[OWN_BENCH] = mon("Zeraora", &[]).tools(&["Powerglass"]);
+        pos.board[OWN_BENCH] = pmon("DRI 78", &[]).tools(&["Powerglass"]);
     } else {
         pos.board[0] = pos.board[0].tools(&["Powerglass"]);
     }
@@ -1170,7 +1171,7 @@ fn binding_mochi_requires_an_attached_tool_and_poison_before_weakness() {
         let zorua = mon("N's Zorua", &["Darkness Energy"])
             .tools(tools)
             .cond(condition);
-        let mut g = Position::vs(zorua, mon("Dhelmise", &[])).game();
+        let mut g = Position::vs(zorua, pmon("JTG 70", &[])).game();
         g.act(ATTACK_0);
         assert_eq!(g.damage(OPP), expected);
     }

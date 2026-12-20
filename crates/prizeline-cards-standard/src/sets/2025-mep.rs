@@ -528,9 +528,12 @@ define_set! {
         .verified("Basic Fire, 120 HP, weak Water, retreat 1; distinct from PFL/14. Once per turn per copy, while friendly Articuno and Zapdos are both in play, attach one basic Fire Energy from hand to this creature. Two Fire plus Colorless deal 130 and discard two Energy units from the attacker.")
     => creature(Water, 1)
         .ability(mep_96_trio_energy_ability("Articuno", "Zapdos", Fire)?)
-        .attacks(vec![attack(EnergyCost::single(Fire, 2, 1), 130, |b| {
-            b.deal_active_damage(130).discard_host_energy_by_units(2);
-        })?]);
+        .attacks(vec![energy_discard_attack(
+            EnergyCost::single(Fire, 2, 1),
+            130,
+            2,
+            None,
+        )?]);
 
     "97" basic("Articuno", Water, 120)
         .cats(&[ActiveAttackDamage, BenchSnipeDamage])

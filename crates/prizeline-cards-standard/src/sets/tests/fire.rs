@@ -516,10 +516,15 @@ fn victini_stacks_before_weakness_for_friendly_fire_evolutions() {
             40,
         ),
     ] {
-        let mut pos = Position::vs(mon(source, energy).under(under), mon(target, &[]));
-        pos.board[1] = mon("Victini", &[]);
-        pos.board[2] = mon("Victini", &[]);
-        pos.board[OPP_BENCH] = mon("Victini", &[]);
+        let attacker = if source == "Victini" {
+            pmon("SSP 21", energy).under(under)
+        } else {
+            mon(source, energy).under(under)
+        };
+        let mut pos = Position::vs(attacker, mon(target, &[]));
+        pos.board[1] = pmon("SSP 21", &[]);
+        pos.board[2] = pmon("SSP 21", &[]);
+        pos.board[OPP_BENCH] = pmon("SSP 21", &[]);
         let mut g = pos.game();
         g.act(ATTACK_0);
         assert_eq!(g.damage(OPP), expected, "{source}");
@@ -576,7 +581,7 @@ fn vs_mega_gengar(active: SettledBoardSlot<'static>) -> Position<'static> {
 /// once per turn; Mind Ruler scales with the opponent's hand.
 #[test]
 fn chandelure_alluring_light_draws_for_both_players_once_and_mind_ruler_scales_with_their_hand() {
-    let mut pos = vs_mega_gengar(mon("Lampent", &[]).under(&["Litwick"]));
+    let mut pos = vs_mega_gengar(pmon("WHT 17", &[]).under(&["Litwick"]));
     pos.hand[0] = cards(&["Chandelure"]);
     pos.game().act(evolve("Chandelure", 0));
     let chandelure = || mon("Chandelure", &["Fire Energy"]).under(&["Lampent", "Litwick"]);
@@ -605,13 +610,13 @@ fn chandelure_alluring_light_draws_for_both_players_once_and_mind_ruler_scales_w
 #[test]
 fn cinderace_turbo_flare_hits_then_splits_up_to_three_basic_energy_across_the_bench() {
     let mut pos = vs_mega_gengar(pmon("MEG 28", &["Fire Energy"]).under(&["Raboot", "Scorbunny"]));
-    pos.board[1] = mon("Litwick", &[]);
+    pos.board[1] = pmon("PBL 36", &[]);
     pos.board[2] = mon("Scorbunny", &[]);
     pos.deck[0] = cards(&["Fire Energy", "Darkness Energy", "Lampent"]);
     let mut g = pos.game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 50);
-    assert!(!g.legal(choose("Lampent")));
+    assert!(!g.legal(choose_def(pid("WHT", "17"))));
     assert!(g.legal(Action::Done), "up to three: zero is allowed");
     for (energy, host) in [
         ("Fire Energy", 1),
@@ -636,7 +641,7 @@ fn cinderace_can_start_as_active_but_chandelure_cannot() {
     use prizeline_core::{FormatConfig, MatchSpec, MatchState};
     let pool = crate::compile_standard_card_pool().unwrap();
     let deck: Vec<CardDefId> = [
-        vec![id("Litwick"); 4],
+        vec![pid("PBL", "36"); 4],
         vec![pid("MEG", "28"); 28],
         vec![id("Chandelure"); 28],
     ]

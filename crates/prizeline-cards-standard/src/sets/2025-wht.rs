@@ -211,13 +211,21 @@ define_set! {
     ]);
 
     "20" basic("Reshiram ex", Fire, 230).ex().cats(&[ActiveAttackDamage, EnergyRemoval])
-        .verified("Basic Fire ex (two Prizes), 230 HP, weak Water, retreat 2. Two Colorless deal 50. Two Fire plus Colorless deal 130 plus 50 for each Prize card the opponent has taken, then discard one Energy card from the attacker. Equivalent printings: https://limitlesstcg.com/cards/WHT/158, https://limitlesstcg.com/cards/WHT/166, https://limitlesstcg.com/cards/WHT/173."),
+        .verified_src("limitless:WHT/20; https://compendium.pokegym.net/ruling/2002/", "Basic Fire ex (two Prizes), 230 HP, weak Water, retreat 2. Two Colorless deal 50. Two Fire plus Colorless declare one attached Energy before damage, deal 130 plus 50 for each Prize card the opponent has taken, and discard that Energy after the hit resolves. Equivalent printings: https://limitlesstcg.com/cards/WHT/158, https://limitlesstcg.com/cards/WHT/166, https://limitlesstcg.com/cards/WHT/173."),
         reprints [("WHT", "158"), ("WHT", "166"), ("WHT", "173")]
     => creature(Water, 2).attacks(vec![
         plain_attack(cost_c(2), 50)?,
         attack(EnergyCost::single(Fire, 2, 1), 130, |b| {
-            b.deal_scaled_damage(130, 50, DamageScale::OppPrizesTaken, false)
-                .move_host_energy(1, 1, CardFilter::AnyEnergy, false, false);
+            let done = b.declare_label();
+            for remaining in 1..=5u8 {
+                let taken = u16::from(6 - remaining);
+                b.when(Condition::OppPrizesEqual(remaining), |b| {
+                    b.hit_with_energy_discard(130 + 50 * taken, 1, None, false)
+                        .jump_to(done);
+                });
+            }
+            b.hit_with_energy_discard(130, 1, None, false)
+                .bind_label(done);
         })?,
     ]);
 
@@ -381,19 +389,19 @@ define_set! {
     )?]);
 
     "34" stage1("Galvantula", Lightning, 90).cats(&[ActiveAttackDamage, EnergyRemoval])
-        .verified("Stage 1 Lightning from Joltik, 90 HP, weak Fighting, retreat 1. One Lightning discards all attached Energy cards providing Lightning from Galvantula and deals 50 per discarded card. Equivalent printing: https://limitlesstcg.com/cards/WHT/117."),
+        .verified_src("limitless:WHT/34; https://compendium.pokegym.net/ruling/521/; https://compendium.pokegym.net/ruling/2002/", "Stage 1 Lightning from Joltik, 90 HP, weak Fighting, retreat 1. One Lightning deals 50 per attached Energy card providing Lightning (modifiers on those Energy cards apply during damage) and then discards all attached Energy cards providing Lightning from Galvantula. Equivalent printing: https://limitlesstcg.com/cards/WHT/117."),
         reprints [("WHT", "117")]
     => creature(Fighting, 1)
         .evolves("Joltik")
         .attacks(vec![attack(EnergyCost::single(Lightning, 1, 0), 0, |b| {
-            b.move_host_energy(
-                0,
-                ANY_AMOUNT,
-                CardFilter::EnergyProviding(Lightning),
-                false,
-                false,
-            )
-            .deal_scaled_damage(0, 50, DamageScale::LastCount, false);
+            b.deal_scaled_damage(0, 50, DamageScale::HostEnergyCardsProviding(Lightning), false)
+                .move_host_energy(
+                    0,
+                    ANY_AMOUNT,
+                    CardFilter::EnergyProviding(Lightning),
+                    false,
+                    false,
+                );
         })?]);
 
     "35" basic("Stunfisk", Lightning, 110).cats(&[ActiveAttackDamage])
@@ -858,11 +866,11 @@ define_set! {
                     .flip_coin_jump_to(done)
                     .jump_to(pick_1)
                     .bind_label(pick_1);
-                pick(b, PickZone::Discard, CardFilter::Any, 0, 1, PickDest::ActorHand, true);
+                pick(b, PickZone::Discard, CardFilter::Any, 1, 1, PickDest::ActorHand, true);
                 b.jump_to(done).bind_label(pick_2);
-                pick(b, PickZone::Discard, CardFilter::Any, 0, 2, PickDest::ActorHand, true);
+                pick(b, PickZone::Discard, CardFilter::Any, 1, 2, PickDest::ActorHand, true);
                 b.jump_to(done).bind_label(pick_3);
-                pick(b, PickZone::Discard, CardFilter::Any, 0, 3, PickDest::ActorHand, true);
+                pick(b, PickZone::Discard, CardFilter::Any, 1, 3, PickDest::ActorHand, true);
                 b.bind_label(done);
             })?,
             attack(cost_c(4), 100, |b| {
@@ -971,7 +979,7 @@ define_set! {
     })?;
 
     "84" supporter("Hilda").cats(&[DeckSearchAndShuffle])
-        .draft("Search deck for 1 Evolution Pokemon and 1 Energy card to hand"),
+        .verified("Supporter requiring a non-empty deck: searches the deck for up to one Evolution creature and up to one Energy card, reveals them into hand, and shuffles. Equivalent printings: https://limitlesstcg.com/cards/WHT/164, https://limitlesstcg.com/cards/WHT/171."),
         reprints [("WHT", "164"), ("WHT", "171")]
     => trainer(|b| {
         b.precondition(Condition::DeckNonEmpty(Actor));

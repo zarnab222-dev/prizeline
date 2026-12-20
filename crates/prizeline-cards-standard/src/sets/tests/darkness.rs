@@ -55,7 +55,7 @@ fn impidimp_draws_one_and_punches_for_ten_and_morgrem_evolves_from_it() {
 
     let mut pos = Position::vs(
         mon("Marnie's Impidimp", &["Darkness Energy"; 2]),
-        mon("Bulbasaur", &[]),
+        pmon("MEG 1", &[]),
     );
     pos.board[1] = mon("Weedle", &[]);
     pos.hand[0] = cards(&["Marnie's Morgrem"]);
@@ -70,30 +70,30 @@ fn impidimp_draws_one_and_punches_for_ten_and_morgrem_evolves_from_it() {
 
 #[test]
 fn dhelmise_anchor_counts_only_tagged_discards_and_applies_one_damage_packet() {
-    for (fourth, damage) in [("Fire Energy", 30), ("Yveltal", 170)] {
+    for (fourth, damage) in [(card("Fire Energy"), 30), (printed("MEG 88"), 170)] {
         let mut pos = Position::vs(pmon("PBL 39", &["Psychic Energy"]), mon("N's Zekrom", &[]));
-        pos.discard[0] = cards(&[
-            "Yveltal",
-            "Yveltal",
-            "Yveltal",
+        pos.discard[0] = vec![
+            printed("MEG 88"),
+            printed("MEG 88"),
+            printed("MEG 88"),
             fourth,
-            "Explorer's Guidance",
-        ]);
+            card("Explorer's Guidance"),
+        ];
         // Synthetic stand-ins for unavailable tagged printings and a defender that survives either hit.
         pos.patch_defs = Some(|defs| {
-            defs[id("Yveltal").0 as usize].trait_mask = crate::traits::TRAIT_HIDE_N_SNEAK;
+            defs[pid("MEG", "88").0 as usize].trait_mask = crate::traits::TRAIT_HIDE_N_SNEAK;
             defs[id("N's Zekrom").0 as usize].hp = 200;
         });
         let mut g = pos.game();
         g.act(ATTACK_0);
-        assert_eq!(g.damage(OPP), damage, "{fourth}");
+        assert_eq!(g.damage(OPP), damage, "{fourth:?}");
     }
 }
 
 #[test]
 fn yveltal_clutch_prevents_an_otherwise_free_retreat_for_one_opposing_turn() {
-    let mut pos = Position::vs(mon("Yveltal", &["Darkness Energy"]), mon("N's Zekrom", &[]));
-    pos.board[OPP_BENCH] = mon("Dhelmise", &[]);
+    let mut pos = Position::vs(pmon("MEG 88", &["Darkness Energy"]), mon("N's Zekrom", &[]));
+    pos.board[OPP_BENCH] = pmon("JTG 70", &[]);
     pos.stadium = Some((card("N's Castle"), Seat::P0));
     let mut g = pos.game();
     g.act(ATTACK_0);
@@ -224,7 +224,7 @@ fn ko_gengar_ex(
     opp_bench: &[SettledBoardSlot<'static>],
 ) -> Game {
     let mut pos = Position::vs(attacker, gengar_line("Gengar ex", &[]).dmg(270));
-    pos.board[1] = mon("Litwick", &[]);
+    pos.board[1] = pmon("PBL 36", &[]);
     for (i, &body) in opp_bench.iter().enumerate() {
         pos.board[OPP_BENCH + i] = body;
     }
@@ -269,7 +269,7 @@ fn finish_ko(g: &mut Game, heads: Option<bool>) {
 #[test]
 fn gengar_ex_fainting_spell_flips_on_attack_ko_and_heads_knocks_out_the_attacker() {
     for heads in [false, true] {
-        let mut g = ko_gengar_ex(haunter_attacker(), &[mon("Litwick", &[])]);
+        let mut g = ko_gengar_ex(haunter_attacker(), &[pmon("PBL 36", &[])]);
         finish_ko(&mut g, Some(heads));
         let v = g.view();
         assert_eq!(v.own_prizes_len, 4, "P0 takes two for the ex");
@@ -285,8 +285,8 @@ fn gengar_ex_fainting_spell_flips_on_attack_ko_and_heads_knocks_out_the_attacker
         gengar_line("Gengar ex", &["Darkness Energy"; 2]),
         gengar_line("Gengar ex", &[]).dmg(160),
     );
-    pos.board[1] = mon("Litwick", &[]);
-    pos.board[OPP_BENCH] = mon("Litwick", &[]);
+    pos.board[1] = pmon("PBL 36", &[]);
+    pos.board[OPP_BENCH] = pmon("PBL 36", &[]);
     let mut g = pos.game();
     g.act(ATTACK_0);
     g.act(target(OPP));
@@ -310,7 +310,7 @@ fn mega_gengar_shadowy_concealment_cuts_one_prize_only_against_ex_attackers_and_
         } else {
             haunter_attacker()
         };
-        let mut bench = vec![mon("Litwick", &[])];
+        let mut bench = vec![pmon("PBL 36", &[])];
         bench.extend((0..copies).map(|_| gengar_line("Mega Gengar ex", &[])));
         let mut g = ko_gengar_ex(attacker, &bench);
         finish_ko(&mut g, Some(false));
@@ -324,8 +324,8 @@ fn mega_gengar_shadowy_concealment_cuts_one_prize_only_against_ex_attackers_and_
         mega_gengar_attacker(),
         gengar_line("Mega Gengar ex", &[]).dmg(130),
     );
-    pos.board[1] = mon("Litwick", &[]);
-    pos.board[OPP_BENCH] = mon("Litwick", &[]);
+    pos.board[1] = pmon("PBL 36", &[]);
+    pos.board[OPP_BENCH] = pmon("PBL 36", &[]);
     let mut g = pos.game();
     g.act(ATTACK_0);
     finish_ko(&mut g, None);
@@ -338,7 +338,7 @@ fn mega_gengar_shadowy_concealment_cuts_one_prize_only_against_ex_attackers_and_
 
 #[test]
 fn fainting_spell_ko_of_a_mega_attacker_is_not_attack_damage_so_three_prizes_go() {
-    let mut g = ko_gengar_ex(mega_gengar_attacker(), &[mon("Litwick", &[])]);
+    let mut g = ko_gengar_ex(mega_gengar_attacker(), &[pmon("PBL 36", &[])]);
     finish_ko(&mut g, Some(true));
     assert_eq!(g.view().opp_prizes_len, 3);
 }
@@ -351,9 +351,9 @@ fn mega_gengar_void_gale_hits_for_230_and_must_shift_one_energy_to_the_bench() {
         gengar_line("Mega Gengar ex", &energy),
         gengar_line("Mega Gengar ex", &[]),
     );
-    pos.board[1] = mon("Litwick", &[]);
+    pos.board[1] = pmon("PBL 36", &[]);
     pos.board[2] = mon("Scorbunny", &[]);
-    pos.board[OPP_BENCH] = mon("Litwick", &[]);
+    pos.board[OPP_BENCH] = pmon("PBL 36", &[]);
     let mut g = pos.game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 230);
@@ -367,7 +367,7 @@ fn mega_gengar_void_gale_hits_for_230_and_must_shift_one_energy_to_the_bench() {
         gengar_line("Mega Gengar ex", &energy[..2]),
         gengar_line("Mega Gengar ex", &[]),
     );
-    pos.board[OPP_BENCH] = mon("Litwick", &[]);
+    pos.board[OPP_BENCH] = pmon("PBL 36", &[]);
     let mut g = pos.game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 230);
@@ -736,20 +736,20 @@ fn chi_yu_ignores_weakness_on_both_sides_of_its_threshold() {
     for (prior, expected) in [(0, 20), (10, 20), (20, 110), (30, 110)] {
         let mut g = lean_vs(
             pmon("PBL 59", &["Darkness Energy"]).dmg(prior),
-            mon("Dhelmise", &[]),
+            pmon("JTG 70", &[]),
         )
         .game();
-        assert_eq!(g.spec.def(id("Dhelmise")).weakness, Some(Element::Darkness));
+        assert_eq!(g.spec.def(pid("JTG", "70")).weakness, Some(Element::Darkness));
         g.act(ATTACK_0);
         assert_eq!(g.damage(OPP), expected);
     }
     let mut pos = lean_vs(
         pmon("PBL 59", &["Darkness Energy"]).dmg(30),
-        mon("Dhelmise", &[]),
+        pmon("JTG 70", &[]),
     );
     // Synthetic: a Darkness-resistant defender.
     pos.patch_defs =
-        Some(|defs| defs[id("Dhelmise").0 as usize].resistance = Some(Element::Darkness));
+        Some(|defs| defs[pid("JTG", "70").0 as usize].resistance = Some(Element::Darkness));
     let mut g = pos.game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 80);
@@ -826,7 +826,7 @@ fn trade_needs_a_discard_and_a_draw_and_tracks_each_copy_separately() {
 fn night_joker_uses_the_attackers_counters_and_type_and_only_friendly_n_bench() {
     let mut pos = lean_vs(
         zoroark(&["Darkness Energy"; 2]).dmg(30),
-        mon("Dhelmise", &[]).tools(&["Custom Vest"]),
+        pmon("JTG 70", &[]).tools(&["Custom Vest"]),
     );
     pos.board[1] = mon("N's Reshiram", &[]).dmg(10);
     pos.board[2] = mon("Toxel", &[]);
@@ -841,7 +841,7 @@ fn night_joker_uses_the_attackers_counters_and_type_and_only_friendly_n_bench() 
 
 #[test]
 fn toxel_searches_for_basic_creatures_within_bench_capacity() {
-    let mut pos = Position::vs(mon("Toxel", &["Darkness Energy"]), mon("Dhelmise", &[]));
+    let mut pos = Position::vs(mon("Toxel", &["Darkness Energy"]), pmon("JTG 70", &[]));
     pos.run_seed = 17;
     pos.deck[0] = cards(&["N's Reshiram", "Drakloak", "N's Zorua"]);
     let mut g = pos.game();
@@ -904,13 +904,13 @@ fn subjugating_chains_excludes_pecharunt_and_poisons_its_target_once_per_turn() 
         !pos.game().legal(ability(1)),
         "no non-Pecharunt Darkness creature on the bench"
     );
-    pos.board[4] = mon("Carvanha", &["Darkness Energy"]).tools(&["Binding Mochi"]);
+    pos.board[4] = pmon("PFL 60", &["Darkness Energy"]).tools(&["Binding Mochi"]);
     let mut g = pos.game();
     assert!(g.legal(ability(2)));
     g.act(ability(1));
     assert_eq!(g.legal_actions(), [target(4)]);
     g.act(target(4));
-    assert_eq!(g.slot_def(0), Some(id("Carvanha")));
+    assert_eq!(g.slot_def(0), Some(pid("PFL", "60")));
     assert_eq!(g.conditions(0), COND_POISONED);
     assert_eq!(g.slot_def(4), Some(id("Toxel")));
     assert_eq!(g.conditions(4), 0);
@@ -944,7 +944,7 @@ fn irritated_outburst_scales_with_opponents_prizes_taken() {
 #[test]
 fn carvanha_reckless_charge_applies_recoil_alongside_attack_damage() {
     let mut pos = Position::vs(
-        mon("Carvanha", &["Darkness Energy"]),
+        pmon("PFL 60", &["Darkness Energy"]),
         mon("Mega Kangaskhan ex", &[]),
     );
     pos.board[1] = mon("Toxel", &[]);
@@ -954,7 +954,7 @@ fn carvanha_reckless_charge_applies_recoil_alongside_attack_damage() {
     pos.board[0].damage = 60;
     let mut g = pos.game();
     g.act(ATTACK_0);
-    assert!(g.discard().contains(&id("Carvanha")));
+    assert!(g.discard().contains(&pid("PFL", "60")));
     assert_eq!(g.damage(OPP), 30);
     assert_eq!(g.view().opp_prizes_len, 5);
     g.act(target(1));
@@ -965,7 +965,7 @@ fn carvanha_reckless_charge_applies_recoil_alongside_attack_damage() {
 fn sharpedo_evolves_from_carvanha_and_its_damage_bonus_is_flat() {
     for (damage, expected) in [(0, 120), (10, 270), (60, 270)] {
         let mut pos = Position::vs(
-            mon("Carvanha", &["Darkness Energy"; 2]).dmg(damage),
+            pmon("PFL 60", &["Darkness Energy"; 2]).dmg(damage),
             mon("Mega Kangaskhan ex", &[]),
         );
         pos.board[1] = mon("Toxel", &[]);
@@ -974,13 +974,13 @@ fn sharpedo_evolves_from_carvanha_and_its_damage_bonus_is_flat() {
         assert!(!g.legal(evolve("Mega Sharpedo ex", 1)));
         g.act(evolve("Mega Sharpedo ex", 0));
         assert_eq!(g.slot_def(0), Some(id("Mega Sharpedo ex")));
-        assert_eq!(g.slot(0).under_evolutions, [id("Carvanha")]);
+        assert_eq!(g.slot(0).under_evolutions, [pid("PFL", "60")]);
         assert_eq!(g.damage(0), damage);
         g.act(ATTACK_1);
         assert_eq!(g.damage(OPP), expected);
     }
     let mut pos = Position::vs(
-        mon("Carvanha", &["Darkness Energy"]),
+        pmon("PFL 60", &["Darkness Energy"]),
         mon("Mega Kangaskhan ex", &[]),
     );
     pos.board[1] = mon("Toxel", &[]);

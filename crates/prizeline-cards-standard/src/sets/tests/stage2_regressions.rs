@@ -24,7 +24,7 @@ fn salvatore_evolves_abilityless_targets_including_same_turn_evolutions_and_gate
         mon("Mega Kangaskhan ex", &[]),
     );
     pos.board[1] = mon("Slowpoke", &[]).entered(3);
-    pos.board[2] = mon("Marill", &[]).entered(1);
+    pos.board[2] = pmon("ASC 83", &[]).entered(1);
     pos.hand[0] = cards(&["Drakloak", "Salvatore"]);
     pos.deck[0] = cards(&["Dragapult ex", "Slowking", "Azumarill ex"]);
     let mut g = pos.game();
@@ -215,12 +215,12 @@ fn azumarill_ex_bubble_gathering_pulls_energy_to_itself_and_balloon_scales_with_
         azumarill(&["Psychic Energy"]),
         mon("Mega Kangaskhan ex", &[]),
     );
-    pos.board[1] = mon("Marill", &[]);
+    pos.board[1] = pmon("ASC 83", &[]);
     assert!(
         !pos.game().legal(ability(0)),
         "no Energy on another friendly creature"
     );
-    pos.board[1] = mon("Marill", &["Psychic Energy", "Water Energy"]);
+    pos.board[1] = pmon("ASC 83", &["Psychic Energy", "Water Energy"]);
     let mut g = pos.game();
     g.act(ability(0));
     assert!(!g.legal(target(0)), "the host is never a source");
@@ -245,17 +245,17 @@ fn azumarill_ex_bubble_gathering_pulls_energy_to_itself_and_balloon_scales_with_
 
 #[test]
 fn accompanying_flute_needs_an_open_opposing_bench_slot() {
-    let mut pos = Position::vs(mon("Rellor", &[]), mon("Dhelmise", &[]));
+    let mut pos = Position::vs(mon("Rellor", &[]), pmon("JTG 70", &[]));
     pos.hand[0] = cards(&["Accompanying Flute"]);
-    pos.deck[1] = cards(&["Rellor", "Yveltal"]);
+    pos.deck[1] = vec![card("Rellor"), printed("MEG 88")];
     for s in 0..5 {
-        pos.board[OPP_BENCH + s] = mon("Dhelmise", &[]);
+        pos.board[OPP_BENCH + s] = pmon("JTG 70", &[]);
     }
     assert!(!pos.game().legal(play("Accompanying Flute")), "full Bench");
     pos.board[OPP_BENCH + 4] = SettledBoardSlot::default();
     let mut g = pos.game();
     g.act(play("Accompanying Flute"));
-    assert!(g.legal(choose("Yveltal")));
+    assert!(g.legal(choose_def(pid("MEG", "88"))));
     g.act(choose("Rellor"));
     assert_eq!(g.settle(), 1, "the filled Bench ends the picks");
     assert_eq!(g.view().phase, Phase::Main);
@@ -264,7 +264,7 @@ fn accompanying_flute_needs_an_open_opposing_bench_slot() {
 
 #[test]
 fn ns_plan_discards_team_rockets_energy_moved_onto_a_non_rocket_active() {
-    let mut pos = Position::vs(mon("Dhelmise", &[]), mon("Dhelmise", &[]));
+    let mut pos = Position::vs(pmon("JTG 70", &[]), pmon("JTG 70", &[]));
     pos.board[1] = mon("Team Rocket's Mimikyu", &["Team Rocket's Energy"]);
     pos.hand[0] = cards(&["N's Plan"]);
     let mut g = pos.game();
@@ -387,7 +387,7 @@ fn raging_bolt_scr111_carries_the_ancient_trait() {
         0
     );
     assert_eq!(
-        def_of("Koraidon ex").trait_mask & crate::traits::TRAIT_ANCIENT,
+        def_of_printing("ASC", "121").trait_mask & crate::traits::TRAIT_ANCIENT,
         0,
         "control: no Ancient tag"
     );
@@ -396,10 +396,10 @@ fn raging_bolt_scr111_carries_the_ancient_trait() {
 #[test]
 fn palafin_zero_to_hero_never_prompts_on_an_empty_deck() {
     let mut pos = Position::vs(
-        mon("Palafin", &["Water Energy"]).under(&["Finizen"]),
+        pmon("TWM 60", &["Water Energy"]).under(&["Finizen"]),
         mon("Mega Kangaskhan ex", &[]),
     );
-    pos.board[1] = mon("Stunfisk", &[]);
+    pos.board[1] = pmon("WHT 35", &[]);
     pos.hand[0] = cards(&["Switch"]);
     pos.discard[0] = cards(&["Palafin ex"]);
     pos.pad = Pad::Discard;
@@ -409,14 +409,14 @@ fn palafin_zero_to_hero_never_prompts_on_an_empty_deck() {
     g.act(target(1));
     assert_eq!(g.settle(), 0);
     assert_eq!(g.view().phase, Phase::Main);
-    assert_eq!(g.slot_def(1), Some(id("Palafin")));
+    assert_eq!(g.slot_def(1), Some(pid("TWM", "60")));
 }
 
 #[test]
 fn dark_bell_is_unplayable_when_both_actives_are_already_confused() {
     let mut pos = Position::vs(
         mon("Rellor", &[]).cond(COND_CONFUSED),
-        mon("Dhelmise", &[]).cond(COND_CONFUSED),
+        pmon("JTG 70", &[]).cond(COND_CONFUSED),
     );
     pos.hand[0] = cards(&["Dark Bell"]);
     assert!(!pos.game().legal(play("Dark Bell")));
@@ -516,7 +516,7 @@ fn lampent_on_a_full_bench_and_cinderace_on_an_empty_bench_never_shuffle() {
         pmon("PBL 37", &["Psychic Energy"]).under(&["Litwick"]),
         mon("Mega Kangaskhan ex", &[]),
     );
-    pos.board[1..6].fill(mon("Litwick", &[]));
+    pos.board[1..6].fill(pmon("PBL 36", &[]));
     pos.deck[0] = cards(&["Lampent"]);
     let mut g = pos.game();
     g.act(ATTACK_0);

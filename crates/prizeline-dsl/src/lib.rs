@@ -1183,6 +1183,74 @@ mod tests {
     }
 
     #[test]
+    fn private_actor_deck_bottom_allows_unconstrained_and_rejects_constrained() {
+        let mut ok_b = ProgramBuilder::new();
+        ok_b.pick_from_zone(
+            RelSeat::Actor,
+            PickZone::Hand,
+            CardFilter::Any,
+            1,
+            1,
+            false,
+            PickDest::ZoneOwnerDeckBottom,
+            false,
+        );
+        let ok_prog = ok_b.build().expect("unconstrained private hand-to-bottom is valid");
+        assert_eq!(verify_program(&ok_prog), Ok(()));
+
+        let mut filtered = ProgramBuilder::new();
+        filtered.pick_from_zone(
+            RelSeat::Actor,
+            PickZone::Hand,
+            CardFilter::BasicEnergy,
+            1,
+            1,
+            false,
+            PickDest::ZoneOwnerDeckBottom,
+            false,
+        );
+        assert_eq!(
+            filtered.build(),
+            Err(BuildError::Verify(VerifyError::IncompatibleFilterForDest {
+                pc: 0,
+                filter: CardFilter::BasicEnergy,
+                dest: PickDest::ZoneOwnerDeckBottom,
+            }))
+        );
+
+        let mut distinct = ProgramBuilder::new();
+        distinct.pick_from_zone(
+            RelSeat::Actor,
+            PickZone::Hand,
+            CardFilter::Any,
+            1,
+            2,
+            true,
+            PickDest::ZoneOwnerDeckBottom,
+            false,
+        );
+        assert_eq!(
+            distinct.build(),
+            Err(BuildError::Verify(VerifyError::IncompatibleFilterForDest {
+                pc: 0,
+                filter: CardFilter::Any,
+                dest: PickDest::ZoneOwnerDeckBottom,
+            }))
+        );
+
+        let mut scale_b = ProgramBuilder::new();
+        scale_b.deal_scaled_damage(
+            0,
+            50,
+            prizeline_core::bytecode::DamageScale::HostEnergyCardsProviding(Element::Lightning),
+            false,
+        );
+        let scale_prog = scale_b.build().expect("HostEnergyCardsProviding builds cleanly");
+        assert_eq!(verify_program(&scale_prog), Ok(()));
+        assert!(render_program_text(&scale_prog).contains("attached Energy card providing Lightning"));
+    }
+
+    #[test]
     fn hand_non_empty_is_a_public_condition_and_renders_cleanly() {
         for seat in [RelSeat::Actor, RelSeat::Opponent] {
             let mut b = ProgramBuilder::new();

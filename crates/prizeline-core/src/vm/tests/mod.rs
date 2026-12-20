@@ -313,6 +313,115 @@ fn m7b_public_damage_scales_and_conditions() {
 }
 
 #[test]
+fn private_actor_hand_to_deck_bottom_hides_choice_and_rejects_constrained_picks() {
+    let mk_pick = |src: PickZone, filter: CardFilter, distinct_elements: bool| Instr::PickFromZone {
+        zone_owner: RelSeat::Actor,
+        src,
+        filter,
+        min: 1,
+        max: if distinct_elements { 2 } else { 1 },
+        distinct_elements,
+        dest: PickDest::ZoneOwnerDeckBottom,
+        reveal_public: false,
+    };
+    // Reject constrained private placements (non-Any filter, distinct elements, or non-Hand src).
+    assert!(try_expansion_spec(vec![mk_pick(PickZone::Hand, CardFilter::BasicEnergy, false)]).is_err());
+    assert!(try_expansion_spec(vec![mk_pick(PickZone::Hand, CardFilter::Any, true)]).is_err());
+    assert!(try_expansion_spec(vec![mk_pick(PickZone::Deck, CardFilter::Any, false)]).is_err());
+
+    // Unconstrained private placement from Actor's own hand succeeds and hides identity from opponent.
+    let spec = expansion_spec(vec![mk_pick(PickZone::Hand, CardFilter::Any, false)]);
+    let mut st = ready_main_state(&spec, 7);
+    move_def_deck_to_hand(&mut st, &spec, Seat::P0, CardDefId(2));
+    move_def_deck_to_hand(&mut st, &spec, Seat::P0, CardDefId(4));
+    let deck_before = st.piles[deck_pile(Seat::P0)].len;
+    run_main_program(&mut st, &spec);
+    selection_step(&mut st, &spec, choose_def(4));
+    assert_eq!(st.piles[deck_pile(Seat::P0)].len, deck_before + 1);
+    let tail = st.piles[deck_pile(Seat::P0)].tail;
+    assert_eq!(spec.def_id_of(CardId(tail)), CardDefId(4));
+    let mask = st.cards[tail as usize].reveal_mask;
+    assert_ne!(mask & reveal_bit_for(Seat::P0), 0);
+    assert_eq!(mask & (REVEAL_PUBLIC | reveal_bit_for(Seat::P1)), 0);
+    for seat in [Seat::P0, Seat::P1] {
+        assert_opp_noninterference(&st, &spec, seat);
+    }
+    st.verify_invariants().unwrap();
+
+    // Sole publicly known hand card placed on bottom preserves public visibility cleanly.
+    let mut sole = ready_main_state(&spec, 9);
+    while sole.piles[hand_pile(Seat::P0)].len > 0 {
+        let head = CardId(sole.piles[hand_pile(Seat::P0)].head);
+        sole.remove_from_pile(hand_pile(Seat::P0), head);
+        sole.push_discard(Seat::P0, head);
+    }
+    move_def_deck_to_hand(&mut sole, &spec, Seat::P0, CardDefId(2));
+    let cid = sole.piles[hand_pile(Seat::P0)].head;
+    sole.cards[cid as usize].reveal_mask |= REVEAL_PUBLIC;
+    run_main_program(&mut sole, &spec);
+    selection_step(&mut sole, &spec, choose_def(2));
+    let sole_tail = sole.piles[deck_pile(Seat::P0)].tail;
+    assert_eq!(sole_tail, cid);
+    assert_ne!(sole.cards[sole_tail as usize].reveal_mask & REVEAL_PUBLIC, 0);
+    for seat in [Seat::P0, Seat::P1] {
+        assert_opp_noninterference(&sole, &spec, seat);
+    }
+    sole.verify_invariants().unwrap();
+}
+
+#[test]
+fn host_energy_cards_providing_counts_cards_not_units_and_retains_modifiers() {
+    use crate::spec::EnergyProvision;
+    let instrs = vec![
+        Instr::DealScaledDamage {
+            base: 0,
+            per_unit: 50,
+            scale: DamageScale::HostEnergyCardsProviding(Element::Fire),
+            ignore_defender_effects: false,
+        },
+        Instr::MoveHostEnergy {
+            min: 0,
+            max: u8::MAX,
+            filter: CardFilter::EnergyProviding(Element::Fire),
+            to_hand: false,
+            to_deck: false,
+        },
+        Instr::Halt,
+    ];
+    let body = base_creature(0, 11, Stage::Basic, Element::Fire, 200);
+    let defender = base_creature(1, 12, Stage::Basic, Element::Colorless, 250);
+    let mut double_fire = special_energy(2, 13, Element::Fire);
+    double_fire.energy_provision = EnergyProvision::AnyElement(2);
+    let mut bonus_fire = special_energy(3, 14, Element::Fire);
+    bonus_fire.energy_provision = EnergyProvision::ElementActiveDamageBonus {
+        element: Element::Fire,
+        amount: 20,
+    };
+    let water_energy = CardDef::basic_energy(CardDefId(4), 15, Element::Water);
+    let defs = vec![body, defender, double_fire, bonus_fire, water_energy];
+    let deck = [0, 1, 1, 2, 3, 4, 0, 1, 4, 4, 4, 1, 1, 1].map(CardDefId);
+    let spec = mirrored_spec(
+        test_format(),
+        defs,
+        vec![CompiledProgram::from_instrs(vec![], instrs)],
+        &deck,
+    )
+    .unwrap();
+    let mut st = ready_main_state(&spec, 11);
+    attach_from_deck(&mut st, &spec, Seat::P0, 2, 0);
+    attach_from_deck(&mut st, &spec, Seat::P0, 3, 0);
+    attach_from_deck(&mut st, &spec, Seat::P0, 4, 0);
+    // 2 Fire-providing cards (providing 3 Fire units total) -> 2 * 50 = 100 base + 20 active bonus = 120.
+    run_main_program(&mut st, &spec);
+    assert_eq!(st.board[active_slot(Seat::P1)].damage, 120);
+    assert_eq!(st.attached_energy_units(&spec, 0), 1); // Only Water Energy remains attached.
+    for seat in [Seat::P0, Seat::P1] {
+        assert_opp_noninterference(&st, &spec, seat);
+    }
+    st.verify_invariants().unwrap();
+}
+
+#[test]
 fn m7b_active_trait_requires_a_functioning_ability() {
     let mut spec = expansion_spec(vec![Instr::Halt]);
     let actor = Seat::P0;

@@ -1766,9 +1766,12 @@ fn validate_program(prog: &CompiledProgram) -> Result<(), &'static str> {
                     return Err("root swap takes at most one own discarded Basic creature");
                 }
                 if dest == PickDest::ZoneOwnerDeckBottom
-                    && (src != PickZone::Hand || (zone_owner == RelSeat::Actor && !reveal_public))
+                    && (src != PickZone::Hand
+                        || (zone_owner == RelSeat::Actor
+                            && !reveal_public
+                            && (filter != CardFilter::Any || distinct_elements)))
                 {
-                    return Err("bottom placement requires a revealed hand card");
+                    return Err("bottom placement requires a revealed or unconstrained hand card");
                 }
                 if src == PickZone::Deck && dest == PickDest::ZoneOwnerDiscard {
                     return Err("cannot pick deck cards for zone-owner discard");

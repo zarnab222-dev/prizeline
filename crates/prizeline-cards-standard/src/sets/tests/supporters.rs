@@ -203,7 +203,7 @@ fn carmine_is_playable_on_the_starting_players_first_turn_and_redraws_five() {
 
 #[test]
 fn explorers_guidance_keeps_two_private_choices_and_discards_the_other_four() {
-    let mut pos = Position::vs(mon("Dhelmise", &[]), mon("N's Zekrom", &[]));
+    let mut pos = Position::vs(pmon("JTG 70", &[]), mon("N's Zekrom", &[]));
     pos.hand[0] = cards(&["Explorer's Guidance"]);
     pos.deck[0] = cards(&[
         "Yveltal",
@@ -238,7 +238,7 @@ fn explorers_guidance_keeps_two_private_choices_and_discards_the_other_four() {
 #[test]
 fn brocks_scouting_modes_have_disjoint_targets_and_a_shared_shuffle() {
     for (mode, chosen, forbidden) in [(0, "Yveltal", "Drakloak"), (1, "Drakloak", "Yveltal")] {
-        let mut pos = Position::vs(mon("Dhelmise", &[]), mon("N's Zekrom", &[]));
+        let mut pos = Position::vs(pmon("JTG 70", &[]), mon("N's Zekrom", &[]));
         pos.hand[0] = cards(&["Brock's Scouting"]);
         pos.deck[0] = cards(&["Drakloak", "Yveltal", "N's Zorua"]);
         let mut g = pos.game();
@@ -503,7 +503,7 @@ fn cyrano_searches_up_to_three_rule_box_creatures() {
 }
 
 fn canari(hand: &[&str], top: Vec<Card>) -> Game {
-    let mut pos = Position::vs(mon("Azurill", &[]), mon("Dhelmise", &[]));
+    let mut pos = Position::vs(mon("Azurill", &[]), pmon("JTG 70", &[]));
     pos.run_seed = 23;
     pos.hand[0] = cards(hand);
     pos.deck[0] = top;
@@ -574,7 +574,7 @@ fn canari_caps_the_search_at_four() {
 
 /// Rellor vs Dhelmise with P0's hand, deck top, and discard listed by name.
 pub(super) fn rellor(hand: &[&str], top: &[&str], discard: &[&str]) -> Position<'static> {
-    let mut pos = Position::vs(mon("Rellor", &[]), mon("Dhelmise", &[]));
+    let mut pos = Position::vs(mon("Rellor", &[]), pmon("JTG 70", &[]));
     pos.run_seed = 17;
     pos.hand[0] = cards(hand);
     pos.deck[0] = cards(top);
@@ -594,7 +594,7 @@ fn surfer_needs_a_bench_switches_then_draws_up_to_five() {
     let mut pos = rellor(&["Surfer", "Hassel"], &top, &[]);
     assert!(!pos.game().legal(play("Surfer")));
     pos.board[OWN_BENCH] = mon("Chien-Pao", &[]);
-    pos.board[OWN_BENCH + 1] = mon("Yveltal", &[]);
+    pos.board[OWN_BENCH + 1] = pmon("MEG 88", &[]);
     let mut g = pos.game();
     let deck_before = g.deck_len();
     g.act(play("Surfer"));
@@ -604,7 +604,7 @@ fn surfer_needs_a_bench_switches_then_draws_up_to_five() {
     );
     g.act(target(OWN_BENCH + 1));
     assert_eq!(g.view().phase, Phase::Main);
-    assert_eq!(g.slot_def(0), Some(id("Yveltal")));
+    assert_eq!(g.slot_def(0), Some(pid("MEG", "88")));
     assert_eq!(g.slot_def(OWN_BENCH + 1), Some(id("Rellor")));
     assert_eq!(
         sorted(g.hand()),
@@ -679,7 +679,7 @@ fn mortys_conviction_draws_one_per_bench_creature_from_one_to_eight() {
         &["Lucian", "Rellor"],
         &[],
     );
-    pos.board[OPP_BENCH] = mon("Yveltal", &[]);
+    pos.board[OPP_BENCH] = pmon("MEG 88", &[]);
     let mut g = pos.game();
     g.act(play("Morty's Conviction"));
     g.act(choose("Hassel"));
@@ -708,7 +708,7 @@ fn lisias_appeal_needs_a_benched_basic_and_confuses_the_new_active() {
         !pos.game().legal(play("Lisia's Appeal")),
         "only an evolved creature is benched"
     );
-    pos.board[OPP_BENCH + 1] = mon("Yveltal", &[]);
+    pos.board[OPP_BENCH + 1] = pmon("MEG 88", &[]);
     let mut g = pos.game();
     g.act(play("Lisia's Appeal"));
     assert_eq!(
@@ -719,9 +719,9 @@ fn lisias_appeal_needs_a_benched_basic_and_confuses_the_new_active() {
     assert_eq!(g.legal_actions(), [target(OPP_BENCH + 1)]);
     g.act(target(OPP_BENCH + 1));
     assert_eq!(g.view().phase, Phase::Main);
-    assert_eq!(g.slot_def(OPP), Some(id("Yveltal")));
+    assert_eq!(g.slot_def(OPP), Some(pid("MEG", "88")));
     assert_eq!(g.conditions(OPP), COND_CONFUSED);
-    assert_eq!(g.slot_def(OPP_BENCH + 1), Some(id("Dhelmise")));
+    assert_eq!(g.slot_def(OPP_BENCH + 1), Some(pid("JTG", "70")));
     assert_eq!(g.conditions(OPP_BENCH + 1), 0);
     assert_eq!(g.discard(), [id("Lisia's Appeal")]);
 }
@@ -729,16 +729,16 @@ fn lisias_appeal_needs_a_benched_basic_and_confuses_the_new_active() {
 #[test]
 fn ruffian_needs_an_opposing_tool_or_special_energy() {
     let mut pos = rellor(&["Ruffian"], &[], &[]);
-    pos.board[OPP] = mon("Dhelmise", &["Psychic Energy"]);
-    pos.board[OPP_BENCH] = mon("Yveltal", &[]);
+    pos.board[OPP] = pmon("JTG 70", &["Psychic Energy"]);
+    pos.board[OPP_BENCH] = pmon("MEG 88", &[]);
     assert!(!pos.game().legal(play("Ruffian")));
 }
 
 #[test]
 fn ruffian_discards_one_tool_and_one_special_energy_from_one_creature() {
     let mut pos = rellor(&["Ruffian"], &[], &[]);
-    pos.board[OPP] = mon("Dhelmise", &["Prism Energy", "Psychic Energy"]).tools(&["Punk Helmet"]);
-    pos.board[OPP_BENCH] = mon("Yveltal", &["Boomerang Energy"]);
+    pos.board[OPP] = pmon("JTG 70", &["Prism Energy", "Psychic Energy"]).tools(&["Punk Helmet"]);
+    pos.board[OPP_BENCH] = pmon("MEG 88", &["Boomerang Energy"]);
     pos.board[OPP_BENCH + 1] = mon("Rellor", &[]);
     let mut g = pos.game();
     g.act(play("Ruffian"));
@@ -766,8 +766,8 @@ fn ruffian_discards_one_tool_and_one_special_energy_from_one_creature() {
 #[test]
 fn ruffian_with_only_tools_skips_the_mode_prompt_and_discards_what_is_there() {
     let mut pos = rellor(&["Ruffian"], &[], &[]);
-    pos.board[OPP] = mon("Dhelmise", &[]).tools(&["Punk Helmet"]);
-    pos.board[OPP_BENCH] = mon("Yveltal", &[]).tools(&["Rescue Board"]);
+    pos.board[OPP] = pmon("JTG 70", &[]).tools(&["Punk Helmet"]);
+    pos.board[OPP_BENCH] = pmon("MEG 88", &[]).tools(&["Rescue Board"]);
     let mut g = pos.game();
     g.act(play("Ruffian"));
     assert_eq!(g.legal_actions(), [target(OPP), target(OPP_BENCH)]);
@@ -833,18 +833,18 @@ fn larrys_skill_may_find_nothing_but_still_shuffles() {
 
 /// Dhelmise Active with Grass-on-Rellor and Psychic-on-Yveltal benched.
 fn ns_plan_position() -> Position<'static> {
-    let mut pos = Position::vs(mon("Dhelmise", &[]), mon("Dhelmise", &[]));
+    let mut pos = Position::vs(pmon("JTG 70", &[]), pmon("JTG 70", &[]));
     pos.run_seed = 23;
     pos.hand[0] = cards(&["N's Plan"]);
     pos.board[OWN_BENCH] = mon("Rellor", &["Grass Energy"; 2]);
-    pos.board[OWN_BENCH + 1] = mon("Yveltal", &["Psychic Energy"]);
+    pos.board[OWN_BENCH + 1] = pmon("MEG 88", &["Psychic Energy"]);
     pos
 }
 
 #[test]
 fn ns_plan_needs_energy_on_the_bench() {
     let mut pos = ns_plan_position();
-    pos.board[0] = mon("Dhelmise", &["Psychic Energy"]);
+    pos.board[0] = pmon("JTG 70", &["Psychic Energy"]);
     pos.board[OWN_BENCH] = mon("Rellor", &[]);
     pos.board[OWN_BENCH + 1] = SettledBoardSlot::default();
     assert!(!pos.game().legal(play("N's Plan")));
@@ -929,7 +929,7 @@ fn acerolas_mischief_shields_the_chosen_creature_from_ex_attacks_only() {
     g.act(target(0));
     assert_eq!(g.view().phase, Phase::Main);
     assert_eq!(opp_attacks(&mut g), 0);
-    let mut g = acerola_game(mon("Noctowl", &["Psychic Energy"; 2]), 2);
+    let mut g = acerola_game(pmon("SCR 115", &["Psychic Energy"; 2]), 2);
     g.act(play("Acerola's Mischief"));
     g.act(target(0));
     assert_eq!(opp_attacks(&mut g), 60, "a non-ex attacker is unaffected");
@@ -959,10 +959,11 @@ fn tyme_needs_a_creature_card_in_hand() {
 
 fn tyme_game() -> Game {
     let mut pos = rellor(
-        &["Tyme", "Hoothoot", "Noctowl", "Ultra Ball"],
+        &["Tyme", "Hoothoot", "Ultra Ball"],
         &["Hassel", "Rellor", "Lucian", "Ultra Ball"],
         &[],
     );
+    pos.hand[0].push(printed("SCR 115"));
     pos.hand[1] = cards(&["Lucian"]);
     pos.deck[1] = cards(&["Fan Rotom", "Rellor", "Hassel", "Tyme"]);
     pos.game()
@@ -974,9 +975,9 @@ fn tyme_offers_only_creatures_and_the_opponent_guesses_from_the_public_catalog()
     g.act(play("Tyme"));
     assert_eq!(
         sorted(g.legal_actions()),
-        sorted(vec![choose("Hoothoot"), choose("Noctowl")])
+        sorted(vec![choose("Hoothoot"), choose_def(pid("SCR", "115"))])
     );
-    g.act(choose("Noctowl"));
+    g.act(choose_def(pid("SCR", "115")));
     assert_eq!(g.state.chooser(), Seat::P1);
     let guesses = g.legal_actions();
     for hp in [0, 70, 100] {
@@ -985,7 +986,7 @@ fn tyme_offers_only_creatures_and_the_opponent_guesses_from_the_public_catalog()
     assert!(guesses.iter().all(|a| matches!(a, Action::GuessHp { .. })));
     assert_eq!(
         g.opp_view().announced_species,
-        Some(g.spec.def(id("Noctowl")).species_id)
+        Some(g.spec.def(pid("SCR", "115")).species_id)
     );
 }
 
@@ -994,18 +995,18 @@ fn tyme_right_guess_lets_the_opponent_draw_four_and_keeps_the_creature_in_hand()
     let mut g = tyme_game();
     let (own_deck, opp_deck) = (g.deck_len(), g.opp_view().own_deck_len);
     g.act(play("Tyme"));
-    g.act(choose("Noctowl"));
+    g.act(choose_def(pid("SCR", "115")));
     g.act_p1(Action::GuessHp { hp: 100 });
     assert_eq!(g.view().phase, Phase::Main);
     assert_eq!(g.deck_len(), own_deck);
     assert_eq!(
         sorted(g.hand()),
-        ids(&["Hoothoot", "Noctowl", "Ultra Ball"])
+        sorted(vec![id("Hoothoot"), pid("SCR", "115"), id("Ultra Ball")])
     );
     let ov = g.opp_view();
     assert_eq!(ov.own_deck_len, opp_deck - 4);
     assert_eq!(ov.own_hand.len(), 5);
-    assert!(ov.opp_revealed_hand.contains(&id("Noctowl")));
+    assert!(ov.opp_revealed_hand.contains(&pid("SCR", "115")));
     assert_eq!(g.discard(), [id("Tyme")]);
 }
 
@@ -1015,24 +1016,19 @@ fn tyme_wrong_guess_lets_the_user_draw_four() {
         let mut g = tyme_game();
         let (own_deck, opp_deck) = (g.deck_len(), g.opp_view().own_deck_len);
         g.act(play("Tyme"));
-        g.act(choose("Noctowl"));
+        g.act(choose_def(pid("SCR", "115")));
         g.act_p1(Action::GuessHp { hp: wrong });
         assert_eq!(g.deck_len(), own_deck - 4);
-        assert_eq!(g.hand().iter().filter(|&&d| d == id("Noctowl")).count(), 1);
+        assert_eq!(g.hand().iter().filter(|&&d| d == pid("SCR", "115")).count(), 1);
         assert_eq!(g.hand().len(), 3 + 4);
         assert_eq!(g.opp_view().own_deck_len, opp_deck);
         assert_eq!(g.opp_view().own_hand.len(), 1);
     }
 }
 
-/// `attacker` (one Grass Energy) vs `defender`, optionally after playing `supporter`.
+/// `attacker` printing (one Grass Energy) vs `defender`, optionally after playing `supporter`.
 fn attack_damage(attacker: &str, defender: &str, supporter: Option<&str>) -> u16 {
-    let slot = if attacker == "PBL 42" {
-        pmon(attacker, &["Grass Energy"])
-    } else {
-        mon(attacker, &["Grass Energy"])
-    };
-    let mut pos = Position::vs(slot, mon(defender, &[]));
+    let mut pos = Position::vs(pmon(attacker, &["Grass Energy"]), mon(defender, &[]));
     pos.hand[0] = supporter
         .into_iter()
         .chain(["Ultra Ball"])
@@ -1049,9 +1045,9 @@ fn attack_damage(attacker: &str, defender: &str, supporter: Option<&str>) -> u16
 
 #[test]
 fn kieran_boost_hits_only_an_opposing_active_ex_before_weakness() {
-    assert_eq!(attack_damage("Rellor", "Meowth ex", None), 30);
-    assert_eq!(attack_damage("Rellor", "Meowth ex", Some("Kieran")), 60);
-    assert_eq!(attack_damage("Rellor", "Dhelmise", Some("Kieran")), 30);
+    assert_eq!(attack_damage("TEF 23", "Meowth ex", None), 30);
+    assert_eq!(attack_damage("TEF 23", "Meowth ex", Some("Kieran")), 60);
+    assert_eq!(attack_damage("TEF 23", "Dhelmise", Some("Kieran")), 30);
     assert_eq!(attack_damage("PBL 42", "Meowth ex", None), 40);
     assert_eq!(attack_damage("PBL 42", "Meowth ex", Some("Kieran")), 100);
 }
@@ -1059,7 +1055,7 @@ fn kieran_boost_hits_only_an_opposing_active_ex_before_weakness() {
 #[test]
 fn kieran_offers_both_modes_with_a_bench_and_the_switch_mode_grants_no_boost() {
     let mut pos = Position::vs(mon("Rellor", &["Grass Energy"]), mon("Meowth ex", &[]));
-    pos.board[OWN_BENCH] = mon("Zeraora", &[]);
+    pos.board[OWN_BENCH] = pmon("DRI 78", &[]);
     pos.hand[0] = cards(&["Kieran"]);
     let mut g = pos.game();
     g.act(play("Kieran"));
@@ -1069,7 +1065,7 @@ fn kieran_offers_both_modes_with_a_bench_and_the_switch_mode_grants_no_boost() {
     g.act(switch);
     assert_eq!(g.legal_actions(), [target(OWN_BENCH)]);
     g.act(target(OWN_BENCH));
-    assert_eq!(g.slot_def(0), Some(id("Zeraora")));
+    assert_eq!(g.slot_def(0), Some(pid("DRI", "78")));
     assert_eq!(g.slot_def(OWN_BENCH), Some(id("Rellor")));
     boosted.act(boost);
     assert_eq!(boosted.view().phase, Phase::Main);
@@ -1081,11 +1077,11 @@ fn kieran_offers_both_modes_with_a_bench_and_the_switch_mode_grants_no_boost() {
 #[test]
 fn black_belts_training_adds_forty_to_an_active_ex_before_weakness() {
     assert_eq!(
-        attack_damage("Rellor", "Meowth ex", Some("Black Belt's Training")),
+        attack_damage("TEF 23", "Meowth ex", Some("Black Belt's Training")),
         70
     );
     assert_eq!(
-        attack_damage("Rellor", "Dhelmise", Some("Black Belt's Training")),
+        attack_damage("TEF 23", "Dhelmise", Some("Black Belt's Training")),
         30
     );
     assert_eq!(
@@ -1143,12 +1139,18 @@ fn xerosics_machinations_needs_more_than_three_opposing_hand_cards() {
 #[test]
 fn xerosics_machinations_lets_the_opponent_discard_down_to_three() {
     let mut pos = rellor(&["Xerosic's Machinations", "Ultra Ball"], &[], &[]);
-    pos.hand[1] = cards(&["Ultra Ball", "Hassel", "Lucian", "Rellor", "Dhelmise"]);
+    pos.hand[1] = vec![
+        card("Ultra Ball"),
+        card("Hassel"),
+        card("Lucian"),
+        card("Rellor"),
+        printed("JTG 70"),
+    ];
     let mut g = pos.game();
     g.act(play("Xerosic's Machinations"));
     assert!(!g.legal(Action::Done));
     g.act_p1(choose("Hassel"));
-    g.act_p1(choose("Dhelmise"));
+    g.act_p1(choose_def(pid("JTG", "70")));
     assert_eq!(g.state.chooser(), Seat::P0);
     assert_eq!(g.view().phase, Phase::Main);
     let opp = g.opp_view();
@@ -1156,7 +1158,7 @@ fn xerosics_machinations_lets_the_opponent_discard_down_to_three() {
         sorted(opp.own_hand),
         ids(&["Ultra Ball", "Lucian", "Rellor"])
     );
-    assert_eq!(sorted(opp.own_discard), ids(&["Hassel", "Dhelmise"]));
+    assert_eq!(sorted(opp.own_discard), sorted(vec![id("Hassel"), pid("JTG", "70")]));
     assert_eq!(g.hand(), [id("Ultra Ball")]);
 }
 
@@ -1165,11 +1167,11 @@ fn clemonts_quick_wit_needs_a_damaged_friendly_lightning_creature() {
     for (own, own_bench, opp) in [
         (
             mon("Rellor", &[]).dmg(40),
-            mon("Zeraora", &[]),
-            mon("Dhelmise", &[]),
+            pmon("DRI 78", &[]),
+            pmon("JTG 70", &[]),
         ),
         (
-            mon("Zeraora", &[]),
+            pmon("DRI 78", &[]),
             mon("Rellor", &[]),
             mon("Tapu Koko ex", &[]).dmg(50),
         ),
@@ -1184,7 +1186,7 @@ fn clemonts_quick_wit_needs_a_damaged_friendly_lightning_creature() {
 #[test]
 fn clemonts_quick_wit_heals_sixty_from_each_friendly_lightning_creature() {
     let mut pos = Position::vs(
-        mon("Zeraora", &[]).dmg(80),
+        pmon("DRI 78", &[]).dmg(80),
         mon("Tapu Koko ex", &[]).dmg(50),
     );
     pos.board[OWN_BENCH] = mon("Zekrom", &[]).dmg(30);
@@ -1200,15 +1202,15 @@ fn clemonts_quick_wit_heals_sixty_from_each_friendly_lightning_creature() {
 
 #[test]
 fn azs_tranquility_needs_a_bench() {
-    let mut pos = Position::vs(mon("Meowth ex", &[]), mon("Dhelmise", &[]));
+    let mut pos = Position::vs(mon("Meowth ex", &[]), pmon("JTG 70", &[]));
     pos.hand[0] = cards(&["AZ's Tranquility"]);
     assert!(!pos.game().legal(play("AZ's Tranquility")));
 }
 
 fn az_after(active: SettledBoardSlot<'static>, chosen: usize) -> Game {
-    let mut pos = Position::vs(active, mon("Dhelmise", &[]));
+    let mut pos = Position::vs(active, pmon("JTG 70", &[]));
     pos.run_seed = 23;
-    pos.board[OWN_BENCH] = mon("Zeraora", &[]).dmg(30);
+    pos.board[OWN_BENCH] = pmon("DRI 78", &[]).dmg(30);
     pos.board[OWN_BENCH + 1] = mon("Latias ex", &[]).dmg(90);
     pos.hand[0] = cards(&["AZ's Tranquility"]);
     let mut g = pos.game();
@@ -1225,7 +1227,7 @@ fn az_after(active: SettledBoardSlot<'static>, chosen: usize) -> Game {
 #[test]
 fn azs_tranquility_heals_eighty_from_an_ex_it_moved_to_the_bench() {
     let g = az_after(mon("Meowth ex", &[]).dmg(120), OWN_BENCH);
-    assert_eq!(g.slot_def(0), Some(id("Zeraora")));
+    assert_eq!(g.slot_def(0), Some(pid("DRI", "78")));
     assert_eq!(g.slot_def(OWN_BENCH), Some(id("Meowth ex")));
     assert_eq!(
         (g.damage(OWN_BENCH), g.damage(0), g.damage(OWN_BENCH + 1)),

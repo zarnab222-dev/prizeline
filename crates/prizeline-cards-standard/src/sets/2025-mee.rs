@@ -35,12 +35,12 @@ define_set! {
     => CardDraft::default();
 
     "15" basic_energy("Darkness Energy", Darkness)
-        .verified_src("https://limitlesstcg.com/cards/MEE/15; official-rulebook-2026-02", "Basic Darkness Energy: one Darkness unit, no other text; exempt from the four-copy limit.")
+        .verified_src("https://limitlesstcg.com/cards/MEE/15; official-rulebook-2026-02", "Basic Darkness Energy: one Darkness unit, no other text; exempt from the four-copy limit."),
+        reprints [("SFA", "98")]
     => CardDraft::default();
 
     "16" basic_energy("Metal Energy", Metal)
         .verified_src("https://limitlesstcg.com/cards/MEE/16; official-rulebook-2026-02", "Basic Metal Energy: one Metal unit, no other text; exempt from the four-copy limit."),
-        reprints [("MEE", "8"), ("SVE", "8"), ("SVE", "16"), ("SVE", "24")]
+        reprints [("MEE", "8"), ("SVE", "8"), ("SVE", "16"), ("SVE", "24"), ("SFA", "99")]
     => CardDraft::default();
 }
-

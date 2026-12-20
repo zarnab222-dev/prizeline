@@ -42,7 +42,7 @@ fn growing_grass_energy_raises_only_grass_hosts_max_hp() {
 }
 
 fn vs_dhelmise(active: SettledBoardSlot<'static>) -> Position<'static> {
-    let mut pos = Position::vs(active, mon("Dhelmise", &[]));
+    let mut pos = Position::vs(active, pmon("JTG 70", &[]));
     pos.run_seed = 23;
     pos
 }
@@ -113,10 +113,10 @@ fn magnetic_metal_zeroes_retreat_only_on_metal_hosts() {
 #[test]
 fn shadowy_darkness_shields_benched_darkness_hosts_from_attack_damage() {
     let mut pos = vs_dhelmise(mon("Fezandipiti ex", &["Psychic Energy"; 3]));
-    pos.board[OPP] = mon("Yveltal", &["Shadowy Darkness Energy"]);
-    pos.board[OPP_BENCH] = mon("Yveltal", &["Shadowy Darkness Energy"]);
-    pos.board[OPP_BENCH + 1] = mon("Dhelmise", &["Shadowy Darkness Energy"]);
-    pos.board[OPP_BENCH + 2] = mon("Yveltal", &[]);
+    pos.board[OPP] = pmon("MEG 88", &["Shadowy Darkness Energy"]);
+    pos.board[OPP_BENCH] = pmon("MEG 88", &["Shadowy Darkness Energy"]);
+    pos.board[OPP_BENCH + 1] = pmon("JTG 70", &["Shadowy Darkness Energy"]);
+    pos.board[OPP_BENCH + 2] = pmon("MEG 88", &[]);
     for (dest, expected) in [
         (OPP_BENCH, 0),
         (OPP_BENCH + 1, 100),

@@ -273,7 +273,7 @@ fn weedle_deals_thirty_only_on_heads() {
 
 #[test]
 fn bulbasaur_locks_the_defending_active_out_of_retreat_for_one_opponent_turn() {
-    let mut pos = dark_filled(mon("Bulbasaur", &["Grass Energy"]), "Marnie's Impidimp");
+    let mut pos = dark_filled(pmon("MEG 1", &["Grass Energy"]), "Marnie's Impidimp");
     pos.board[1] = mon("Weedle", &[]);
     pos.board[OPP] = mon("Marnie's Impidimp", &["Darkness Energy"]);
     pos.board[OPP_BENCH] = mon("Weedle", &[]);
@@ -297,14 +297,14 @@ fn bulbasaur_locks_the_defending_active_out_of_retreat_for_one_opponent_turn() {
 
 #[test]
 fn ivysaur_evolves_only_from_bulbasaur_and_hits_for_sixty() {
-    let mut pos = dark_filled(mon("Bulbasaur", &["Grass Energy"; 2]), "Bulbasaur");
+    let mut pos = dark_filled(pmon("MEG 1", &["Grass Energy"; 2]), "Bulbasaur");
     pos.board[1] = mon("Weedle", &[]);
     pos.hand[0] = cards(&["Ivysaur"]);
     let mut g = pos.game();
     assert!(!g.legal(evolve("Ivysaur", 1)));
     g.act(evolve("Ivysaur", 0));
     assert_eq!(g.slot_def(0), Some(id("Ivysaur")));
-    assert_eq!(g.slot(0).under_evolutions, [id("Bulbasaur")]);
+    assert_eq!(g.slot(0).under_evolutions, [pid("MEG", "1")]);
     g.act(ATTACK_0);
     // Fire-weak Grass defender: no Weakness or Resistance applies.
     assert_eq!(g.damage(OPP), 60);
@@ -474,7 +474,7 @@ fn rowlet_dartrix_scatterbug_use_the_printed_attack_slots() {
     for (active, attack_idx, damage) in [
         (mon("Rowlet", &["Grass Energy"]), 1, 10),
         (mon("Dartrix", &["Grass Energy"]).under(&["Rowlet"]), 0, 20),
-        (mon("Scatterbug", &["Grass Energy"]), 0, 20),
+        (pmon("POR 7", &["Grass Energy"]), 0, 20),
     ] {
         let mut g = mirrored(active, tank()).game();
         g.act(Action::Attack { attack_idx });
@@ -505,7 +505,7 @@ fn dartrix_feather_shot_hits_one_target_before_discarding_all_attached_energy() 
 #[test]
 fn spewpa_hide_blocks_both_attack_damage_and_paralysis_only_on_heads() {
     for heads in [false, true] {
-        let spewpa = mon("Spewpa", &["Grass Energy"]).under(&["Scatterbug"]);
+        let spewpa = pmon("POR 8", &["Grass Energy"]).under(&["Scatterbug"]);
         let mut g = mirrored(spewpa, mon("Mareep", &["Lightning Energy", "Water Energy"])).game();
         g.act(ATTACK_0);
         g.flip(heads);
@@ -601,7 +601,7 @@ fn cynthias_roserade_boosts_each_cynthia_attacker_per_copy_before_weakness() {
         mon("Mega Sharpedo ex", &[]),
     );
     pos.board[1] = roserade(&[]);
-    pos.board[OPP_BENCH] = mon("Carvanha", &[]);
+    pos.board[OPP_BENCH] = pmon("PFL 60", &[]);
     let mut g = pos.game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), (20 + 30) * 2);
@@ -646,7 +646,7 @@ fn cynthias_roserade_evolves_from_roselia_boosts_itself_and_yields_to_ability_lo
 
     let mut pos = Position::vs(roserade(&energy), mon("Flutter Mane", &[]));
     pos.board[1] = mon("Ethan's Cyndaquil", &[]);
-    pos.board[OPP_BENCH] = mon("Carvanha", &[]);
+    pos.board[OPP_BENCH] = pmon("PFL 60", &[]);
     let mut g = pos.game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 80);
@@ -995,7 +995,7 @@ fn cacturne_snipes_with_active_weakness_and_counts_live_opposing_abilities() {
     pos.board[OPP] = mon("Arboliva ex", &[]);
     pos.board[1] = mon("Latias ex", &[]);
     pos.board[OPP_BENCH] = mon("Latias ex", &[]);
-    pos.board[OPP_BENCH + 1] = mon("Noctowl", &[]);
+    pos.board[OPP_BENCH + 1] = pmon("SCR 115", &[]);
     for (watchtower, damage) in [(false, 110), (true, 60)] {
         pos.stadium = watchtower.then(|| (card("Team Rocket's Watchtower"), Seat::P0));
         let mut g = pos.game();
@@ -1315,7 +1315,7 @@ fn ripening_charge_is_per_copy_heals_the_recipient_and_feeds_syrup_storm() {
 #[test]
 fn dipplin_festival_lead_allows_exactly_one_more_attack_after_promotion() {
     let mut pos = vs_hydrapple(mon("Dipplin", &["Grass Energy"]));
-    pos.board[1] = mon("Celebi", &[]);
+    pos.board[1] = pmon("MEG 12", &[]);
     pos.board[2] = mon("Tapu Bulu", &[]);
     pos.board[OPP_BENCH] = mon("Meganium", &[]);
     let mut control = pos.game();
@@ -1363,7 +1363,7 @@ fn traverse_time_reveals_any_mix_of_up_to_three_creatures_and_stadiums() {
         card("Grass Energy"),
         card("Latias ex"),
     ];
-    let mut pos = vs_hydrapple(mon("Celebi", &["Grass Energy"]));
+    let mut pos = vs_hydrapple(pmon("MEG 12", &["Grass Energy"]));
     pos.deck[0] = [top.clone(), cards(&["Latias ex"])].concat();
     for picks in [0, 3] {
         let mut g = pos.game();
@@ -1402,7 +1402,7 @@ fn bug_catching_set_privately_inspects_seven_reveals_picks_and_shuffles_the_whol
         card("Psychic Energy"),
         card("Legacy Energy"),
         card("Grass Energy"),
-        card("Celebi"),
+        printed("MEG 12"),
     ];
     let mut pos = vs_hydrapple(mon("Tapu Bulu", &[]));
     pos.hand[0] = cards(&["Bug Catching Set"]);
@@ -1520,7 +1520,7 @@ fn rigidify_reduces_ember_after_weakness_then_ember_discards_the_chosen_energy()
 
 #[test]
 fn rellor_hits_for_thirty_and_takes_ten_recoil() {
-    let mut g = Position::vs(mon("Rellor", &["Grass Energy"]), mon("Dhelmise", &[])).game();
+    let mut g = Position::vs(mon("Rellor", &["Grass Energy"]), pmon("JTG 70", &[])).game();
     g.act(ATTACK_0);
     assert_eq!((g.damage(OPP), g.damage(0)), (30, 10));
 }

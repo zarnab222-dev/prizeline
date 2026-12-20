@@ -9,9 +9,13 @@ fn zeraora_thunder_raid(bench: &[&str]) -> Game {
         "Lightning Energy",
         "Water Energy",
     ];
-    let mut pos = Position::vs(mon("Zeraora", &energy), mon("Iron Leaves ex", &[]));
+    let mut pos = Position::vs(pmon("DRI 78", &energy), mon("Iron Leaves ex", &[]));
     for (i, name) in bench.iter().enumerate() {
-        pos.board[OPP_BENCH + i] = mon(name, &[]);
+        pos.board[OPP_BENCH + i] = if *name == "Koraidon ex" {
+            pmon("ASC 121", &[])
+        } else {
+            mon(name, &[])
+        };
     }
     let mut g = pos.game();
     g.act(ATTACK_1);
@@ -50,7 +54,7 @@ fn thunder_raid_still_discards_energy_without_a_benched_ex() {
 #[test]
 fn zeraora_scratch_deals_20_and_keeps_energy() {
     let mut g = Position::vs(
-        mon("Zeraora", &["Water Energy"]),
+        pmon("DRI 78", &["Water Energy"]),
         mon("Iron Leaves ex", &[]),
     )
     .game();
@@ -657,7 +661,7 @@ fn ionos_bellibolt_streamer_attaches_basic_lightning_to_iono_creatures_without_a
 fn ionos_voltorb_voltaic_chain_counts_lightning_units_on_every_ionos_creature_only() {
     let mut pos = vs_kanga(mon("Iono's Voltorb", &["Lightning Energy", "Water Energy"]));
     pos.board[1] = mon("Iono's Wattrel", &["Lightning Energy"; 2]);
-    pos.board[2] = mon("Stunfisk", &["Lightning Energy"]);
+    pos.board[2] = pmon("WHT 35", &["Lightning Energy"]);
     pos.board[OPP_BENCH] = mon("Iono's Wattrel", &["Lightning Energy"; 2]);
     let mut g = pos.game();
     g.act(ATTACK_0);
@@ -666,8 +670,8 @@ fn ionos_voltorb_voltaic_chain_counts_lightning_units_on_every_ionos_creature_on
 
 fn eelektross(energy: &[&str]) -> Position<'static> {
     let mut pos = vs_kanga(mon("Mega Eelektross ex", energy).under(&["Eelektrik", "Tynamo"]));
-    pos.board[OPP_BENCH] = mon("Stunfisk", &[]);
-    pos.board[OPP_BENCH + 1] = mon("Stunfisk", &[]);
+    pos.board[OPP_BENCH] = pmon("WHT 35", &[]);
+    pos.board[OPP_BENCH + 1] = pmon("WHT 35", &[]);
     pos
 }
 
@@ -796,7 +800,7 @@ fn raging_bolt_thunderburst_storm_scales_with_attached_units_onto_one_chosen_tar
     let energy = ["Lightning Energy", "Fighting Energy", "Water Energy"];
     for (choice, expected) in [(OPP, [90, 0]), (OPP_BENCH, [0, 90])] {
         let mut pos = vs_kanga(mon("Raging Bolt", &energy));
-        pos.board[OPP_BENCH] = mon("Stunfisk", &[]);
+        pos.board[OPP_BENCH] = pmon("WHT 35", &[]);
         let mut g = pos.game();
         g.act(ATTACK_0);
         g.act(target(choice));
@@ -811,7 +815,7 @@ fn raging_bolt_thunderburst_storm_scales_with_attached_units_onto_one_chosen_tar
 /// Tapu Koko's Fast Flight works on the first turn going first: discard the hand, draw 5.
 #[test]
 fn tapu_koko_fast_flight_works_on_the_first_turn_going_first_and_replaces_the_hand() {
-    let mut pos = vs_kanga(mon("Tapu Koko", &["Lightning Energy"]));
+    let mut pos = vs_kanga(pmon("ASC 67", &["Lightning Energy"]));
     pos.turn = 1;
     pos.hand[0] = cards(&["Switch", "Water Energy"]);
     let mut g = pos.game();
@@ -823,7 +827,7 @@ fn tapu_koko_fast_flight_works_on_the_first_turn_going_first_and_replaces_the_ha
     assert_eq!(sorted(g.discard()), ids(&["Switch", "Water Energy"]));
     assert_eq!(g.hand().len(), 5);
     assert_eq!(g.damage(OPP), 0);
-    let mut pos = vs_kanga(mon("Tapu Koko", &["Lightning Energy"; 3]));
+    let mut pos = vs_kanga(pmon("ASC 67", &["Lightning Energy"; 3]));
     pos.turn = 1;
     let g = pos.game();
     assert!(g.legal(ATTACK_0) && !g.legal(ATTACK_1));
@@ -831,16 +835,17 @@ fn tapu_koko_fast_flight_works_on_the_first_turn_going_first_and_replaces_the_ha
 
 #[test]
 fn tapu_koko_thunder_blast_hits_for_130_and_discards_two_energy_units() {
-    let mut g = vs_kanga(mon(
-        "Tapu Koko",
+    let mut g = vs_kanga(pmon(
+        "ASC 67",
         &["Lightning Energy", "Lightning Energy", "Water Energy"],
     ))
     .game();
     g.act(ATTACK_1);
-    assert_eq!(g.damage(OPP), 130);
-    while g.discard().len() < 2 {
+    while g.view().phase == Phase::AwaitPrompt {
         g.act(g.legal_actions()[0]);
     }
+    assert_eq!(g.damage(OPP), 130);
+    assert_eq!(g.discard().len(), 2);
     assert_eq!(g.energy(0).len(), 1);
     assert_eq!(g.view().active_seat, Seat::P1);
 }

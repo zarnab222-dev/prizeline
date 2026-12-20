@@ -187,9 +187,7 @@ define_set! {
             b.deal_active_damage(50)
                 .apply_condition(Opponent, COND_BURNED);
         })?,
-        attack(EnergyCost::single(Element::Fire, 1, 3), 180, |b| {
-            b.deal_active_damage(180).discard_host_energy_by_units(2);
-        })?,
+        energy_discard_attack(EnergyCost::single(Element::Fire, 1, 3), 180, 2, None)?,
     ]);
 
     "15" basic("Larvesta", Fire, 60).cats(&[ActiveAttackDamage])

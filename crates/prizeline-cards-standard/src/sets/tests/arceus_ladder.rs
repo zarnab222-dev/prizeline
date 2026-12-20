@@ -456,7 +456,7 @@ fn magmar_searches_up_to_two_basic_energy() {
 #[test]
 fn buddy_boost_attaches_fire_and_lightning_only_to_electivire_and_magmortar() {
     let mut pos = Position::vs(mon("Magmortar", &[]).under(&["Magmar"]), camerupt(&[]));
-    pos.board[OWN_BENCH] = mon("Electivire", &[]).under(&["Electabuzz"]);
+    pos.board[OWN_BENCH] = pmon("DLR 31", &[]).under(&["Electabuzz"]);
     pos.board[OWN_BENCH + 1] = mon("Magmar", &[]);
     pos.hand[0] = cards(&[
         "Fire Energy",
@@ -511,7 +511,7 @@ fn electabuzz_benches_up_to_two_basic_creatures() {
 #[test]
 fn electivire_paralyzes_on_heads() {
     for heads in [false, true] {
-        let electivire = mon("Electivire", &["Lightning Energy"; 2]).under(&["Electabuzz"]);
+        let electivire = pmon("DLR 31", &["Lightning Energy"; 2]).under(&["Electabuzz"]);
         let mut g = Position::vs(electivire, camerupt(&[])).game();
         g.act(ATTACK_0);
         g.flip(heads);
@@ -528,7 +528,7 @@ fn voltaic_hammer_deals_sixty_per_chosen_basic_energy() {
         "Lightning Energy",
         "Psychic Energy",
     ];
-    let electivire = mon("Electivire", &energy).under(&["Electabuzz"]);
+    let electivire = pmon("DLR 31", &energy).under(&["Electabuzz"]);
     let g = Position::vs(electivire, camerupt(&[])).game();
     for picks in [0, 2] {
         let mut g = g.fork();

@@ -756,14 +756,14 @@ fn mep_89_thunderous_fist_and_zepto_turn() {
 
     let mut b = empty_board();
     b[0] = pmon("MEP 89", &["Lightning Energy", "Lightning Energy", "Lightning Energy"]);
-    b[OWN_BENCH] = mon("Eevee", &[]);
+    b[OWN_BENCH] = pmon("SFA 50", &[]);
     b[OPP] = mon("Mega Dragonite ex", &[]).under(&["Dragonair", "Dratini"]);
     let mut g2 = Position::on(b).game();
     g2.act(ATTACK_1);
     g2.act(target(OWN_BENCH));
     g2.settle();
     assert_eq!(g2.damage(OPP), 150);
-    assert_eq!(g2.slot_def(0), Some(id("Eevee")));
+    assert_eq!(g2.slot_def(0), Some(pid("SFA", "50")));
     assert_eq!(g2.slot_def(OWN_BENCH), Some(pid("MEP", "89")));
 
     // Empty bench: Zepto Turn still deals 150 with no switch prompt.
@@ -897,7 +897,7 @@ fn mep_101_share_happiness_heals_damaged_slot() {
 
     let mut b = empty_board();
     b[0] = pmon("MEP 101", &[]).under(&["Nidoran♀"]);
-    b[OWN_BENCH] = mon("Eevee", &[]).dmg(50);
+    b[OWN_BENCH] = pmon("SFA 50", &[]).dmg(50);
     b[OPP] = mon("Charmander", &[]);
     let mut g = Position::on(b).game();
     assert!(g.legal(ability(0)));
@@ -910,13 +910,13 @@ fn mep_101_share_happiness_heals_damaged_slot() {
 #[test]
 fn mep_102_call_for_family() {
     let mut p = Position::vs(pmon("MEP 102", &["Psychic Energy"]), mon("Charmander", &[]));
-    p.deck[0] = cards(&["Eevee", "Charmander", "Psychic Energy"]);
+    p.deck[0] = vec![printed("SFA 50"), card("Charmander"), card("Psychic Energy")];
     let mut g = p.game();
     g.act(ATTACK_0);
-    g.act(choose("Eevee"));
+    g.act(choose_def(pid("SFA", "50")));
     g.act(choose("Charmander"));
     g.settle();
-    assert_eq!(g.slot_def(OWN_BENCH), Some(id("Eevee")));
+    assert_eq!(g.slot_def(OWN_BENCH), Some(pid("SFA", "50")));
     assert_eq!(g.slot_def(OWN_BENCH + 1), Some(id("Charmander")));
 
     // Empty deck: no prompt or shuffle.
@@ -944,7 +944,7 @@ fn mep_103_rapid_draw_and_electrobullet() {
     let mut b = empty_board();
     b[0] = pmon("MEP 103", &["Lightning Energy", "Psychic Energy"]);
     b[OPP] = mon("Mega Dragonite ex", &[]).under(&["Dragonair", "Dratini"]);
-    b[OPP_BENCH] = mon("Eevee", &[]);
+    b[OPP_BENCH] = pmon("SFA 50", &[]);
     let mut g2 = Position::on(b).game();
     g2.act(ATTACK_1);
     g2.act(target(OPP_BENCH));
@@ -957,7 +957,7 @@ fn mep_103_rapid_draw_and_electrobullet() {
 fn mep_104_empower_and_psydrive() {
     let mut b = empty_board();
     b[0] = pmon("MEP 104", &["Psychic Energy", "Psychic Energy", "Lightning Energy"]);
-    b[OWN_BENCH] = mon("Eevee", &[]);
+    b[OWN_BENCH] = pmon("SFA 50", &[]);
     b[OPP] = mon("Mega Dragonite ex", &[]).under(&["Dragonair", "Dratini"]);
     let mut p = Position::on(b);
     p.discard[0] = cards(&["Fire Energy", "Water Energy"]);
@@ -1000,15 +1000,15 @@ fn mep_107_pika_pika_parade_and_thunderbolt() {
         pmon("MEP 107", &["Lightning Energy", "Lightning Energy", "Psychic Energy"]),
         mon("Mega Dragonite ex", &[]).under(&["Dragonair", "Dratini"]),
     );
-    p.deck[0] = cards(&["Eevee", "Charmander", "Psychic Energy"]);
+    p.deck[0] = vec![printed("SFA 50"), card("Charmander"), card("Psychic Energy")];
     let mut g = p.game();
     let mut g_bolt = g.fork();
     g.act(ATTACK_0);
-    g.act(choose("Eevee"));
+    g.act(choose_def(pid("SFA", "50")));
     g.act(choose("Charmander"));
     g.act(Action::Done);
     g.settle();
-    assert_eq!(g.slot_def(OWN_BENCH), Some(id("Eevee")));
+    assert_eq!(g.slot_def(OWN_BENCH), Some(pid("SFA", "50")));
     assert_eq!(g.slot_def(OWN_BENCH + 1), Some(id("Charmander")));
 
     g_bolt.act(ATTACK_1);
@@ -1021,7 +1021,7 @@ fn mep_107_pika_pika_parade_and_thunderbolt() {
 fn mep_108_espeon_ex_solar_beatdown() {
     let mut b = empty_board();
     b[0] = pmon("MEP 108", &["Psychic Energy", "Fire Energy"]).under(&["Eevee"]);
-    b[OWN_BENCH] = mon("Eevee", &[]);
+    b[OWN_BENCH] = pmon("SFA 50", &[]);
     b[OWN_BENCH + 1] = mon("Charmander", &[]);
     b[OPP] = mon("Mega Dragonite ex", &[]).under(&["Dragonair", "Dratini"]);
     let mut g = Position::on(b).game();
@@ -1034,7 +1034,7 @@ fn mep_108_espeon_ex_solar_beatdown() {
 fn mep_109_zip_zap_frenzy_and_thunder() {
     let mut b = empty_board();
     b[0] = pmon("MEP 109", &["Lightning Energy", "Lightning Energy", "Psychic Energy"]);
-    b[OWN_BENCH] = mon("Eevee", &[]);
+    b[OWN_BENCH] = pmon("SFA 50", &[]);
     b[OPP] = mon("Mega Dragonite ex", &[]).under(&["Dragonair", "Dratini"]);
     let mut p = Position::on(b);
     p.hand[0] = cards(&["Fire Energy", "Water Energy"]);
@@ -1069,7 +1069,7 @@ fn mep_110_umbreon_ex_evolves_from_eevee_and_gives_two_prizes() {
     assert_eq!(def.weakness, Some(Element::Grass));
     assert_eq!(def.resistance, None);
     assert_eq!(def.retreat_cost, 2);
-    assert_eq!(def.evolves_from_species, Some(def_of("Eevee").species_id));
+    assert_eq!(def.evolves_from_species, Some(def_of_printing("SFA", "50").species_id));
 }
 
 #[test]

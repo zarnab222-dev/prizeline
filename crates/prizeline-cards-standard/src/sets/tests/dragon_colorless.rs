@@ -218,7 +218,7 @@ fn evolutionary_guidance_requires_an_energized_host_and_a_nonempty_deck() {
 }
 
 fn vs_dhelmise(active: SettledBoardSlot<'static>) -> Position<'static> {
-    let mut pos = Position::vs(active, mon("Dhelmise", &[]));
+    let mut pos = Position::vs(active, pmon("JTG 70", &[]));
     pos.run_seed = 17;
     pos
 }
@@ -245,28 +245,34 @@ fn noctowl_searches_two_trainers_only_with_a_tera_creature_in_play() {
         if tera_on_bench {
             pos.board[1] = mon("Cornerstone Mask Ogerpon ex", &[]);
         }
-        pos.hand[0] = cards(&["Noctowl"]);
-        pos.deck[0] = cards(&["Tera Orb", "Litwick", "Ultra Ball", "Fire Energy", "Hassel"]);
+        pos.hand[0] = vec![printed("SCR 115")];
+        pos.deck[0] = vec![
+            card("Tera Orb"),
+            printed("PBL 36"),
+            card("Ultra Ball"),
+            card("Fire Energy"),
+            card("Hassel"),
+        ];
         pos
     };
     // No friendly Tera creature: the trigger never offers itself.
     let mut g = noctowl(false).game();
-    g.act(evolve("Noctowl", 0));
+    g.act(evolve_def(pid("SCR", "115"), 0));
     assert_eq!(g.view().phase, Phase::Main);
-    assert_eq!(g.slot_def(0), Some(id("Noctowl")));
+    assert_eq!(g.slot_def(0), Some(pid("SCR", "115")));
 
     // An opposing Tera creature does not satisfy "your" Tera condition.
     let mut pos = noctowl(false);
     pos.board[OPP] = mon("Cornerstone Mask Ogerpon ex", &[]);
-    pos.board[1] = mon("Litwick", &[]);
+    pos.board[1] = pmon("PBL 36", &[]);
     let mut g = pos.game();
-    g.act(evolve("Noctowl", 0));
+    g.act(evolve_def(pid("SCR", "115"), 0));
     assert_eq!(g.view().phase, Phase::Main);
 
     // Declining keeps the deck untouched.
     let mut g = noctowl(true).game();
     let deck_before = g.deck_len();
-    g.act(evolve("Noctowl", 0));
+    g.act(evolve_def(pid("SCR", "115"), 0));
     assert_eq!(g.view().prompt_kind, PromptKind::VmConfirmTrigger);
     g.act(count(0));
     assert_eq!(g.resolve(&[]), 0);
@@ -275,10 +281,10 @@ fn noctowl_searches_two_trainers_only_with_a_tera_creature_in_play() {
 
     // Accepting: restricted search (Done allowed at once), Trainers only, at most two.
     let mut g = noctowl(true).game();
-    g.act(evolve("Noctowl", 0));
+    g.act(evolve_def(pid("SCR", "115"), 0));
     g.act(count(1));
     assert!(g.legal(Action::Done));
-    assert!(!g.legal(choose("Litwick")) && !g.legal(choose("Fire Energy")));
+    assert!(!g.legal(choose_def(pid("PBL", "36"))) && !g.legal(choose("Fire Energy")));
     g.act(choose("Tera Orb"));
     g.act(choose("Hassel"));
     assert_eq!(g.resolve(&[]), 1);
@@ -289,7 +295,7 @@ fn noctowl_searches_two_trainers_only_with_a_tera_creature_in_play() {
 
     // Finding nothing still shuffles: the deck was searched.
     let mut g = noctowl(true).game();
-    g.act(evolve("Noctowl", 0));
+    g.act(evolve_def(pid("SCR", "115"), 0));
     g.act(count(1));
     g.act(Action::Done);
     assert_eq!(g.resolve(&[]), 1);
@@ -300,14 +306,14 @@ fn noctowl_searches_two_trainers_only_with_a_tera_creature_in_play() {
 fn noctowl_trigger_is_skipped_on_an_empty_deck_and_speed_wing_hits_for_sixty() {
     let mut pos = vs_dhelmise(mon("Hoothoot", &[]));
     pos.board[1] = mon("Cornerstone Mask Ogerpon ex", &[]);
-    pos.hand[0] = cards(&["Noctowl"]);
+    pos.hand[0] = vec![printed("SCR 115")];
     pos.pad = Pad::Discard;
     let mut g = pos.game();
     assert_eq!(g.deck_len(), 0);
-    g.act(evolve("Noctowl", 0));
+    g.act(evolve_def(pid("SCR", "115"), 0));
     assert_eq!(g.view().phase, Phase::Main);
 
-    let noctowl = mon("Noctowl", &["Psychic Energy"; 2]).under(&["Hoothoot"]);
+    let noctowl = pmon("SCR 115", &["Psychic Energy"; 2]).under(&["Hoothoot"]);
     let mut g = vs_dhelmise(noctowl).game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 60);
@@ -315,7 +321,7 @@ fn noctowl_trigger_is_skipped_on_an_empty_deck_and_speed_wing_hits_for_sixty() {
 
 #[test]
 fn eevee_takes_up_to_three_basic_energy_of_distinct_types() {
-    let mut pos = vs_dhelmise(mon("Eevee", &["Psychic Energy"]));
+    let mut pos = vs_dhelmise(pmon("SFA 50", &["Psychic Energy"]));
     pos.deck[0] = cards(&[
         "Fire Energy",
         "Fire Energy",
@@ -330,7 +336,7 @@ fn eevee_takes_up_to_three_basic_energy_of_distinct_types() {
     g.act(ATTACK_0);
     assert!(g.legal(Action::Done), "restricted search may find nothing");
     assert!(!g.legal(choose("Enriching Energy")), "Special Energy");
-    assert!(!g.legal(choose("Litwick")));
+    assert!(!g.legal(choose_def(pid("PBL", "36"))));
     g.act(choose("Fire Energy"));
     assert!(!g.legal(choose("Fire Energy")), "types must differ");
     g.act(choose("Water Energy"));
@@ -345,7 +351,7 @@ fn eevee_takes_up_to_three_basic_energy_of_distinct_types() {
 
 #[test]
 fn eevee_search_on_an_empty_deck_neither_prompts_nor_shuffles_and_headbutt_hits() {
-    let mut pos = vs_dhelmise(mon("Eevee", &["Psychic Energy"; 2]));
+    let mut pos = vs_dhelmise(pmon("SFA 50", &["Psychic Energy"; 2]));
     pos.pad = Pad::Discard;
     let mut g = pos.game();
     assert_eq!(g.deck_len(), 0);
@@ -357,7 +363,7 @@ fn eevee_search_on_an_empty_deck_neither_prompts_nor_shuffles_and_headbutt_hits(
         Seat::P0,
         "turn passed without a prompt"
     );
-    let mut g = vs_dhelmise(mon("Eevee", &["Psychic Energy"; 2])).game();
+    let mut g = vs_dhelmise(pmon("SFA 50", &["Psychic Energy"; 2])).game();
     g.act(ATTACK_1);
     assert_eq!(g.damage(OPP), 20);
 }
@@ -365,7 +371,7 @@ fn eevee_search_on_an_empty_deck_neither_prompts_nor_shuffles_and_headbutt_hits(
 #[test]
 fn cinccino_counts_energy_units_and_its_coin_prevents_only_damage() {
     let mut pos = Position::vs(
-        mon("Minccino", &["Ignition Energy"]),
+        pmon("JTG 125", &["Ignition Energy"]),
         mon("Mega Kangaskhan ex", &[]),
     );
     pos.hand[0] = vec![printed("CRI 119")];
@@ -1069,12 +1075,12 @@ fn decidueye_ex_crushing_arrow_discards_one_energy_from_the_opposing_active() {
 
 /// Mega Audino ex + Benched Azurill vs Dhelmise with P0's deck topped by `top`.
 fn audino(energy: &[&str], opp_energy: &[&str], top: &[Card]) -> Game {
-    let mut pos = Position::vs(mon("Mega Audino ex", energy), mon("Dhelmise", opp_energy));
+    let mut pos = Position::vs(mon("Mega Audino ex", energy), pmon("JTG 70", opp_energy));
     pos.board[1] = mon("Azurill", &[]);
     pos.deck[0] = top.to_vec();
     pos.run_seed = 23;
     // Synthetic: a defender that survives Ear Force's largest hit.
-    pos.patch_defs = Some(|defs| defs[id("Dhelmise").0 as usize].hp = 400);
+    pos.patch_defs = Some(|defs| defs[pid("JTG", "70").0 as usize].hp = 400);
     pos.game()
 }
 
@@ -1141,7 +1147,7 @@ fn ear_force_adds_eighty_per_energy_unit_on_the_opposing_active() {
 
 #[test]
 fn azurill_attaches_one_energy_card_only_to_a_benched_creature() {
-    let mut pos = Position::vs(mon("Azurill", &[]), mon("Dhelmise", &[]));
+    let mut pos = Position::vs(mon("Azurill", &[]), pmon("JTG 70", &[]));
     pos.deck[0] = cards(&["Enriching Energy", "Ultra Ball", "Dhelmise"]);
     pos.run_seed = 23;
     let mut lone = pos.game();
@@ -1319,20 +1325,20 @@ fn storm_emerald_counts_only_friendly_fire_and_lightning_and_checks_vest_host() 
 }
 
 fn rotom_position(turn: u16, first_seat: Seat) -> Position<'static> {
-    let mut pos = Position::vs(mon("Fan Rotom", &[]).entered(turn), mon("Dhelmise", &[]));
+    let mut pos = Position::vs(mon("Fan Rotom", &[]).entered(turn), pmon("JTG 70", &[]));
     pos.run_seed = 23;
     pos.board[OWN_BENCH] = mon("Fan Rotom", &[]).entered(turn);
     pos.turn = turn;
     pos.first_seat = first_seat;
-    pos.deck[0] = cards(&[
-        "Noctowl",
-        "Dudunsparce ex",
-        "Hoothoot",
-        "Rellor",
-        "Fan Rotom",
-        "Ultra Ball",
-        "Noctowl",
-    ]);
+    pos.deck[0] = vec![
+        printed("SCR 115"),
+        card("Dudunsparce ex"),
+        card("Hoothoot"),
+        card("Rellor"),
+        card("Fan Rotom"),
+        card("Ultra Ball"),
+        printed("SCR 115"),
+    ];
     pos
 }
 
@@ -1350,23 +1356,26 @@ fn fan_call_finds_up_to_three_colorless_creatures_with_at_most_100_hp() {
     let deck = g.deck_len();
     g.act(ability(0));
     assert!(
-        g.legal(choose("Noctowl")),
+        g.legal(choose_def(pid("SCR", "115"))),
         "Stage 1 with exactly 100 HP qualifies"
     );
     assert!(g.legal(choose("Hoothoot")) && g.legal(choose("Fan Rotom")));
     assert!(!g.legal(choose("Dudunsparce ex")), "270 HP exceeds the cap");
     assert!(!g.legal(choose("Rellor")), "not Colorless");
     assert!(!g.legal(choose("Ultra Ball")));
-    for name in ["Noctowl", "Noctowl", "Hoothoot"] {
-        g.act(choose(name));
+    for def in [pid("SCR", "115"), pid("SCR", "115"), id("Hoothoot")] {
+        g.act(choose_def(def));
     }
     assert_eq!(g.settle(), 1);
     assert_eq!(g.view().phase, Phase::Main);
     assert_eq!(g.deck_len(), deck - 3);
-    assert_eq!(sorted(g.hand()), ids(&["Noctowl", "Noctowl", "Hoothoot"]));
+    assert_eq!(
+        sorted(g.hand()),
+        sorted(vec![pid("SCR", "115"), pid("SCR", "115"), id("Hoothoot")])
+    );
     assert_eq!(
         sorted(g.opp_view().opp_revealed_hand),
-        ids(&["Noctowl", "Noctowl", "Hoothoot"])
+        sorted(vec![pid("SCR", "115"), pid("SCR", "115"), id("Hoothoot")])
     );
 }
 
@@ -1392,7 +1401,7 @@ fn fan_call_with_an_empty_deck_is_unusable() {
 #[test]
 fn assault_landing_does_nothing_without_a_stadium() {
     for (stadium, damage) in [(None, 0), (Some("Community Center"), 70)] {
-        let mut pos = Position::vs(mon("Fan Rotom", &["Psychic Energy"]), mon("Noctowl", &[]));
+        let mut pos = Position::vs(mon("Fan Rotom", &["Psychic Energy"]), pmon("SCR 115", &[]));
         pos.run_seed = 23;
         pos.board[OPP_BENCH] = mon("Hoothoot", &[]);
         pos.stadium = stadium.map(|s| (card(s), Seat::P1));
@@ -1408,7 +1417,7 @@ fn reshiram_counts_only_the_attackers_damage_for_powerful_rage() {
     for (damage, expected) in [(0, 10), (20, 50), (50, 110)] {
         let mut pos = Position::vs(
             mon("N's Reshiram", &["Fire Energy", "Lightning Energy"]).dmg(damage),
-            mon("Dhelmise", &[]).dmg(10),
+            pmon("JTG 70", &[]).dmg(10),
         );
         pos.board[1] = mon("Toxel", &[]).dmg(30);
         let mut g = pos.game();
@@ -1429,7 +1438,7 @@ fn reshiram_counts_only_the_attackers_damage_for_powerful_rage() {
 
 #[test]
 fn tatsugiri_attract_customers_privately_looks_at_six_and_reveals_only_the_picked_supporter() {
-    let mut pos = Position::vs(mon("Carvanha", &[]), mon("Mega Kangaskhan ex", &[]));
+    let mut pos = Position::vs(pmon("PFL 60", &[]), mon("Mega Kangaskhan ex", &[]));
     pos.run_seed = 17;
     pos.board[1] = mon("Tatsugiri", &["Fire Energy", "Water Energy"]);
     pos.deck[0] = cards(&[

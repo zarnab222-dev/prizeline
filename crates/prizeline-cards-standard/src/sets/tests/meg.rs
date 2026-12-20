@@ -256,36 +256,6 @@ fn meg_25_volcanion_singe_and_backfire() {
 }
 
 #[test]
-fn meg_30_centiskorch_coiling_crush_discards_from_opp_active_only() {
-    let mut board = empty_board();
-    board[0] = pmon("MEG 30", &["Psychic Energy", "Psychic Energy"]).under_printings(["MEG 29"]);
-    board[OPP] = mon("Mega Kangaskhan ex", &["Lightning Energy", "Lightning Energy"]);
-    board[OPP_BENCH] = pmon("MEG 26", &["Fire Energy"]);
-    let mut g = Position::on(board).game();
-    g.act(ATTACK_0);
-    g.flip(true);
-    g.flip(true);
-    assert_eq!(g.damage(OPP), 50);
-    assert!(g.energy(OPP).is_empty());
-    assert_eq!(g.energy(OPP_BENCH), ids(&["Fire Energy"]));
-
-    let mut one_heads = Position::on(board).game();
-    one_heads.act(ATTACK_0);
-    one_heads.flip(true);
-    one_heads.flip(false);
-    assert_eq!(one_heads.energy(OPP), ids(&["Lightning Energy"]));
-
-    let mut zero_heads = Position::on(board).game();
-    zero_heads.act(ATTACK_0);
-    zero_heads.flip(false);
-    zero_heads.flip(false);
-    assert_eq!(
-        zero_heads.energy(OPP),
-        ids(&["Lightning Energy", "Lightning Energy"])
-    );
-}
-
-#[test]
 fn meg_33_corphish_take_down_deals_recoil_and_meg_37_clauncher_hits_50() {
     let mut g = Position::vs(
         pmon("MEG 33", &["Psychic Energy", "Psychic Energy"]),

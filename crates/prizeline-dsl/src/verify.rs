@@ -675,7 +675,10 @@ pub fn verify_program(prog: &CompiledProgram) -> Result<(), VerifyError> {
                     return Err(VerifyError::ConstrainedPrivateTopDeck { pc });
                 }
                 if dest == PickDest::ZoneOwnerDeckBottom
-                    && (src != PickZone::Hand || (zone_owner == RelSeat::Actor && !reveal_public))
+                    && (src != PickZone::Hand
+                        || (zone_owner == RelSeat::Actor
+                            && !reveal_public
+                            && (filter != CardFilter::Any || distinct_elements)))
                 {
                     return Err(VerifyError::IncompatibleFilterForDest { pc, filter, dest });
                 }

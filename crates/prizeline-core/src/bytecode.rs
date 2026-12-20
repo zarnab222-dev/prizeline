@@ -293,6 +293,8 @@ pub struct TriggerDef {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DamageScale {
     HostEnergyOfElement(Option<Element>),
+    /// Count attached Energy cards (not units) on host providing `Element`.
+    HostEnergyCardsProviding(Element),
     OppActiveDamageCounters,
     BoardDamageCounters(RelSeat, BoardFilter),
     HandSize(RelSeat),

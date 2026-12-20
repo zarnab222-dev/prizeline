@@ -718,12 +718,12 @@ fn pfl_58_honchkrow_wind_and_sniping_feathers() {
     wind.act(ATTACK_0);
     assert_eq!(wind.damage(OPP), 30);
 
-    // Sniping Feathers discards 2 Energy units and snipes 1 chosen opposing creature.
+    // Sniping Feathers chooses target and declares 2 Energy units before damage, then discards.
     g.act(ATTACK_1);
-    g.act(choose("Darkness Energy"));
-    g.act(choose("Darkness Energy"));
     assert_eq!(g.slot_choices(), vec![OPP, OPP_BENCH]);
     g.act(target(OPP_BENCH));
+    g.act(choose("Darkness Energy"));
+    g.act(choose("Darkness Energy"));
     assert_eq!(g.energy(0), ids(&["Psychic Energy"]));
     assert_eq!(g.damage(OPP_BENCH), 120);
     assert_eq!(g.damage(OPP), 0);

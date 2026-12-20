@@ -232,7 +232,7 @@ fn cornerstone_checks_the_attacker_and_demolish_bypasses_defenses_and_typing() {
         g.act(ATTACK_0);
         assert_eq!(g.damage(OPP), 140);
     }
-    let mut g = snorunt_prized(mon("Seaking", &fighting), mon(cornerstone, &[])).game();
+    let mut g = snorunt_prized(pmon("PRE 21", &fighting), mon(cornerstone, &[])).game();
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 0);
     assert_eq!(g.hand().len(), 2);
@@ -247,11 +247,11 @@ fn festival_clears_conditions_and_seaking_draws_on_both_attacks() {
         pmon("PBL 13", &["Water Energy"]).cond(COND_CONFUSED),
         mon("Mega Greninja ex", &["Water Energy"]).cond(COND_POISONED),
     );
-    pos.hand[0] = cards(&["Festival Grounds", "Seaking"]);
+    pos.hand[0] = vec![card("Festival Grounds"), printed("PRE 21")];
     let mut g = pos.game();
     g.act(play("Festival Grounds"));
     assert_eq!((g.conditions(0), g.conditions(OPP)), (0, 0));
-    g.act(evolve("Seaking", 0));
+    g.act(evolve_def(pid("PRE", "21"), 0));
     g.act(ATTACK_0);
     assert!(g.view().second_attack_only && g.legal(Action::EndTurn));
     assert_eq!(g.hand().len(), 2);
@@ -263,7 +263,7 @@ fn festival_clears_conditions_and_seaking_draws_on_both_attacks() {
 
 #[test]
 fn seaking_can_attack_the_promoted_defender_or_pass_after_a_knockout() {
-    let mut pos = snorunt_prized(mon("Seaking", &["Water Energy"]), pmon("TWM 56", &[]));
+    let mut pos = snorunt_prized(pmon("PRE 21", &["Water Energy"]), pmon("TWM 56", &[]));
     pos.board[OPP_BENCH] = mon("Staryu", &[]);
     pos.hand[0] = cards(&["Festival Grounds"]);
     for pass in [false, true] {
@@ -303,7 +303,7 @@ fn flock_accepts_either_froakie_and_respects_bench_capacity() {
     for spaces in [1, 2] {
         let mut pos = snorunt_prized(pmon("TWM 56", &["Water Energy"]), mon("Grookey", &[]));
         pos.board[1..(6 - spaces)].fill(mon("Snorunt", &[]));
-        pos.deck[0] = vec![older, newer, card("Frogadier")];
+        pos.deck[0] = vec![older, newer, printed("CRI 21")];
         let mut g = pos.game();
         g.act(ATTACK_0);
         assert_eq!(g.legal_actions().len(), 3);
@@ -325,7 +325,7 @@ fn flock_accepts_either_froakie_and_respects_bench_capacity() {
 fn summoning_jutsu_takes_zero_to_three_creatures_and_shuffles() {
     let top = ["Grookey", "Seaking", "Mega Greninja ex"];
     for take in [0, 1, 3] {
-        let mut pos = snorunt_prized(mon("Frogadier", &["Water Energy"]), mon(top[2], &[]));
+        let mut pos = snorunt_prized(pmon("CRI 21", &["Water Energy"]), mon(top[2], &[]));
         pos.deck[0] = cards(&top);
         let mut g = pos.game();
         g.act(ATTACK_0);
@@ -578,10 +578,10 @@ fn ninja_spinner_adds_damage_only_for_one_returned_water_providing_energy() {
 #[test]
 fn finizen_aqua_slash_locks_itself_for_the_next_own_turn_only() {
     let mut pos = Position::vs(
-        mon("Finizen", &["Water Energy"]),
+        pmon("TWM 59", &["Water Energy"]),
         mon("Mega Kangaskhan ex", &[]),
     );
-    pos.board[1] = mon("Finizen", &[]);
+    pos.board[1] = pmon("TWM 59", &[]);
     pos.board[OPP_BENCH] = mon("Mega Kangaskhan ex", &[]);
     let mut g = pos.game();
     g.act(ATTACK_0);
@@ -602,8 +602,8 @@ fn seaking_evolves_from_either_goldeen_printing() {
     assert_ne!(pid("PBL", "13"), pid("TWM", "44"));
     for printing in ["PBL 13", "TWM 44"] {
         let mut pos = Position::vs(pmon(printing, &[]), mon("Mega Kangaskhan ex", &[]));
-        pos.hand[0] = cards(&["Seaking"]);
-        pos.game().act(evolve("Seaking", 0));
+        pos.hand[0] = vec![printed("PRE 21")];
+        pos.game().act(evolve_def(pid("PRE", "21"), 0));
     }
 }
 
@@ -662,10 +662,10 @@ fn goldeen_festival_lead_attacks_twice_only_with_festival_grounds() {
 
 fn palafin_position(energy: &[&str], hand: &[&str]) -> Position<'static> {
     let mut pos = Position::vs(
-        mon("Palafin", energy).under(&["Finizen"]).dmg(30),
+        pmon("TWM 60", energy).under_printings(["TWM 59"]).dmg(30),
         mon("Mega Kangaskhan ex", &[]),
     );
-    pos.board[1] = mon("Stunfisk", &[]);
+    pos.board[1] = pmon("WHT 35", &[]);
     pos.hand[0] = cards(hand);
     pos.deck[0] = cards(&["Palafin ex"]);
     pos
@@ -687,7 +687,7 @@ fn palafin_zero_to_hero_swaps_in_palafin_ex_keeping_the_slot_on_switch_and_retre
         }
         assert_eq!(
             (g.slot_def(0), g.slot_def(1)),
-            (Some(id("Stunfisk")), Some(id("Palafin")))
+            (Some(pid("WHT", "35")), Some(pid("TWM", "60")))
         );
         assert_eq!(g.legal_actions(), [count(0), count(1)]);
         g.act(count(1));
@@ -695,10 +695,10 @@ fn palafin_zero_to_hero_swaps_in_palafin_ex_keeping_the_slot_on_switch_and_retre
         g.settle();
         let bench = g.slot(1);
         assert_eq!((bench.root_def, bench.damage), (Some(id("Palafin ex")), 30));
-        assert_eq!(bench.under_evolutions, [id("Finizen")]);
+        assert_eq!(bench.under_evolutions, [pid("TWM", "59")]);
         assert_eq!(bench.attached_energy.len(), if by_retreat { 1 } else { 2 });
         assert_eq!(g.deck_len(), deck_len);
-        assert!(!g.discard().contains(&id("Palafin")));
+        assert!(!g.discard().contains(&pid("TWM", "60")));
     }
 }
 
@@ -709,13 +709,13 @@ fn palafin_zero_to_hero_is_optional_and_palafin_ex_never_enters_from_hand() {
     g.act(target(1));
     assert_eq!(g.legal_actions(), [count(0), count(1)]);
     g.act(count(0));
-    assert_eq!(g.slot_def(1), Some(id("Palafin")));
+    assert_eq!(g.slot_def(1), Some(pid("TWM", "60")));
     assert_eq!(g.view().phase, Phase::Main);
-    let mut pos = Position::vs(mon("Finizen", &[]), mon("Mega Kangaskhan ex", &[]));
-    pos.hand[0] = cards(&["Palafin ex", "Palafin"]);
+    let mut pos = Position::vs(pmon("TWM 59", &[]), mon("Mega Kangaskhan ex", &[]));
+    pos.hand[0] = vec![card("Palafin ex"), printed("TWM 60")];
     let g = pos.game();
     let ex = id("Palafin ex");
-    assert!(g.legal(evolve("Palafin", 0)));
+    assert!(g.legal(evolve_def(pid("TWM", "60"), 0)));
     assert!(!g.legal_actions().iter().any(|a| matches!(
         a,
         Action::Evolve { def_id, .. } | Action::PlayBasicToBench { def_id } if *def_id == ex
@@ -763,10 +763,10 @@ fn regice_ex_ice_prison_counts_energy_units_with_wild_growth() {
     pos.board[1] = mon("Meganium", &[]);
     let mut g = pos.game();
     g.act(ATTACK_1);
-    assert_eq!(g.damage(OPP), 140);
     g.act(choose("Grass Energy"));
     assert!(g.legal(Action::Done));
     g.act(Action::Done);
+    assert_eq!(g.damage(OPP), 140);
     assert_eq!(g.energy(0), ids(&["Water Energy", "Psychic Energy"]));
     assert_eq!(g.conditions(OPP) & COND_PARALYZED, COND_PARALYZED);
 }
@@ -815,19 +815,19 @@ fn froslass_checkup_counters_hit_every_ability_holder_except_froslass() {
 
 #[test]
 fn froslass_evolves_from_snorunt_and_needs_water_plus_one_for_60() {
-    let mut pos = Position::vs(mon("Snorunt", &[]), mon("Dhelmise", &[]));
+    let mut pos = Position::vs(mon("Snorunt", &[]), pmon("JTG 70", &[]));
     pos.hand[0] = cards(&["Froslass"]);
     let mut g = pos.game();
     g.act(evolve("Froslass", 0));
     assert_eq!(g.slot(0).under_evolutions, [id("Snorunt")]);
     assert!(
-        !Position::vs(froslass(&["Water Energy"]), mon("Dhelmise", &[]))
+        !Position::vs(froslass(&["Water Energy"]), pmon("JTG 70", &[]))
             .game()
             .legal(ATTACK_0)
     );
     let mut g = Position::vs(
         froslass(&["Water Energy", "Psychic Energy"]),
-        mon("Dhelmise", &[]),
+        pmon("JTG 70", &[]),
     )
     .game();
     g.act(ATTACK_0);
