@@ -1432,3 +1432,197 @@ fn scheduled_ffi_leases_cover_all_outputs_and_survive_rejected_calls() {
         assert_eq!(prizeline_search_destroy(s), 0);
     }
 }
+
+#[test]
+fn live_main_effects_import_validation_and_lifecycle() {
+    unsafe {
+        let mut reg: *mut c_void = null_mut();
+        assert_eq!(prizeline_registry_create_standard(&mut reg), 0);
+        let resolve = |sc: &str, cn: &str| -> u16 {
+            let mut d = 0u16;
+            assert_eq!(
+                prizeline_registry_resolve_printing(
+                    reg,
+                    sc.as_ptr(),
+                    sc.len() as u32,
+                    cn.as_ptr(),
+                    cn.len() as u32,
+                    &mut d,
+                ),
+                0,
+                "missing printing {sc}-{cn}"
+            );
+            d
+        };
+        let dreepy = resolve("TWM", "128");
+        let drakloak = resolve("TWM", "129");
+        let switch_item = resolve("SVI", "194");
+        let basic_psychic = resolve("MEE", "9");
+
+        let mut n_defs = 0u32;
+        assert_eq!(prizeline_registry_card_count(reg, &mut n_defs), 0);
+        let ext_map: Vec<i32> = (0..n_defs as i32).map(|i| 1000 + i).collect();
+        let meta_map = vec![PrizelineCardObsMetaC::default(); n_defs as usize];
+        let vocab = PrizelineVocabMapC {
+            card_def_to_ext_ptr: ext_map.as_ptr(),
+            n_defs,
+            card_meta_ptr: meta_map.as_ptr(),
+            n_card_meta: n_defs,
+            ..Default::default()
+        };
+        let schema = schema_c();
+        let mut search: *mut c_void = null_mut();
+        let cfg = PrizelinePoolConfigC {
+            action_adapter: 1,
+            ..config_c(6, 1)
+        };
+        assert_eq!(prizeline_search_create(reg, &cfg, &schema, &vocab, &mut search), 0);
+
+        // Seat 0 active Dreepy (retreat 1, with 1 Psychic Energy), 1 bench Dreepy,
+        // Hand: [Switch (Item), Drakloak (Stage 1 evolution)]. Turn 3, first_player=0 -> seat 0 acts.
+        let mut defs = [basic_psychic; 120];
+        let mut exts = [100i32; 120];
+        let mut owners = [0i32; 120];
+        owners[60..].fill(1);
+        let mut areas = [1i32; 120]; // deck
+        let mut parents = [-1i32; 120];
+        let zeros = [0i32; 120];
+
+        // Seat 0: active=0 (Dreepy), energy attached to active=30, bench=1 (Dreepy), energy attached to bench=31,
+        // hand=2 (Switch), 3 (Drakloak), prizes=54..60
+        defs[0] = dreepy; areas[0] = 4;
+        defs[1] = dreepy; areas[1] = 5;
+        defs[2] = switch_item; areas[2] = 2; exts[2] = 200;
+        defs[3] = drakloak; areas[3] = 2; exts[3] = 201;
+        defs[30] = basic_psychic; areas[30] = 8; parents[30] = 0;
+        defs[31] = basic_psychic; areas[31] = 8; parents[31] = 1;
+        areas[54..60].fill(6);
+        // Seat 1: active=60 (Dreepy), prizes=114..120
+        defs[60] = dreepy; areas[60] = 4;
+        areas[114..120].fill(6);
+
+        let snap = PrizelineLiveMainSnapshotC {
+            turn: 3,
+            first_player: 0,
+            n_cards: 120,
+            seed: 42,
+            card_def_ptr: defs.as_ptr(),
+            card_ext_ptr: exts.as_ptr(),
+            owner_ptr: owners.as_ptr(),
+            area_ptr: areas.as_ptr(),
+            parent_slot_ptr: parents.as_ptr(),
+            damage_ptr: zeros.as_ptr(),
+            appear_flag_ptr: zeros.as_ptr(),
+            ability_used_ptr: zeros.as_ptr(),
+            ..Default::default()
+        };
+        let hist = PrizelineLiveMainHistoryC::default();
+
+        // Validation: invalid flag value, nonzero reserved, inactive-seat lock all reject (-1).
+        let mut node = -1i64;
+        let bad_val = PrizelineLiveMainEffectsC { item_lock: [2, 0], ..Default::default() };
+        assert_eq!(prizeline_search_begin_live_main_with_effects(search, 0, &snap, &hist, 0, &bad_val, &mut node), -1);
+        let bad_pad = PrizelineLiveMainEffectsC { _reserved: [0, 1, 0, 0], ..Default::default() };
+        assert_eq!(prizeline_search_begin_live_main_with_effects(search, 0, &snap, &hist, 0, &bad_pad, &mut node), -1);
+        let bad_seat = PrizelineLiveMainEffectsC { item_lock: [0, 1], ..Default::default() };
+        assert_eq!(prizeline_search_begin_live_main_with_effects(search, 0, &snap, &hist, 0, &bad_seat, &mut node), -1);
+        let bad_ret_seat = PrizelineLiveMainEffectsC { cant_retreat_active: [0, 1], ..Default::default() };
+        assert_eq!(prizeline_search_begin_live_main_with_effects(search, 0, &snap, &hist, 0, &bad_ret_seat, &mut node), -1);
+
+        let legal_of = |nd: i64| -> Vec<PrizelineLegalActionC> {
+            let mut opts = [PrizelineLegalActionC::default(); 64];
+            let mut n = 0u32;
+            assert_eq!(prizeline_search_get_legal_actions(search, nd, opts.as_mut_ptr(), 64, &mut n), 0);
+            opts[..n as usize].to_vec()
+        };
+        let has_play_item = |opts: &[PrizelineLegalActionC]| opts.iter().any(|o| o.f4_type == 7 && o.index == 0);
+        let has_retreat = |opts: &[PrizelineLegalActionC]| opts.iter().any(|o| o.f4_type == 12);
+
+        // Baseline (no effects): both Switch (Item) and Retreat are legal.
+        let none_eff = PrizelineLiveMainEffectsC::default();
+        assert_eq!(prizeline_search_begin_live_main_with_effects(search, 0, &snap, &hist, 0, &none_eff, &mut node), 0);
+        let base_opts = legal_of(node);
+        assert!(has_play_item(&base_opts), "baseline should allow Switch Item");
+        assert!(has_retreat(&base_opts), "baseline should allow Retreat");
+
+        // ItemLock only: Switch blocked, Retreat still legal.
+        let item_eff = PrizelineLiveMainEffectsC { item_lock: [1, 0], ..Default::default() };
+        assert_eq!(prizeline_search_begin_live_main_with_effects(search, 0, &snap, &hist, 0, &item_eff, &mut node), 0);
+        let item_opts = legal_of(node);
+        assert!(!has_play_item(&item_opts), "ItemLock should block Switch");
+        assert!(has_retreat(&item_opts), "ItemLock must not block Retreat");
+
+        // CantRetreat only: Retreat blocked, Switch still legal; multi-world parity across ctx 0 and ctx 1.
+        let ret_eff = PrizelineLiveMainEffectsC { cant_retreat_active: [1, 0], ..Default::default() };
+        let (mut n0, mut n1) = (-1i64, -1i64);
+        assert_eq!(prizeline_search_begin_live_main_with_effects(search, 0, &snap, &hist, 0, &ret_eff, &mut n0), 0);
+        assert_eq!(prizeline_search_begin_live_main_with_effects(search, 1, &snap, &hist, 0, &ret_eff, &mut n1), 0);
+        let ret_opts0 = legal_of(n0);
+        let ret_opts1 = legal_of(n1);
+        assert_eq!(ret_opts0.len(), ret_opts1.len());
+        assert!(!has_retreat(&ret_opts0), "CantRetreat should block Retreat");
+        assert!(has_play_item(&ret_opts0), "CantRetreat must not block Switch");
+
+        // Mixed ItemLock + CantRetreat: both blocked; verify native expiry & evolution clearing on core state.
+        let both_eff = PrizelineLiveMainEffectsC { item_lock: [1, 0], cant_retreat_active: [1, 0], ..Default::default() };
+        let mut n_both = -1i64;
+        assert_eq!(prizeline_search_begin_live_main_with_effects(search, 2, &snap, &hist, 0, &both_eff, &mut n_both), 0);
+        let both_opts = legal_of(n_both);
+        assert!(!has_play_item(&both_opts));
+        assert!(!has_retreat(&both_opts));
+
+        // Verify effects on node_state: expiry_turn == 4 (turn+1) and CantRetreat bound to active slot 0.
+        SEARCH.with(search, |s| {
+            let st = s.env.node_state(n_both)?;
+            let effs = st.active_effects_view();
+            assert_eq!(effs.len(), 2);
+            assert!(effs.iter().any(|e| e.kind == prizeline_core::EffectKind::ItemLock && e.subject_slot.is_none() && e.expiry_turn == 4));
+            assert!(effs.iter().any(|e| e.kind == prizeline_core::EffectKind::CantRetreat && e.subject_slot == Some(0) && e.expiry_turn == 4));
+            Ok(())
+        }).unwrap();
+
+        let step_once = |parent: i64, col: i32, nonce: u64| -> i64 {
+            let mut child_buf = buffers(1, [64, 96, 128, 256, 128, 128]);
+            let mut meta = PrizelineOutMeta::default();
+            let view = wire(&mut child_buf, &mut meta);
+            let mut rec = PrizelineSearchRecord::default();
+            assert_eq!(
+                prizeline_search_step_many(search, &parent, &col, &0u8, &nonce, 1, &mut rec, &view),
+                0
+            );
+            rec.child_id
+        };
+
+        // Evolving the locked active Dreepy into Drakloak clears CantRetreat via incarnation bump!
+        let mut n_evo = -1i64;
+        assert_eq!(prizeline_search_begin_live_main_with_effects(search, 3, &snap, &hist, 0, &ret_eff, &mut n_evo), 0);
+        let evo_opts = legal_of(n_evo);
+        let evo_col = evo_opts.iter().position(|o| o.f4_type == 9 && o.in_play_area == 4).expect("evolve active legal") as i32;
+        let child_evo = step_once(n_evo, evo_col, 1);
+        assert!(has_retreat(&legal_of(child_evo)), "evolving locked active must clear CantRetreat");
+
+        // Switching via Switch moves the locked Dreepy to bench (bumping/clearing incarnation) and brings up fresh bench Dreepy!
+        let mut n_sw = -1i64;
+        assert_eq!(prizeline_search_begin_live_main_with_effects(search, 4, &snap, &hist, 0, &ret_eff, &mut n_sw), 0);
+        let sw_opts = legal_of(n_sw);
+        let sw_col = sw_opts.iter().position(|o| o.f4_type == 7 && o.index == 0).expect("Switch legal") as i32;
+        let sw_prompt = step_once(n_sw, sw_col, 2);
+        let child_sw = step_once(sw_prompt, 0, 20);
+        assert!(has_retreat(&legal_of(child_sw)), "switching out locked active must allow new active to retreat");
+
+        // Ending turn 3 -> opponent ends turn 4 -> on turn 5 (own next turn), both ItemLock & CantRetreat have expired!
+        let mut n_exp = -1i64;
+        assert_eq!(prizeline_search_begin_live_main_with_effects(search, 5, &snap, &hist, 0, &both_eff, &mut n_exp), 0);
+        let end_t3_col = legal_of(n_exp).iter().position(|o| o.f4_type == 14).expect("EndTurn legal on T3") as i32;
+        let opp_t4 = step_once(n_exp, end_t3_col, 3);
+        let end_t4_col = legal_of(opp_t4).iter().position(|o| o.f4_type == 14).expect("EndTurn legal on T4") as i32;
+        let own_t5 = step_once(opp_t4, end_t4_col, 4);
+        let t5_opts = legal_of(own_t5);
+        assert!(has_retreat(&t5_opts), "CantRetreat must expire on next own turn");
+        // Switch may have shifted hand index after draw; check any PlayTrainer (f4_type == 7) is legal again.
+        assert!(t5_opts.iter().any(|o| o.f4_type == 7), "ItemLock must expire on next own turn");
+
+        assert_eq!(prizeline_search_destroy(search), 0);
+        assert_eq!(prizeline_registry_destroy(reg), 0);
+    }
+}

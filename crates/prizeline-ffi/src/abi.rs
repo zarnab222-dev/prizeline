@@ -161,6 +161,17 @@ pub struct PrizelineLiveMainHistoryC {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
+pub struct PrizelineLiveMainEffectsC {
+    /// Active 1-turn Item lock on the acting seat (0 or 1; inactive seat must be 0).
+    pub item_lock: [u8; 2],
+    /// Active 1-turn retreat lock bound to the acting seat's current Active creature
+    /// (0 or 1; inactive seat must be 0; cleared automatically on switch/evolution/turn end).
+    pub cant_retreat_active: [u8; 2],
+    pub _reserved: [u8; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct PrizelineLiveMainSnapshotC {
     pub turn: i32,
     pub first_player: i32,

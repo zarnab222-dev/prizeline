@@ -801,3 +801,23 @@ fn cri_53_stunky_scratch() {
     g.act(ATTACK_0);
     assert_eq!(g.damage(OPP), 20);
 }
+
+#[test]
+fn cri_70_patrat_blocks_munkidori_activation_precondition() {
+    assert_eq!(pid("MEP", "110"), pid("30C", "92"));
+
+    // Without Patrat, Munkidori with Darkness Energy and a damaged ally can activate Adrena-Brain.
+    let mut open = empty_board();
+    open[0] = mon("Munkidori", &["Darkness Energy"]).dmg(30);
+    open[OPP] = mon("Latias ex", &[]);
+    let g_open = Position::on(open).game();
+    assert!(g_open.legal(ability(0)));
+
+    // With Patrat (CRI 70, Watchful Eye) on opponent's bench, Adrena-Brain is not legal to activate.
+    let mut locked = empty_board();
+    locked[0] = mon("Munkidori", &["Darkness Energy"]).dmg(30);
+    locked[OPP] = mon("Latias ex", &[]);
+    locked[OPP_BENCH] = pmon("CRI 70", &[]);
+    let g_locked = Position::on(locked).game();
+    assert!(!g_locked.legal(ability(0)));
+}

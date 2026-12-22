@@ -174,6 +174,7 @@ fn live_main(
     snap: PrizelineLiveMainSnapshotC,
     extra: PrizelineLiveMainHistoryC,
     played_supporter_traits: u32,
+    effects_c: PrizelineLiveMainEffectsC,
 ) -> Result<i64> {
     let history = SettledMainHistory {
         played_supporter_traits,
@@ -368,6 +369,43 @@ fn live_main(
     // `second_attack_only` (`_pad[0]`), and per-slot `cant_evolve_this_turn` (`appear_flag & 2`),
     // and intentionally does not carry arbitrary lasting `SettledEffect`s (callers with active
     // lasting effects should fork via `prizeline_search_fork_vec_slot` or Rust `from_settled_main_snapshot`).
+    if effects_c._reserved != [0; 4] {
+        return Err(invalid("nonzero reserved effects padding"));
+    }
+    let mut settled_effects = Vec::with_capacity(2);
+    for (seat_idx, owner) in [Seat::P0, Seat::P1].into_iter().enumerate() {
+        let item_l = config::flag(effects_c.item_lock[seat_idx])?;
+        let ret_l = config::flag(effects_c.cant_retreat_active[seat_idx])?;
+        if (item_l || ret_l) && owner != active {
+            return Err(invalid("1-turn live lock outside active seat"));
+        }
+        if item_l {
+            settled_effects.push(SettledEffect {
+                kind: EffectKind::ItemLock,
+                subject_seat: owner,
+                subject_slot: None,
+                expiry_turn: turn.saturating_add(1),
+                expiry_phase: Phase::TurnStartDraw,
+                param: 0,
+                extra: 0,
+                flags: 0,
+                source_slot: None,
+            });
+        }
+        if ret_l {
+            settled_effects.push(SettledEffect {
+                kind: EffectKind::CantRetreat,
+                subject_seat: owner,
+                subject_slot: Some(active_slot(owner) as u8),
+                expiry_turn: turn.saturating_add(1),
+                expiry_phase: Phase::TurnStartDraw,
+                param: 0,
+                extra: 0,
+                flags: 0,
+                source_slot: None,
+            });
+        }
+    }
     let snapshot = SettledMainSnapshot {
         run_seed: snap.seed,
         episode_id: 0,
@@ -377,7 +415,7 @@ fn live_main(
         flags,
         bench_limit,
         ability_group_used: extra.ability_group_used,
-        effects: &[],
+        effects: &settled_effects,
         stadium,
         stadium_partner,
         second_attack_only,
@@ -410,7 +448,7 @@ pub unsafe extern "C" fn prizeline_search_begin_live_main(
     snap: *const PrizelineLiveMainSnapshotC,
     out: *mut i64,
 ) -> i32 {
-    unsafe { begin_live_root(search, ctx, snap, None, 0, out) }
+    unsafe { begin_live_root(search, ctx, snap, None, 0, None, out) }
 }
 
 /// Import a live position with the public KO history and named ability usage for both seats.
@@ -424,7 +462,7 @@ pub unsafe extern "C" fn prizeline_search_begin_live_main_with_history(
     history: *const PrizelineLiveMainHistoryC,
     out: *mut i64,
 ) -> i32 {
-    unsafe { begin_live_root(search, ctx, snap, Some(history), 0, out) }
+    unsafe { begin_live_root(search, ctx, snap, Some(history), 0, None, out) }
 }
 
 /// Import a settled position including the public traits of the supporter played this turn.
@@ -446,6 +484,33 @@ pub unsafe extern "C" fn prizeline_search_begin_live_main_with_turn_history(
             snap,
             Some(history),
             played_supporter_traits,
+            None,
+            out,
+        )
+    }
+}
+
+/// Import a settled position including verified 1-turn public lasting locks (`ItemLock`, `CantRetreat`).
+/// # Safety
+/// All buffers must satisfy the crate-level allocation and access contract.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prizeline_search_begin_live_main_with_effects(
+    search: *mut c_void,
+    ctx: u32,
+    snap: *const PrizelineLiveMainSnapshotC,
+    history: *const PrizelineLiveMainHistoryC,
+    played_supporter_traits: u32,
+    effects: *const PrizelineLiveMainEffectsC,
+    out: *mut i64,
+) -> i32 {
+    unsafe {
+        begin_live_root(
+            search,
+            ctx,
+            snap,
+            if history.is_null() { None } else { Some(history) },
+            played_supporter_traits,
+            if effects.is_null() { None } else { Some(effects) },
             out,
         )
     }
@@ -492,6 +557,7 @@ unsafe fn begin_live_root(
     snap: *const PrizelineLiveMainSnapshotC,
     history: Option<*const PrizelineLiveMainHistoryC>,
     played_supporter_traits: u32,
+    effects: Option<*const PrizelineLiveMainEffectsC>,
     out: *mut i64,
 ) -> i32 {
     unsafe {
@@ -500,7 +566,8 @@ unsafe fn begin_live_root(
                 let out = g.output(out, 1)?;
                 let snap = g.one(snap)?;
                 let extra = history.map(|p| g.one(p)).transpose()?.unwrap_or_default();
-                out.set(live_main(g, s, ctx, snap, extra,played_supporter_traits)?)
+                let effs = effects.map(|p| g.one(p)).transpose()?.unwrap_or_default();
+                out.set(live_main(g, s, ctx, snap, extra, played_supporter_traits, effs)?)
             })
         })
     }

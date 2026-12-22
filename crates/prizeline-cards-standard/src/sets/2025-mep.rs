@@ -698,26 +698,7 @@ define_set! {
         })?,
     ]);
 
-    "110" stage1("Umbreon ex", Darkness, 270).ex().cats(&[ActiveAttackDamage])
-        .verified("Stage 1 Darkness ex from Eevee, 270 HP, Grass weakness, retreat 2. Darkness plus Colorless deals 100, or 240 when the opposing Active already has damage on it.")
-    => creature(Grass, 2).evolves("Eevee").attacks(vec![attack(
-        EnergyCost::single(Darkness, 1, 1),
-        100,
-        |b| {
-            b.if_else(
-                Condition::ActiveMatches {
-                    seat: Opponent,
-                    filter: BoardFilter::Damaged,
-                },
-                |b| {
-                    b.deal_active_damage(240);
-                },
-                |b| {
-                    b.deal_active_damage(100);
-                },
-            );
-        },
-    )?]);
+    // MEP/110 Umbreon ex is registered as a reprint of 30C/92.
 
     "115" basic("Spritzee", Psychic, 70).cats(&[ActiveAttackDamage])
         .verified("Basic Psychic, 70 HP, Metal weakness, retreat 1. One Colorless heals up to 30 damage from one chosen friendly creature. One Psychic deals 10.")

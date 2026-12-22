@@ -181,6 +181,12 @@ impl MatchState {
                 cond,
             )
         };
+        if prog.instrs.iter().any(|i| matches!(i, crate::Instr::MoveDamageCounters { .. }))
+            && prog.instrs.iter().all(|i| matches!(i, crate::Instr::MoveDamageCounters { .. } | crate::Instr::Halt | crate::Instr::Noop))
+            && self.counter_movement_blocked(spec)
+        {
+            return false;
+        }
         prog.preconditions.iter().all(matches)
             && (prog.any_preconditions.is_empty() || prog.any_preconditions.iter().any(matches))
     }

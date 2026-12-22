@@ -947,7 +947,8 @@ define_set! {
         ]);
 
     "92" stage1("Umbreon ex", Darkness, 270).ex().cats(&[ActiveAttackDamage])
-        .verified("Stage 1 Darkness ex (two Prizes) from Eevee, 270 HP, weak Grass, retreat 2. Darkness plus Colorless deal 100, rising to 240 when the defending Active already has any damage counters.")
+        .verified("Stage 1 Darkness ex (two Prizes) from Eevee, 270 HP, weak Grass, retreat 2. Darkness plus Colorless deal 100, rising to 240 when the defending Active already has any damage counters. Equivalent printing: MEP/110."),
+        reprints [("MEP", "110")]
     => creature(Grass, 2)
         .evolves("Eevee")
         .attacks(vec![attack(EnergyCost::single(Darkness, 1, 1), 100, |b| {
